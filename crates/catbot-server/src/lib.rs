@@ -2088,6 +2088,16 @@ async fn publish_page(
         .app_connectors
         .publish_page(body.slug, body.title, body.bot_id, body.body)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    host.foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .publish(FoundationEvent {
+            topic: "stage.page".into(),
+            source_brick: "app-connectors".into(),
+            payload: json!({ "slug": page.slug, "title": page.title, "bot_id": page.bot_id }),
+        });
     Ok(Json(json!({ "page": page, "url": format!("/pages/{}", page.slug) })))
 }
 

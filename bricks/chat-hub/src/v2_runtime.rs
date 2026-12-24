@@ -262,13 +262,13 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "page_publish".into(),
-            description: "Publish a sandboxed HTML page at /pages/{slug}.".into(),
+            description: "Publish an interactive HTML/CSS/JS game, simulator, widget, or web app into the user's Artifact & Simulator Stage (Apps & Games tab, served sandboxed at /pages/{slug}) so the user can click to launch and play it right in the Stage panel.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "slug": { "type": "string" },
-                    "title": { "type": "string" },
-                    "html": { "type": "string" }
+                    "slug": { "type": "string", "description": "URL-safe lowercase slug (e.g. 'neon-breakout')." },
+                    "title": { "type": "string", "description": "Display title shown in the Stage Apps & Games launcher." },
+                    "html": { "type": "string", "description": "Complete self-contained HTML5 document (inline CSS/JS/Canvas)." }
                 },
                 "required": ["slug", "title", "html"]
             }),

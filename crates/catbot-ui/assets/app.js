@@ -331,58 +331,11 @@ const state = {
   audit: [],
   drive: { hud: { active: false, halted: false, intent: "" }, blocked_apps: [], environment: null },
   stageTab: "studio",
+  activeStagePageSlug: null,
+  stageFrameNonce: 0,
   stageConsole: ["[stage] Sandboxed Artifact & Simulator Stage ready (opaque origin)."],
   dragPanelRole: null,
 };
-
-// Playable HTML5 Canvas mini-game running inside sandbox="allow-scripts" (zero host RPC access).
-const PLAYABLE_GAME_SRCDOC = `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><style>
-  html,body{margin:0;height:100%;background:#060a14;color:#e2e8f0;font-family:system-ui,sans-serif;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center}
-  canvas{border:1px solid rgba(45,212,191,.45);border-radius:8px;background:#090f1f;max-width:96%;max-height:82%}
-  .hud{font-size:12px;margin-bottom:6px;display:flex;gap:14px;color:#94a3b8}
-  b{color:#2dd4bf}
-</style></head><body>
-<div class="hud"><span>Catbot Neon Dodger (Live Sandbox)</span><span>Score: <b id="sc">0</b></span><span>Arrow / WASD / Mouse</span></div>
-<canvas id="c" width="440" height="270"></canvas>
-<script>
-const c=document.getElementById('c'),x=c.getContext('2d'),sc=document.getElementById('sc');
-let px=220,py=235,score=0,alive=true,keys={},obs=[];
-function post(level,msg){parent.postMessage({catbotStageConsole:true,level,msg},'*');}
-post('log','Neon Dodger booted inside sandboxed stage (origin=' + location.origin + ')');
-window.addEventListener('keydown',e=>{keys[e.key]=true;if(!alive&&e.key===' '){reset();}});
-window.addEventListener('keyup',e=>keys[e.key]=false);
-c.addEventListener('mousemove',e=>{const r=c.getBoundingClientRect();px=(e.clientX-r.left)*(c.width/r.width);});
-c.addEventListener('click',()=>{if(!alive)reset();});
-function reset(){px=220;score=0;alive=true;obs=[];post('log','Game restarted');}
-let t=0;
-function loop(){
-  x.fillStyle='#090f1f';x.fillRect(0,0,c.width,c.height);
-  if(alive){
-    if(keys.ArrowLeft||keys.a)px-=4.5;
-    if(keys.ArrowRight||keys.d)px+=4.5;
-    px=Math.max(16,Math.min(c.width-16,px));
-    if(++t%22===0)obs.push({x:Math.random()*(c.width-24)+12,y:-12,s:2.1+Math.min(4,score/220)});
-    score++;sc.textContent=score;
-    for(const o of obs){
-      o.y+=o.s;
-      x.fillStyle='#f43f5e';x.beginPath();x.arc(o.x,o.y,8,0,Math.PI*2);x.fill();
-      if(Math.hypot(o.x-px,o.y-py)<18){alive=false;post('warn','Collision at score '+score);}
-    }
-    obs=obs.filter(o=>o.y<c.height+20);
-  }
-  x.fillStyle='#2dd4bf';x.beginPath();x.arc(px,py,11,0,Math.PI*2);x.fill();
-  if(!alive){
-    x.fillStyle='rgba(6,10,20,0.72)';x.fillRect(0,0,c.width,c.height);
-    x.fillStyle='#f8fafc';x.font='bold 18px system-ui';x.textAlign='center';
-    x.fillText('Game Over — Score '+score,c.width/2,c.height/2-6);
-    x.font='12px system-ui';x.fillStyle='#2dd4bf';
-    x.fillText('Click canvas or press Space to restart',c.width/2,c.height/2+18);
-  }
-  requestAnimationFrame(loop);
-}
-loop();
-</script></body></html>`;
 
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
@@ -1033,16 +986,21 @@ function renderChatPanelBody() {
             </div>
             ${traces ? `<div>${traces}</div>` : ""}
             <div style="white-space:pre-wrap">${escapeHtml(m.content || m.text || "")}</div>
-            ${
-              m.inlineSim
-                ? `<div style="margin-top:8px">
-                     <iframe class="sim-frame" style="height:210px;min-height:210px" sandbox="allow-scripts" srcdoc="${PLAYABLE_GAME_SRCDOC.replace(/"/g, "&quot;")}"></iframe>
-                     <div style="margin-top:4px;display:flex;justify-content:flex-end">
-                       <button class="btn btn-sm btn-accent" data-popout-sim="1">↗ Pop Out to Stage Panel</button>
-                     </div>
-                   </div>`
-                : ""
-            }
+            ${(() => {
+              const linkedPages = [];
+              const seen = new Set();
+              const rawText = `${m.content || m.text || ""} ${(m.tool_trace || []).map((t) => t.output_preview || "").join(" ")}`;
+              for (const p of state.pages || []) {
+                if (!seen.has(p.slug) && (rawText.includes(`/pages/${p.slug}`) || rawText.includes(`"${p.slug}"`))) {
+                  seen.add(p.slug);
+                  linkedPages.push(p);
+                }
+              }
+              if (!linkedPages.length) return "";
+              return `<div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap">${linkedPages
+                .map((p) => `<button type="button" class="btn btn-sm btn-accent" data-open-stage-page="${escapeHtml(p.slug)}">▶ Open "${escapeHtml(p.title)}" in Stage</button>`)
+                .join("")}</div>`;
+            })()}
           </div>`;
         })
         .join("")
@@ -1104,8 +1062,6 @@ function renderChatPanelBody() {
         <button type="button" class="btn btn-sm btn-danger" id="btn-stop-voice" title="Instant barge-in voice stop">■</button>
         <button type="button" class="btn btn-sm" id="btn-new-thread">+ Thread</button>
         <button type="button" class="btn btn-sm" id="btn-undo-turn" title="Undo last turn workspace changes via git checkpoint">↶ Undo</button>
-        <button type="button" class="btn btn-sm btn-accent" id="btn-launch-game">▶ Game</button>
-        <button type="button" class="btn btn-sm" id="btn-inline-card">◫ Card</button>
       </div>
     </div>
     ${authWarnBanner}
@@ -1130,7 +1086,7 @@ function renderStagePanelBody() {
   const tabs = `
     <div class="stage-tabs">
       <button class="btn btn-sm ${state.stageTab === "studio" ? "active" : ""}" data-stage-tab="studio">Studio V2 (${studioBadge})</button>
-      <button class="btn btn-sm ${state.stageTab === "simulator" ? "active" : ""}" data-stage-tab="simulator">Simulator</button>
+      <button class="btn btn-sm ${state.stageTab === "simulator" ? "active" : ""}" data-stage-tab="simulator">Apps &amp; Games (${state.pages.length})</button>
       <button class="btn btn-sm ${state.stageTab === "skydive" ? "active" : ""}" data-stage-tab="skydive">Skydive View</button>
       <button class="btn btn-sm ${state.stageTab === "channels" ? "active" : ""}" data-stage-tab="channels">Channels (${state.channels.length})</button>
       <button class="btn btn-sm ${state.stageTab === "bricks" ? "active" : ""}" data-stage-tab="bricks">Bricks (${state.bricks.length})</button>
@@ -1196,16 +1152,57 @@ function renderStagePanelBody() {
   }
 
   if (state.stageTab === "simulator") {
+    const pages = state.pages || [];
+    const selectedPage =
+      pages.find((p) => p.slug === state.activeStagePageSlug) || null;
+
+    const launcherCards = pages.length
+      ? `<div class="stage-apps-list">
+           ${pages
+             .map((p) => {
+               const creator = state.bots.find((b) => b.bot_id === p.bot_id) || {
+                 bot_id: p.bot_id,
+                 name: p.bot_id,
+                 color: "teal",
+                 mark: "cat-head",
+               };
+               const isSelected = selectedPage && selectedPage.slug === p.slug;
+               return `
+                 <button type="button" class="stage-app-card ${isSelected ? "active" : ""}" data-open-stage-page="${escapeHtml(p.slug)}" data-cat-follow="1" title="Launch ${escapeHtml(p.title)} (/pages/${escapeHtml(p.slug)})">
+                   <span class="catbot-mark-wrap">${renderBotMark(creator, 24, "idle", false)}</span>
+                   <span class="stage-app-meta">
+                     <span class="stage-app-title">${escapeHtml(p.title)}</span>
+                     <span class="mono">@${escapeHtml(p.bot_id)} · /pages/${escapeHtml(p.slug)}</span>
+                   </span>
+                 </button>`;
+             })
+             .join("")}
+         </div>`
+      : `<div class="card">
+           <strong>No Bot-Built Games or Interactive Apps Yet</strong>
+           <div class="mono">Ask any bot to build a game, simulator, or interactive tool (e.g. "Build a playable puzzle game and publish it to the Stage"). When a bot publishes it via <code>page_publish</code>, it appears right here so you can click to launch and play it sandboxed.</div>
+         </div>`;
+
+    const runnerHtml = selectedPage
+      ? `
+        <div class="card-row">
+          <strong style="font-size:12.5px">▶ ${escapeHtml(selectedPage.title)} <span class="mono">by @${escapeHtml(selectedPage.bot_id)}</span></strong>
+          <div style="display:flex;gap:5px">
+            <button type="button" class="btn btn-sm" id="btn-reload-sim">↻ Restart</button>
+            <a class="btn btn-sm" href="/pages/${encodeURIComponent(selectedPage.slug)}" target="_blank" style="text-decoration:none">↗ Pop Out</a>
+            <button type="button" class="btn btn-sm" id="btn-close-stage-app" title="Close running build">✕</button>
+          </div>
+        </div>
+        <iframe id="stage-iframe" class="sim-frame" sandbox="allow-scripts" src="/pages/${encodeURIComponent(selectedPage.slug)}?v=${state.stageFrameNonce}"></iframe>
+        <div id="stage-console-box" class="console-box">
+          ${state.stageConsole.map((l) => `<div class="console-line">${escapeHtml(l)}</div>`).join("")}
+        </div>`
+      : "";
+
     return `
       ${tabs}
-      <iframe id="stage-iframe" class="sim-frame" sandbox="allow-scripts" srcdoc="${PLAYABLE_GAME_SRCDOC.replace(/"/g, "&quot;")}"></iframe>
-      <div class="card-row">
-        <span class="mono">sandbox="allow-scripts" (isolated from host RPC)</span>
-        <button class="btn btn-sm" id="btn-reload-sim">↻ Restart Build</button>
-      </div>
-      <div id="stage-console-box" class="console-box">
-        ${state.stageConsole.map((l) => `<div class="console-line">${escapeHtml(l)}</div>`).join("")}
-      </div>`;
+      ${launcherCards}
+      ${runnerHtml}`;
   }
 
   if (state.stageTab === "skydive") {
@@ -1835,7 +1832,28 @@ function bindWorkspaceEvents() {
   const focusBtn = document.getElementById("btn-focus-stage");
   if (focusBtn) focusBtn.addEventListener("click", () => swapRoles("chat", "artifact_stage"));
   const reloadSim = document.getElementById("btn-reload-sim");
-  if (reloadSim) reloadSim.addEventListener("click", () => renderWorkspace());
+  if (reloadSim) {
+    reloadSim.addEventListener("click", () => {
+      state.stageFrameNonce += 1;
+      renderWorkspace();
+    });
+  }
+  const closeStageApp = document.getElementById("btn-close-stage-app");
+  if (closeStageApp) {
+    closeStageApp.addEventListener("click", () => {
+      state.activeStagePageSlug = null;
+      renderWorkspace();
+    });
+  }
+  document.querySelectorAll("[data-open-stage-page]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.activeStagePageSlug = btn.dataset.openStagePage;
+      state.stageTab = "simulator";
+      state.stageFrameNonce += 1;
+      state.minimizedPanels.delete("artifact_stage");
+      renderWorkspace();
+    });
+  });
 
   const studioForm = document.getElementById("studio-form");
   if (studioForm) {
@@ -2063,34 +2081,6 @@ function bindWorkspaceEvents() {
       await refreshAll();
     });
   }
-
-  const launchGame = document.getElementById("btn-launch-game");
-  if (launchGame) {
-    launchGame.addEventListener("click", () => {
-      state.stageTab = "simulator";
-      renderWorkspace();
-    });
-  }
-
-  const inlineCard = document.getElementById("btn-inline-card");
-  if (inlineCard) {
-    inlineCard.addEventListener("click", () => {
-      state.messages.push({
-        sender: `@${state.activeBot}`,
-        role: "assistant",
-        content: "Mounted compact interactive build directly inside the chat timeline (stage.embed/v1 ChatInlineCard):",
-        inlineSim: true,
-      });
-      renderWorkspace();
-    });
-  }
-
-  document.querySelectorAll("[data-popout-sim]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.stageTab = "simulator";
-      swapRoles("chat", "artifact_stage");
-    });
-  });
 
   const chatForm = document.getElementById("chat-form");
   if (chatForm) {
@@ -2575,6 +2565,7 @@ sse.onopen = () => {
 sse.addEventListener("project.saved", () => refreshAll());
 sse.addEventListener("drive.hud", () => refreshAll());
 sse.addEventListener("studio.produced", () => refreshAll());
+sse.addEventListener("stage.page", () => refreshAll());
 sse.addEventListener("chat.tool", (ev) => {
   try {
     const d = JSON.parse(ev.data);
