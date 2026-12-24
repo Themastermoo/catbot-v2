@@ -264,10 +264,12 @@ dependencies = [
  "agent-team",
  "approval-gate",
  "approval-port",
+ "asset-bus",
  "axum",
  "catbot-connector-sdk",
  "catbot-foundation",
  "catbot-ui",
+ "connector-host",
  "futures-util",
  "gpu-lease",
  "infer-port",
@@ -394,6 +396,23 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "connector-host"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "asset-bus",
+ "catbot-connector-sdk",
+ "chrono",
+ "gpu-lease",
+ "rusqlite",
+ "serde",
+ "sha2",
+ "sql-ledger",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

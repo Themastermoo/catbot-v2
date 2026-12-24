@@ -15,6 +15,7 @@ members = [
     "bricks/asset-bus",
     "bricks/comfy-graph",
     "bricks/catbot-connector-sdk",
+    "bricks/connector-host",
     "bricks/project-port",
     "bricks/project-hub",
     "bricks/memory-index",
@@ -60,6 +61,8 @@ approval-gate = { path = "bricks/approval-gate" }
 workspace-tools = { path = "bricks/workspace-tools" }
 skills-runner = { path = "bricks/skills-runner" }
 catbot-connector-sdk = { path = "bricks/catbot-connector-sdk" }
+asset-bus = { path = "bricks/asset-bus" }
+connector-host = { path = "bricks/connector-host" }
 project-port = { path = "bricks/project-port" }
 project-hub = { path = "bricks/project-hub" }
 memory-index = { path = "bricks/memory-index" }

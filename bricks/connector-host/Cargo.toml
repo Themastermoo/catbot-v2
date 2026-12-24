@@ -1,0 +1,21 @@
+[package]
+name = "connector-host"
+description = "Out-of-process expansion host (expansion.v2), loopback token auth/revocation, GPU lease brokering, and persistent SHA-256 Asset Bus catalog."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+asset-bus = { workspace = true }
+catbot-connector-sdk = { workspace = true }
+chrono = { workspace = true }
+gpu-lease = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

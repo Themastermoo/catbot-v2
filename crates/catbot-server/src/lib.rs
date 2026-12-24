@@ -53,6 +53,12 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/team/inbox", get(team_inbox))
         .route("/rpc/v1/team/blackboard/{scope}", get(read_team_blackboard))
         .route("/rpc/v1/skills", get(list_skills))
+        .route("/rpc/v1/expansions", get(list_expansions))
+        .route("/rpc/v1/expansions/register", post(register_expansion))
+        .route("/rpc/v1/expansions/{id}/revoke", post(revoke_expansion))
+        .route("/rpc/v1/assets", get(list_assets))
+        .route("/api/from-expansion/gpu/lease", post(expansion_acquire_gpu))
+        .route("/api/from-expansion/gpu/release", post(expansion_release_gpu))
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/stream/v1/events", get(event_stream))
@@ -360,6 +366,94 @@ async fn list_skills(
         .list_skills()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "skills": skills })))
+}
+
+async fn list_expansions(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "expansions": host.connector_host.list_expansions() }))
+}
+
+#[derive(Deserialize)]
+struct RegisterExpansionBody {
+    manifest_toml: String,
+}
+
+async fn register_expansion(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<RegisterExpansionBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let (exp, token) = host
+        .connector_host
+        .register_manifest(&body.manifest_toml)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "expansion": exp, "token": token })))
+}
+
+async fn revoke_expansion(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let revoked = host.connector_host.revoke_expansion(&id);
+    Ok(Json(json!({ "revoked": revoked })))
+}
+
+async fn list_assets(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "assets": host.connector_host.list_assets(100) }))
+}
+
+#[derive(Deserialize)]
+struct ExpansionGpuLeaseBody {
+    purpose: String,
+    #[serde(default)]
+    preferred_gpu_id: Option<String>,
+    vram_mb: u64,
+    #[serde(default)]
+    exclusive: bool,
+}
+
+async fn expansion_acquire_gpu(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<ExpansionGpuLeaseBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let tok = headers
+        .get(catbot_connector_sdk::protocol::TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or((StatusCode::UNAUTHORIZED, "missing expansion token".into()))?;
+    let grant = host
+        .connector_host
+        .acquire_gpu_lease(
+            tok,
+            body.purpose,
+            body.preferred_gpu_id,
+            body.vram_mb,
+            body.exclusive,
+        )
+        .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
+    Ok(Json(json!({ "lease": grant })))
+}
+
+#[derive(Deserialize)]
+struct ExpansionGpuReleaseBody {
+    lease_id: Uuid,
+}
+
+async fn expansion_release_gpu(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<ExpansionGpuReleaseBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let tok = headers
+        .get(catbot_connector_sdk::protocol::TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or((StatusCode::UNAUTHORIZED, "missing expansion token".into()))?;
+    host.connector_host
+        .release_gpu_lease(tok, body.lease_id)
+        .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn get_layout(State(host): State<Arc<AssembledHost>>) -> Json<Value> {

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use agent_team::SqliteAgentTeam;
 use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
+use asset_bus::AssetBusPort;
 use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
+use connector_host::ConnectorHost;
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
 use infer_port::InferencePort;
 use local_infer::LocalInferEngine;
@@ -216,6 +218,7 @@ pub struct AssembledHost {
     pub project_hub: Arc<SqliteProjectHub>,
     pub agent_team: Arc<SqliteAgentTeam>,
     pub skills_runner: Arc<SqliteSkillsRunner>,
+    pub connector_host: Arc<ConnectorHost>,
     pub layout: Mutex<WorkspaceLayout>,
 }
 
@@ -266,6 +269,12 @@ impl AssembledHost {
             Arc::clone(&ledger),
             Arc::clone(&gpu_broker),
         )?);
+        let connector_host = Arc::new(ConnectorHost::new(
+            Arc::clone(&ledger),
+            Arc::clone(&gpu_broker),
+            config.home_dir.join("assets"),
+            env!("CARGO_PKG_VERSION").to_string(),
+        )?);
 
         // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
         let layout = ledger
@@ -281,10 +290,12 @@ impl AssembledHost {
         let project_port: Arc<dyn ProjectWorkspacePort> = project_hub.clone();
         let infer_port: Arc<dyn InferencePort> = local_infer.clone();
         let team_port: Arc<dyn TeamBusPort> = agent_team.clone();
+        let asset_port: Arc<dyn AssetBusPort> = connector_host.clone();
         foundation.services.insert(approval_port);
         foundation.services.insert(project_port);
         foundation.services.insert(infer_port);
         foundation.services.insert(team_port);
+        foundation.services.insert(asset_port);
         foundation.services.insert(Arc::clone(&gpu_broker));
 
         // 6. Register bricks and verify topological dependency graph.
@@ -311,6 +322,7 @@ impl AssembledHost {
             project_hub,
             agent_team,
             skills_runner,
+            connector_host,
             layout: Mutex::new(layout),
         }))
     }
