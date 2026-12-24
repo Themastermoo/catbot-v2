@@ -1,0 +1,18 @@
+[package]
+name = "drive-targets"
+description = "Real DriveTargetPort backends for computer-drive: DockerVirtualDesktopTarget (isolated Xvfb sandbox driven via argv-safe docker exec xdotool) and read-only KdeWaylandLiveTarget (kscreen-doctor / qdbus6 / spectacle), plus DriveFrameBuffer dirty-frame previews for the Artifact Stage."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+chrono = { workspace = true }
+computer-drive = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+sql-ledger = { workspace = true }

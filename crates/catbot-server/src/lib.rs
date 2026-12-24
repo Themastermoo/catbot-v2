@@ -76,10 +76,17 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/api/from-expansion/gpu/lease", post(expansion_acquire_gpu))
         .route("/api/from-expansion/gpu/release", post(expansion_release_gpu))
         .route("/rpc/v1/drive/status", get(drive_status))
+        .route("/rpc/v1/drive/targets", get(drive_targets))
         .route("/rpc/v1/drive/start", post(drive_start))
         .route("/rpc/v1/drive/halt", post(drive_halt))
         .route("/rpc/v1/drive/steer", post(drive_steer))
         .route("/rpc/v1/drive/blocked-apps", post(drive_add_blocked_app))
+        .route("/rpc/v1/voice/status", get(voice_status))
+        .route("/rpc/v1/voice/interrupt", post(voice_interrupt))
+        .route("/rpc/v1/voice/chunk-preview", post(voice_chunk_preview))
+        .route("/rpc/v1/channels", get(list_channels).post(create_channel))
+        .route("/rpc/v1/triggers", get(list_triggers))
+        .route("/rpc/v1/jobs", get(list_scheduled_jobs))
         .route("/rpc/v1/devices", get(list_devices))
         .route("/rpc/v1/devices/pairing", post(create_pairing_code))
         .route("/rpc/v1/devices/pair", post(exchange_pairing))
@@ -824,6 +831,120 @@ async fn drive_status(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     }))
 }
 
+async fn drive_targets() -> Json<Value> {
+    let docker = drive_targets::DockerVirtualDesktopTarget::new(
+        drive_targets::DockerSandboxConfig::default(),
+    )
+    .ok()
+    .map(|t| {
+        json!({
+            "kind": "virtual_desktop",
+            "docker_available": t.is_docker_available(),
+            "container_state": format!("{:?}", t.container_state()),
+        })
+    });
+    let kde = drive_targets::KdeWaylandLiveTarget::new();
+    let displays = kde.display_geometries().unwrap_or_default();
+    Json(json!({
+        "docker_sandbox": docker,
+        "kde_wayland_live": {
+            "kind": "live_desktop",
+            "read_only": true,
+            "displays": displays,
+        }
+    }))
+}
+
+async fn voice_status(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let inventory = host.voice_paths.probe_inventory();
+    let settings = {
+        let guard = host.ledger.lock().unwrap();
+        voice_engine::VoiceStore::load_settings(&guard).ok()
+    };
+    Json(json!({
+        "inventory": inventory,
+        "settings": settings,
+        "playback_state": format!("{:?}", host.voice_engine.playback_state()),
+    }))
+}
+
+async fn voice_interrupt(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.voice_engine.interrupt();
+    Ok(Json(json!({ "interrupted": true })))
+}
+
+#[derive(Deserialize)]
+struct ChunkPreviewBody {
+    text: String,
+}
+
+async fn voice_chunk_preview(
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<ChunkPreviewBody>,
+) -> Json<Value> {
+    let opts = host.voice_engine.chunk_options();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let res = voice_engine::split_speakable_chunks(&body.text, &opts, &cancel);
+    Json(json!({ "chunks": res.chunks, "cancelled": res.cancelled }))
+}
+
+async fn list_channels(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let channels = host
+        .automation_hub
+        .list_channels()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "channels": channels })))
+}
+
+#[derive(Deserialize)]
+struct CreateChannelBody {
+    name: String,
+    #[serde(default)]
+    topic: String,
+    #[serde(default)]
+    burst_mode: bool,
+}
+
+async fn create_channel(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<CreateChannelBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let ch = host
+        .automation_hub
+        .create_channel(automation_hub::CreateChannel {
+            id: None,
+            name: body.name,
+            topic: body.topic,
+            burst_mode: body.burst_mode,
+            max_concurrency: None,
+            max_burst_depth: None,
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "channel": ch })))
+}
+
+async fn list_triggers(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let triggers = host
+        .automation_hub
+        .list_triggers()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "triggers": triggers })))
+}
+
+async fn list_scheduled_jobs(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let jobs = host
+        .automation_hub
+        .list_scheduled_jobs()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "jobs": jobs })))
+}
+
 #[derive(Deserialize)]
 struct DriveStartBody {
     bot_id: String,
@@ -1045,7 +1166,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 15);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 17);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

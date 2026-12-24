@@ -4,6 +4,16 @@
 //! When the primary hits a rate limit or transient outage, turns fall back cleanly;
 //! once the primary cooldown expires, conversations automatically return to the primary
 //! model (`REQ-CORE-014`).
+//!
+//! Concrete cloud adapters (Anthropic, OpenAI, Gemini, Grok) live in [`http_driver`] and are
+//! re-exported at the crate root.
+
+pub mod http_driver;
+
+pub use http_driver::{
+    ANTHROPIC_VERSION, CloudConfigError, CloudProviderConfig, CloudProviderKind, HttpCloudDriver,
+    SecretGetter, build_request_body, map_http_failure, parse_response, retry_after_hint,
+};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -93,11 +103,9 @@ impl InferencePort for EscalatingInferRouter {
             match self.primary.run_turn(req.clone()).await {
                 Ok(resp) => return Ok(resp),
                 Err(InferError::BackendUnavailable(reason)) => {
-                    self.mark_limited(
-                        &req.slot_id,
-                        now + Duration::seconds(self.default_cooldown_secs),
-                        reason,
-                    );
+                    // Honour a provider `Retry-After` hint when the adapter surfaced one.
+                    let secs = retry_after_hint(&reason).unwrap_or(self.default_cooldown_secs);
+                    self.mark_limited(&req.slot_id, now + Duration::seconds(secs), reason);
                 }
                 Err(other) => return Err(other),
             }

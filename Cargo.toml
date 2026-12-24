@@ -21,10 +21,13 @@ members = [
     "bricks/memory-index",
     "bricks/stage-port",
     "bricks/voice-port",
+    "bricks/voice-engine",
     "bricks/computer-drive",
+    "bricks/drive-targets",
     "bricks/remote-door",
     "bricks/cloud-drivers",
     "bricks/chat-hub",
+    "bricks/automation-hub",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -74,8 +77,11 @@ project-hub = { path = "bricks/project-hub" }
 memory-index = { path = "bricks/memory-index" }
 stage-port = { path = "bricks/stage-port" }
 voice-port = { path = "bricks/voice-port" }
+voice-engine = { path = "bricks/voice-engine" }
 computer-drive = { path = "bricks/computer-drive" }
+drive-targets = { path = "bricks/drive-targets" }
 remote-door = { path = "bricks/remote-door" }
 chat-hub = { path = "bricks/chat-hub" }
+automation-hub = { path = "bricks/automation-hub" }
 catbot-ui = { path = "crates/catbot-ui" }
 catbot-server = { path = "crates/catbot-server" }

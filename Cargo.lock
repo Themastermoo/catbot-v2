@@ -132,6 +132,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "automation-hub"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "team-port",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -266,6 +281,7 @@ dependencies = [
  "approval-gate",
  "approval-port",
  "asset-bus",
+ "automation-hub",
  "axum",
  "base64 0.22.1",
  "catbot-connector-sdk",
@@ -275,6 +291,7 @@ dependencies = [
  "chrono",
  "computer-drive",
  "connector-host",
+ "drive-targets",
  "futures-util",
  "gpu-lease",
  "infer-port",
@@ -293,6 +310,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "voice-engine",
  "voice-port",
  "workspace-tools",
 ]
@@ -421,9 +439,12 @@ name = "cloud-drivers"
 version = "0.1.0-alpha.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "infer-port",
+ "reqwest",
  "serde",
+ "serde_json",
  "thiserror",
  "tokio",
 ]
@@ -526,6 +547,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "drive-targets"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "computer-drive",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -2030,6 +2065,23 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "voice-engine"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+ "voice-port",
+]
 
 [[package]]
 name = "voice-port"

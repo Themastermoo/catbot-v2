@@ -9,10 +9,12 @@ use agent_team::SqliteAgentTeam;
 use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use asset_bus::AssetBusPort;
+use automation_hub::AutomationHub;
 use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
 use chat_hub::SqliteChatHub;
 use computer_drive::ComputerDriveCoordinator;
 use connector_host::ConnectorHost;
+use drive_targets::{DockerSandboxConfig, DockerVirtualDesktopTarget, KdeWaylandLiveTarget};
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
 use infer_port::InferencePort;
 use local_infer::LocalInferEngine;
@@ -24,6 +26,9 @@ use skills_runner::SqliteSkillsRunner;
 use sql_ledger::SqlLedger;
 use stage_port::WorkspaceLayout;
 use team_port::TeamBusPort;
+use voice_engine::{
+    KokoroHttpOrCliAdapter, VoiceEngineCoordinator, VoicePaths, VoiceStore, WhisperSttAdapter,
+};
 
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
 
@@ -210,15 +215,51 @@ impl Brick for SkillsRunnerBrick {
     }
 }
 
-struct VoiceBridgeBrick;
-impl Brick for VoiceBridgeBrick {
+struct VoiceEngineBrick;
+impl Brick for VoiceEngineBrick {
     fn manifest(&self) -> BrickManifest {
         BrickManifest {
-            id: "voice-bridge".into(),
+            id: "voice-engine".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             required: false,
-            provides: vec![voice_port::CONTRACT.into()],
-            requires: vec![],
+            provides: vec![
+                voice_engine::STREAM_CONTRACT.into(),
+                voice_engine::ENGINE_CONTRACT.into(),
+            ],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct DriveTargetsBrick;
+impl Brick for DriveTargetsBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "drive-targets".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec!["drive.targets/v1".into()],
+            requires: vec![
+                computer_drive::SESSION_CONTRACT.into(),
+                computer_drive::PERCEIVE_CONTRACT.into(),
+                computer_drive::ACTUATE_CONTRACT.into(),
+            ],
+        }
+    }
+}
+
+struct AutomationHubBrick;
+impl Brick for AutomationHubBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "automation-hub".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![
+                automation_hub::HUB_CONTRACT.into(),
+                automation_hub::CHANNELS_CONTRACT.into(),
+            ],
+            requires: vec![sql_ledger::CONTRACT.into(), team_port::ENVELOPE_CONTRACT.into()],
         }
     }
 }
@@ -292,6 +333,9 @@ pub struct AssembledHost {
     pub computer_drive: Arc<ComputerDriveCoordinator>,
     pub remote_door: Arc<SqliteRemoteDoor>,
     pub chat_hub: Arc<SqliteChatHub>,
+    pub voice_paths: VoicePaths,
+    pub voice_engine: Arc<VoiceEngineCoordinator>,
+    pub automation_hub: Arc<AutomationHub>,
     pub http_client: reqwest::Client,
     pub studio_endpoint: Mutex<String>,
     pub studio_key: Mutex<Option<String>>,
@@ -354,6 +398,27 @@ impl AssembledHost {
         let computer_drive = Arc::new(ComputerDriveCoordinator::new(Arc::clone(&ledger))?);
         let remote_door = Arc::new(SqliteRemoteDoor::new(Arc::clone(&ledger))?);
         let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
+        let automation_hub = Arc::new(AutomationHub::new(Arc::clone(&ledger))?);
+        let voice_paths = VoicePaths::default_user_dir();
+        {
+            let mut guard = ledger.lock().unwrap();
+            VoiceStore::apply_migrations(&mut guard)?;
+        }
+        let voice_engine = Arc::new(VoiceEngineCoordinator::new(
+            Arc::new(KokoroHttpOrCliAdapter::new(voice_paths.clone(), None)),
+            Arc::new(WhisperSttAdapter::new(
+                voice_paths.clone(),
+                "base.en",
+                None,
+            )),
+        ));
+        {
+            let guard = ledger.lock().unwrap();
+            let _ = voice_engine.sync_from_ledger(&guard);
+        }
+        // Probe target backends cleanly at boot without failing if Docker/Wayland tools are absent.
+        let _ = DockerVirtualDesktopTarget::new(DockerSandboxConfig::default());
+        let _ = KdeWaylandLiveTarget::new();
         let http_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
             .build()?;
@@ -395,10 +460,12 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(WorkspaceToolsBrick))?;
         foundation.registry.register(Arc::new(AgentTeamBrick))?;
         foundation.registry.register(Arc::new(SkillsRunnerBrick))?;
-        foundation.registry.register(Arc::new(VoiceBridgeBrick))?;
+        foundation.registry.register(Arc::new(VoiceEngineBrick))?;
         foundation.registry.register(Arc::new(ComputerDriveBrick))?;
+        foundation.registry.register(Arc::new(DriveTargetsBrick))?;
         foundation.registry.register(Arc::new(RemoteDoorBrick))?;
         foundation.registry.register(Arc::new(ChatHubBrick))?;
+        foundation.registry.register(Arc::new(AutomationHubBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
         foundation.boot()?;
@@ -417,6 +484,9 @@ impl AssembledHost {
             computer_drive,
             remote_door,
             chat_hub,
+            voice_paths,
+            voice_engine,
+            automation_hub,
             http_client,
             studio_endpoint: Mutex::new(studio_endpoint),
             studio_key: Mutex::new(studio_key),

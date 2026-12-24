@@ -1,6 +1,6 @@
 [package]
 name = "cloud-drivers"
-description = "Optional cloud escalation router behind infer.turn/v1 with rate-limit cooldown tracking and automatic return to primary local models."
+description = "Optional cloud escalation router behind infer.turn/v1 with rate-limit cooldown tracking, automatic return to primary local models, and HTTP adapters for Anthropic, OpenAI, Gemini, and Grok."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,11 @@ license.workspace = true
 async-trait = { workspace = true }
 chrono = { workspace = true }
 infer-port = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+axum = { workspace = true }
 tokio = { workspace = true }

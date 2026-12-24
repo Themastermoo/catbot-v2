@@ -10,6 +10,7 @@ agent-team = { workspace = true }
 approval-gate = { workspace = true }
 approval-port = { workspace = true }
 asset-bus = { workspace = true }
+automation-hub = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
 catbot-connector-sdk = { workspace = true }
@@ -19,6 +20,7 @@ chat-hub = { workspace = true }
 chrono = { workspace = true }
 computer-drive = { workspace = true }
 connector-host = { workspace = true }
+drive-targets = { workspace = true }
 futures-util = { workspace = true }
 gpu-lease = { workspace = true }
 infer-port = { workspace = true }
@@ -36,6 +38,7 @@ stage-port = { workspace = true }
 team-port = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
+voice-engine = { workspace = true }
 voice-port = { workspace = true }
 workspace-tools = { workspace = true }
 
