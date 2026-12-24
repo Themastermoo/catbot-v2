@@ -280,6 +280,7 @@ dependencies = [
  "memory-index",
  "project-hub",
  "project-port",
+ "remote-door",
  "serde",
  "serde_json",
  "skills-runner",
@@ -386,6 +387,18 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "cloud-drivers"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "infer-port",
+ "serde",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "colorchoice"
@@ -1309,6 +1322,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "remote-door"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "sha2",
+ "sql-ledger",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

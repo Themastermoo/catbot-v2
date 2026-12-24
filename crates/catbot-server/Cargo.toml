@@ -24,6 +24,7 @@ local-infer = { workspace = true }
 memory-index = { workspace = true }
 project-hub = { workspace = true }
 project-port = { workspace = true }
+remote-door = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 skills-runner = { workspace = true }

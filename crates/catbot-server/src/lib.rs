@@ -67,6 +67,10 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/drive/halt", post(drive_halt))
         .route("/rpc/v1/drive/steer", post(drive_steer))
         .route("/rpc/v1/drive/blocked-apps", post(drive_add_blocked_app))
+        .route("/rpc/v1/devices", get(list_devices))
+        .route("/rpc/v1/devices/pairing", post(create_pairing_code))
+        .route("/rpc/v1/devices/pair", post(exchange_pairing))
+        .route("/rpc/v1/devices/{id}/unpair", post(unpair_device))
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/stream/v1/events", get(event_stream))
@@ -573,6 +577,49 @@ async fn drive_add_blocked_app(
     Ok(Json(json!({ "blocked_apps": host.computer_drive.blocked_apps() })))
 }
 
+async fn list_devices(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "devices": host.remote_door.list_devices() }))
+}
+
+async fn create_pairing_code(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let code = host
+        .remote_door
+        .create_pairing_code()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "pairing": code })))
+}
+
+#[derive(Deserialize)]
+struct ExchangePairingBody {
+    code: String,
+    name: String,
+}
+
+async fn exchange_pairing(
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<ExchangePairingBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let (device, key) = host
+        .remote_door
+        .exchange_pairing_code(&body.code, &body.name)
+        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
+    Ok(Json(json!({ "device": device, "key": key })))
+}
+
+async fn unpair_device(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let unpaired = host.remote_door.unpair_device(id);
+    Ok(Json(json!({ "unpaired": unpaired })))
+}
+
 async fn get_layout(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let layout = host.layout.lock().unwrap().clone();
     Json(json!({ "layout": layout }))
@@ -650,7 +697,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 13);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 14);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

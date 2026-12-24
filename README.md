@@ -29,6 +29,8 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | | `bricks/connector-host` | Persistent SQLite `connector` block: `expansion.v2` registry, hashed loopback tokens & instant revocation, GPU lease brokering, and SHA-256 verified cross-studio Asset Bus catalog. |
 | | `bricks/voice-port` | `voice.stream/v1` contract for Silero VAD, Whisper STT, Kokoro/Piper TTS, and "Show and Tell" voice+pointer utterances. |
 | | `bricks/computer-drive` | Local Skydive (`drive.session/v1`, `drive.perceive/v1`, `drive.actuate/v1`): OS-thread `AtomicBool` kill switch, `[safety].blocked_apps` blacklist, fractional DPI scaling, dirty-region frame diff, Live/Virtual target ports, and pixel-free audit SQL block. |
+| | `bricks/remote-door` | Paired-device Tailscale Funnel auth (`remote.door/v1`): 10-minute single-use pairing codes, SHA-256 device keys, instant revocation, and idempotent `operation_id` dedup. |
+| | `bricks/cloud-drivers` | Optional cloud escalation router behind `infer.turn/v1` with rate-limit cooldown tracking and automatic return to primary local models. |
 | **Binaries & UI** | `crates/catbot-ui` | Zero-CDN interactive UI shell: Stardock Fences glass card/widget workspace, swappable/drag-resizable 3-panel layout, live Dual-GPU Deck, native Projects, and sandboxed Artifact/Simulator/Game Stage. |
 | | `crates/catbot-server` | Loopback host server (`127.0.0.1:8788`) serving `catbot-ui`, typed `/rpc/v1/*`, `/api/from-expansion/*`, and live `/stream/v1/events` SSE. |
 | | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot project`, `catbot serve`). |

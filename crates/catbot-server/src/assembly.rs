@@ -18,6 +18,7 @@ use local_infer::LocalInferEngine;
 use memory_index::{BankScope, SqliteMemoryIndex};
 use project_hub::SqliteProjectHub;
 use project_port::ProjectWorkspacePort;
+use remote_door::SqliteRemoteDoor;
 use skills_runner::SqliteSkillsRunner;
 use sql_ledger::SqlLedger;
 use stage_port::WorkspaceLayout;
@@ -242,6 +243,19 @@ impl Brick for ComputerDriveBrick {
     }
 }
 
+struct RemoteDoorBrick;
+impl Brick for RemoteDoorBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "remote-door".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![remote_door::CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into(), approval_port::CONTRACT.into()],
+        }
+    }
+}
+
 /// Fully assembled headless Catbot V2 runtime.
 pub struct AssembledHost {
     pub foundation: Mutex<Foundation>,
@@ -255,6 +269,7 @@ pub struct AssembledHost {
     pub skills_runner: Arc<SqliteSkillsRunner>,
     pub connector_host: Arc<ConnectorHost>,
     pub computer_drive: Arc<ComputerDriveCoordinator>,
+    pub remote_door: Arc<SqliteRemoteDoor>,
     pub layout: Mutex<WorkspaceLayout>,
 }
 
@@ -312,6 +327,7 @@ impl AssembledHost {
             env!("CARGO_PKG_VERSION").to_string(),
         )?);
         let computer_drive = Arc::new(ComputerDriveCoordinator::new(Arc::clone(&ledger))?);
+        let remote_door = Arc::new(SqliteRemoteDoor::new(Arc::clone(&ledger))?);
 
         // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
         let layout = ledger
@@ -347,6 +363,7 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(SkillsRunnerBrick))?;
         foundation.registry.register(Arc::new(VoiceBridgeBrick))?;
         foundation.registry.register(Arc::new(ComputerDriveBrick))?;
+        foundation.registry.register(Arc::new(RemoteDoorBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
         foundation.boot()?;
@@ -363,6 +380,7 @@ impl AssembledHost {
             skills_runner,
             connector_host,
             computer_drive,
+            remote_door,
             layout: Mutex::new(layout),
         }))
     }

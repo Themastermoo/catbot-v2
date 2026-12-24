@@ -22,6 +22,8 @@ members = [
     "bricks/stage-port",
     "bricks/voice-port",
     "bricks/computer-drive",
+    "bricks/remote-door",
+    "bricks/cloud-drivers",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -71,5 +73,6 @@ memory-index = { path = "bricks/memory-index" }
 stage-port = { path = "bricks/stage-port" }
 voice-port = { path = "bricks/voice-port" }
 computer-drive = { path = "bricks/computer-drive" }
+remote-door = { path = "bricks/remote-door" }
 catbot-ui = { path = "crates/catbot-ui" }
 catbot-server = { path = "crates/catbot-server" }

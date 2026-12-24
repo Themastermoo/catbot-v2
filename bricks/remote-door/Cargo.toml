@@ -1,0 +1,15 @@
+[package]
+name = "remote-door"
+description = "Authenticated Tailscale Funnel remote door (remote.door/v1): 10-minute single-use pairing codes, SHA-256 device keys, instant revocation, and idempotent operation_id dedup."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

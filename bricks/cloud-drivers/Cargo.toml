@@ -1,0 +1,16 @@
+[package]
+name = "cloud-drivers"
+description = "Optional cloud escalation router behind infer.turn/v1 with rate-limit cooldown tracking and automatic return to primary local models."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+infer-port = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
