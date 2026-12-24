@@ -19,6 +19,7 @@ catbot-foundation = { workspace = true }
 catbot-ui = { workspace = true }
 chat-hub = { workspace = true }
 chrono = { workspace = true }
+cloud-drivers = { workspace = true }
 computer-drive = { workspace = true }
 connector-host = { workspace = true }
 drive-targets = { workspace = true }

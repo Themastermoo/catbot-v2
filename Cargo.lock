@@ -309,6 +309,7 @@ dependencies = [
  "catbot-ui",
  "chat-hub",
  "chrono",
+ "cloud-drivers",
  "computer-drive",
  "connector-host",
  "drive-targets",

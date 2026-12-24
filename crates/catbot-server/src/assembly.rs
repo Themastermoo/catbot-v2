@@ -14,9 +14,12 @@ use asset_bus::AssetBusPort;
 use automation_hub::AutomationHub;
 use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
 use chat_hub::SqliteChatHub;
+use cloud_drivers::CloudProviderConfig;
 use computer_drive::ComputerDriveCoordinator;
 use connector_host::ConnectorHost;
-use drive_targets::{DockerSandboxConfig, DockerVirtualDesktopTarget, KdeWaylandLiveTarget};
+use drive_targets::{
+    DockerSandboxConfig, DockerVirtualDesktopTarget, DriveFrameBuffer, KdeWaylandLiveTarget,
+};
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
 use infer_port::InferencePort;
 use local_infer::LocalInferEngine;
@@ -29,10 +32,12 @@ use sql_ledger::SqlLedger;
 use stage_port::WorkspaceLayout;
 use team_port::TeamBusPort;
 use voice_engine::{
-    KokoroHttpOrCliAdapter, VoiceEngineCoordinator, VoicePaths, VoiceStore, WhisperSttAdapter,
+    KokoroHttpOrCliAdapter, SyntheticTtsDriver, TtsDriver, VoiceEngineCoordinator, VoicePaths,
+    VoiceStore, WhisperSttAdapter,
 };
 
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
+const CLOUD_SLOTS_SETTING_KEY: &str = "cloud.provider_slots";
 
 struct LedgerBrick;
 impl Brick for LedgerBrick {
@@ -356,6 +361,9 @@ pub struct AssembledHost {
     pub voice_engine: Arc<VoiceEngineCoordinator>,
     pub automation_hub: Arc<AutomationHub>,
     pub app_connectors: Arc<SqliteAppConnectors>,
+    pub kde_target: Arc<KdeWaylandLiveTarget>,
+    pub drive_frame_buffer: Mutex<DriveFrameBuffer>,
+    pub cloud_slots: Mutex<Vec<CloudProviderConfig>>,
     pub http_client: reqwest::Client,
     pub studio_endpoint: Mutex<String>,
     pub studio_key: Mutex<Option<String>>,
@@ -430,11 +438,22 @@ impl AssembledHost {
             let mut guard = ledger.lock().unwrap();
             VoiceStore::apply_migrations(&mut guard)?;
         }
+        let voice_inv = voice_paths.probe_inventory();
+        let whisper_model = voice_inv
+            .whisper_models_ready
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "base.en".into());
+        let tts_driver: Arc<dyn TtsDriver> = if voice_inv.kokoro_cli_ready() {
+            Arc::new(KokoroHttpOrCliAdapter::new(voice_paths.clone(), None))
+        } else {
+            Arc::new(SyntheticTtsDriver::default())
+        };
         let voice_engine = Arc::new(VoiceEngineCoordinator::new(
-            Arc::new(KokoroHttpOrCliAdapter::new(voice_paths.clone(), None)),
+            tts_driver,
             Arc::new(WhisperSttAdapter::new(
                 voice_paths.clone(),
-                "base.en",
+                whisper_model,
                 None,
             )),
         ));
@@ -444,7 +463,16 @@ impl AssembledHost {
         }
         // Probe target backends cleanly at boot without failing if Docker/Wayland tools are absent.
         let _ = DockerVirtualDesktopTarget::new(DockerSandboxConfig::default());
-        let _ = KdeWaylandLiveTarget::new();
+        let kde_target = Arc::new(KdeWaylandLiveTarget::new());
+        let drive_frame_buffer = Mutex::new(DriveFrameBuffer::new(16));
+        let cloud_slots = ledger
+            .lock()
+            .unwrap()
+            .get_setting(CLOUD_SLOTS_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Vec<CloudProviderConfig>>(&s).ok())
+            .unwrap_or_default();
         let http_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
             .build()?;
@@ -523,6 +551,9 @@ impl AssembledHost {
             voice_engine,
             automation_hub,
             app_connectors,
+            kde_target,
+            drive_frame_buffer,
+            cloud_slots: Mutex::new(cloud_slots),
             http_client,
             studio_endpoint: Mutex::new(studio_endpoint),
             studio_key: Mutex::new(studio_key),
@@ -540,6 +571,22 @@ impl AssembledHost {
             .map_err(|e| e.to_string())?;
         *self.layout.lock().unwrap() = layout;
         Ok(())
+    }
+
+    pub fn save_cloud_slot(&self, cfg: CloudProviderConfig) -> Result<Vec<CloudProviderConfig>, String> {
+        cfg.validate().map_err(|e| e.to_string())?;
+        let mut guard = self.cloud_slots.lock().unwrap();
+        guard.retain(|c| c.slot_id != cfg.slot_id);
+        guard.push(cfg);
+        let list = guard.clone();
+        drop(guard);
+        let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        self.ledger
+            .lock()
+            .unwrap()
+            .set_setting(CLOUD_SLOTS_SETTING_KEY, &json)
+            .map_err(|e| e.to_string())?;
+        Ok(list)
     }
 
     pub fn shutdown(&self) -> Result<(), FoundationError> {

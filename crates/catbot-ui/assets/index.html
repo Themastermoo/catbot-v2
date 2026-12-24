@@ -56,6 +56,45 @@
     </div>
   </div>
 
+  <!-- Bot Profile Editor Modal -->
+  <div id="bot-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Edit Bot Profile</h3>
+        <button class="icon-btn" id="btn-close-bot-modal">✕</button>
+      </div>
+      <form id="bot-form">
+        <input type="hidden" id="bot-edit-id" />
+        <label>
+          <span>Display Name</span>
+          <input type="text" id="bot-edit-name" required />
+        </label>
+        <label>
+          <span>Role / Title</span>
+          <input type="text" id="bot-edit-title" placeholder="e.g. Systems & Rust Engineer" />
+        </label>
+        <div class="card-row">
+          <label style="flex:1">
+            <span>Accent Color</span>
+            <input type="text" id="bot-edit-color" value="#2dd4bf" />
+          </label>
+          <label style="flex:2">
+            <span>Default Model Slot</span>
+            <select id="bot-edit-slot" class="btn btn-sm"></select>
+          </label>
+        </div>
+        <label>
+          <span>Instructions / System Prompt</span>
+          <textarea id="bot-edit-instructions" rows="5" class="filter-input" style="resize:vertical;font-family:var(--font)"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="btn-cancel-bot-modal">Cancel</button>
+          <button type="submit" class="btn btn-accent">Save Profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="/assets/app.js"></script>
 </body>
 </html>

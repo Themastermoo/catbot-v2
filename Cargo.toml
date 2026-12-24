@@ -82,6 +82,7 @@ voice-engine = { path = "bricks/voice-engine" }
 computer-drive = { path = "bricks/computer-drive" }
 drive-targets = { path = "bricks/drive-targets" }
 remote-door = { path = "bricks/remote-door" }
+cloud-drivers = { path = "bricks/cloud-drivers" }
 chat-hub = { path = "bricks/chat-hub" }
 automation-hub = { path = "bricks/automation-hub" }
 app-connectors = { path = "bricks/app-connectors" }

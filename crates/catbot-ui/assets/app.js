@@ -16,6 +16,17 @@ const state = {
   lastPairingCode: null,
   pages: [],
   mcpServers: [],
+  voiceStatus: null,
+  autoSpeak: false,
+  speaking: false,
+  driveTargets: null,
+  driveFrame: null,
+  channels: [],
+  activeChannelId: null,
+  channelMessages: [],
+  triggers: [],
+  jobs: [],
+  cloudSlots: [],
   deviceKey: localStorage.getItem("catbot_v2_device_key") || "",
   gpus: { devices: [], leases: [] },
   slots: [],
@@ -485,10 +496,65 @@ function renderLeftPanelBody() {
   `;
 }
 
+let activeAudio = null;
+let audioQueue = [];
+
+function stopLocalAudio() {
+  audioQueue = [];
+  if (activeAudio) {
+    try { activeAudio.pause(); } catch (_) {}
+    activeAudio = null;
+  }
+  state.speaking = false;
+}
+
+function playNextAudioChunk() {
+  if (!audioQueue.length) {
+    state.speaking = false;
+    activeAudio = null;
+    return;
+  }
+  const next = audioQueue.shift();
+  const audio = new Audio(`data:${next.mime_type || "audio/wav"};base64,${next.audio_base64}`);
+  activeAudio = audio;
+  audio.onended = () => playNextAudioChunk();
+  audio.onerror = () => playNextAudioChunk();
+  audio.play().catch(() => playNextAudioChunk());
+}
+
+async function speakText(text) {
+  if (!text || !text.trim()) return;
+  stopLocalAudio();
+  state.speaking = true;
+  try {
+    const res = await api("/rpc/v1/voice/speak", {
+      method: "POST",
+      body: JSON.stringify({ text, bot_id: state.activeBot, interrupt: true }),
+    });
+    const chunks = res.chunks || [];
+    if (!chunks.length) {
+      state.speaking = false;
+      return;
+    }
+    audioQueue = chunks;
+    playNextAudioChunk();
+  } catch (e) {
+    state.speaking = false;
+    logStage("err", "Voice speak failed: " + e.message);
+  }
+}
+
+async function interruptVoice() {
+  stopLocalAudio();
+  try {
+    await api("/rpc/v1/voice/interrupt", { method: "POST" });
+  } catch (_) {}
+}
+
 function renderChatPanelBody() {
   const msgs = state.messages.length
     ? state.messages
-        .map((m) => {
+        .map((m, idx) => {
           const traces = (m.tool_trace || [])
             .map((t) => `<span class="tool-badge">⚙ ${escapeHtml(t.tool)} ${t.ok ? "✓" : "✕"}</span>`)
             .join("");
@@ -496,12 +562,17 @@ function renderChatPanelBody() {
             m.usage && (m.usage.prompt_tokens || m.usage.completion_tokens)
               ? `<span class="mono">${m.usage.prompt_tokens}p / ${m.usage.completion_tokens}c</span>`
               : "";
+          const speakBtn =
+            m.role !== "user"
+              ? `<button type="button" class="icon-btn" data-speak-msg="${idx}" title="Speak with local Kokoro/Piper">🔊</button>`
+              : "";
           return `
           <div class="msg ${m.role === "user" ? "msg-user" : "msg-bot"}">
             <div class="msg-meta">
               <strong>${escapeHtml(m.sender || m.who || m.role)}</strong>
               ${m.slot_id ? `<span class="mono">${escapeHtml(m.slot_id)}</span>` : ""}
               ${usageStr}
+              ${speakBtn}
             </div>
             ${traces ? `<div>${traces}</div>` : ""}
             <div style="white-space:pre-wrap">${escapeHtml(m.content || m.text || "")}</div>
@@ -540,14 +611,17 @@ function renderChatPanelBody() {
 
   return `
     <div class="card-row" style="flex-wrap:wrap">
-      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
         <select id="bot-select" class="btn btn-sm">${botOpts}</select>
+        <button type="button" class="btn btn-sm" id="btn-edit-bot" title="Edit bot instructions, title, color, and default model">✎ Edit</button>
         <select id="slot-select" class="btn btn-sm">${slotOpts}</select>
       </div>
-      <div style="display:flex;gap:5px">
-        <button class="btn btn-sm" id="btn-new-thread">+ Thread</button>
-        <button class="btn btn-sm btn-accent" id="btn-launch-game">▶ Game</button>
-        <button class="btn btn-sm" id="btn-inline-card">◫ Inline Card</button>
+      <div style="display:flex;gap:5px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm ${state.autoSpeak ? "btn-accent" : ""}" id="btn-toggle-autospeak" title="Auto-speak replies via local Kokoro/Piper">${state.autoSpeak ? "🔊 Auto" : "🔇 Voice"}</button>
+        <button type="button" class="btn btn-sm btn-danger" id="btn-stop-voice" title="Instant barge-in voice stop">■</button>
+        <button type="button" class="btn btn-sm" id="btn-new-thread">+ Thread</button>
+        <button type="button" class="btn btn-sm btn-accent" id="btn-launch-game">▶ Game</button>
+        <button type="button" class="btn btn-sm" id="btn-inline-card">◫ Card</button>
       </div>
     </div>
     ${approvalBanner}
@@ -565,11 +639,13 @@ function renderStagePanelBody() {
   const studioBadge = state.studioHealth.online ? "ONLINE" : "OFFLINE";
   const tabs = `
     <div class="stage-tabs">
-      <button class="btn btn-sm ${state.stageTab === "studio" ? "active" : ""}" data-stage-tab="studio">Studio V2 Art (${studioBadge})</button>
-      <button class="btn btn-sm ${state.stageTab === "simulator" ? "active" : ""}" data-stage-tab="simulator">Live Simulator / Game</button>
+      <button class="btn btn-sm ${state.stageTab === "studio" ? "active" : ""}" data-stage-tab="studio">Studio V2 (${studioBadge})</button>
+      <button class="btn btn-sm ${state.stageTab === "simulator" ? "active" : ""}" data-stage-tab="simulator">Simulator</button>
+      <button class="btn btn-sm ${state.stageTab === "skydive" ? "active" : ""}" data-stage-tab="skydive">Skydive View</button>
+      <button class="btn btn-sm ${state.stageTab === "channels" ? "active" : ""}" data-stage-tab="channels">Channels (${state.channels.length})</button>
       <button class="btn btn-sm ${state.stageTab === "bricks" ? "active" : ""}" data-stage-tab="bricks">Bricks (${state.bricks.length})</button>
       <button class="btn btn-sm ${state.stageTab === "audit" ? "active" : ""}" data-stage-tab="audit">Audit</button>
-      <button class="btn btn-sm" id="btn-focus-stage" title="Swap Artifact Stage into the Center slot">⇄ Focus Center</button>
+      <button class="btn btn-sm" id="btn-focus-stage" title="Swap Artifact Stage into the Center slot">⇄ Center</button>
     </div>`;
 
   if (state.stageTab === "studio") {
@@ -639,6 +715,81 @@ function renderStagePanelBody() {
       </div>
       <div id="stage-console-box" class="console-box">
         ${state.stageConsole.map((l) => `<div class="console-line">${escapeHtml(l)}</div>`).join("")}
+      </div>`;
+  }
+
+  if (state.stageTab === "skydive") {
+    const hud = state.drive.hud || { active: false, halted: false, intent: "" };
+    const dt = state.driveTargets || {};
+    const displays = (dt.kde_wayland_live && dt.kde_wayland_live.displays) ? dt.kde_wayland_live.displays : [];
+    const dispHtml = displays.length
+      ? displays.map((d) => `<div class="mono">Display #${d.display_id}: ${d.logical_width}×${d.logical_height} @ (${d.offset_x},${d.offset_y}) scale ${d.scale_factor}x</div>`).join("")
+      : `<div class="mono">No live KDE displays probed.</div>`;
+    const dockerLine = dt.docker_sandbox
+      ? `Docker: available=${dt.docker_sandbox.docker_available} · container=${dt.docker_sandbox.container_state}`
+      : "Docker target unavailable";
+    const frameHtml = state.driveFrame && state.driveFrame.data_url
+      ? `<img class="studio-img" src="${state.driveFrame.data_url}" alt="Skydive live frame" />
+         <div class="mono">Frame #${state.driveFrame.seq} · ${state.driveFrame.width || "?"}×${state.driveFrame.height || "?"} · changed=${state.driveFrame.changed}</div>`
+      : `<div class="mono">Start a Local Skydive session and click "📷 Capture Frame" to inspect a gated live snapshot (strictly enforces Kill Switch &amp; blocked_apps).</div>`;
+    return `
+      ${tabs}
+      <div class="card">
+        <div class="card-row">
+          <strong>Live Skydive Viewport</strong>
+          <span class="pill ${hud.active ? "pill-ok" : "pill-muted"}">${hud.active ? "HUD ON" : "SAFE"}</span>
+        </div>
+        ${dispHtml}
+        <div class="mono">${escapeHtml(dockerLine)}</div>
+        <div class="card-row">
+          <button type="button" class="btn btn-sm btn-accent" id="btn-stage-capture">📷 Capture Frame</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btn-stage-halt">■ Kill Switch (Esc×2)</button>
+        </div>
+      </div>
+      <div class="card">${frameHtml}</div>`;
+  }
+
+  if (state.stageTab === "channels") {
+    const chList = state.channels.length
+      ? state.channels
+          .map(
+            (c) => `
+            <div class="card">
+              <div class="card-row">
+                <strong>#${escapeHtml(c.name)}</strong>
+                <span class="pill ${c.burst_mode ? "pill-ok" : "pill-muted"}">${c.burst_mode ? "BURST ON" : "STANDARD"}</span>
+              </div>
+              <div class="mono">${escapeHtml(c.topic || "No topic")}</div>
+              <div class="card-row">
+                <input class="filter-input" style="flex:1" placeholder="Post to #${escapeHtml(c.name)}..." data-ch-msg-input="${escapeHtml(c.id)}" />
+                <button type="button" class="btn btn-sm btn-accent" data-ch-post="${escapeHtml(c.id)}">Send</button>
+              </div>
+            </div>`
+          )
+          .join("")
+      : `<div class="mono">No team channels yet. Create one below (enable Burst Mode for parallel bot fan-out!).</div>`;
+    return `
+      ${tabs}
+      <div class="card">
+        <strong>Create Team Channel</strong>
+        <form id="channel-create-form" style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
+          <div class="card-row">
+            <input id="ch-name" class="filter-input" style="flex:1" placeholder="e.g. architecture" required />
+            <label class="check-chip"><input type="checkbox" id="ch-burst" checked />Burst Mode</label>
+          </div>
+          <div class="card-row">
+            <input id="ch-topic" class="filter-input" style="flex:1" placeholder="Channel topic..." />
+            <button type="submit" class="btn btn-sm btn-accent">+ Create</button>
+          </div>
+        </form>
+      </div>
+      ${chList}
+      <div class="card">
+        <div class="card-row">
+          <strong>Automation &amp; Cloud Escalation</strong>
+          <span class="mono">triggers=${state.triggers.length} · jobs=${state.jobs.length} · cloud=${state.cloudSlots.length}</span>
+        </div>
+        <div class="mono">Background scheduler ticks every 15s and listens to FoundationEvent topics automatically.</div>
       </div>`;
   }
 
@@ -1062,6 +1213,109 @@ function bindWorkspaceEvents() {
     });
   }
 
+  const editBotBtn = document.getElementById("btn-edit-bot");
+  if (editBotBtn) {
+    editBotBtn.addEventListener("click", () => {
+      const bot = state.bots.find((b) => b.bot_id === state.activeBot);
+      if (!bot) return;
+      document.getElementById("bot-edit-id").value = bot.bot_id;
+      document.getElementById("bot-edit-name").value = bot.name || bot.bot_id;
+      document.getElementById("bot-edit-title").value = bot.title || "";
+      document.getElementById("bot-edit-color").value = bot.color || "#2dd4bf";
+      document.getElementById("bot-edit-instructions").value = bot.instructions || "";
+      const slotSel = document.getElementById("bot-edit-slot");
+      slotSel.innerHTML = `<option value="">(auto)</option>` + state.slots
+        .map((s) => `<option value="${escapeHtml(s.slot.id)}" ${s.slot.id === bot.default_slot_id ? "selected" : ""}>${escapeHtml(s.slot.model_name)}</option>`)
+        .join("");
+      document.getElementById("bot-modal").classList.remove("hidden");
+    });
+  }
+
+  const autoSpeakBtn = document.getElementById("btn-toggle-autospeak");
+  if (autoSpeakBtn) {
+    autoSpeakBtn.addEventListener("click", () => {
+      state.autoSpeak = !state.autoSpeak;
+      renderWorkspace();
+    });
+  }
+
+  const stopVoiceBtn = document.getElementById("btn-stop-voice");
+  if (stopVoiceBtn) {
+    stopVoiceBtn.addEventListener("click", () => interruptVoice());
+  }
+
+  document.querySelectorAll("[data-speak-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.speakMsg);
+      const m = state.messages[idx];
+      if (m) speakText(m.content || m.text || "");
+    });
+  });
+
+  const stageCap = document.getElementById("btn-stage-capture");
+  if (stageCap) {
+    stageCap.addEventListener("click", async () => {
+      try {
+        const res = await api("/rpc/v1/drive/frame");
+        state.driveFrame = res.frame;
+        renderWorkspace();
+      } catch (e) {
+        alert("Capture blocked or unavailable: " + e.message);
+      }
+    });
+  }
+  const stageHalt = document.getElementById("btn-stage-halt");
+  if (stageHalt) {
+    stageHalt.addEventListener("click", async () => {
+      await api("/rpc/v1/drive/halt", { method: "POST", body: JSON.stringify({ reason: "Stage Kill Switch" }) });
+      await refreshAll();
+    });
+  }
+
+  const chForm = document.getElementById("channel-create-form");
+  if (chForm) {
+    chForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("ch-name").value.trim();
+      const topic = document.getElementById("ch-topic").value.trim();
+      const burst_mode = document.getElementById("ch-burst").checked;
+      if (!name) return;
+      try {
+        const created = await api("/rpc/v1/channels", {
+          method: "POST",
+          body: JSON.stringify({ name, topic, burst_mode }),
+        });
+        // Add active bot automatically so Burst Mode works immediately.
+        await api(`/rpc/v1/channels/${encodeURIComponent(created.channel.id)}/members`, {
+          method: "POST",
+          body: JSON.stringify({ bot_id: state.activeBot }),
+        });
+        await refreshAll();
+      } catch (err) {
+        alert("Could not create channel: " + err.message);
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-ch-post]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cid = btn.dataset.chPost;
+      const inp = document.querySelector(`[data-ch-msg-input="${cid}"]`);
+      if (!inp || !inp.value.trim()) return;
+      try {
+        const res = await api(`/rpc/v1/channels/${encodeURIComponent(cid)}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ sender_id: "moo", sender_is_bot: false, body: inp.value.trim() }),
+        });
+        inp.value = "";
+        logStage("log", `Posted to channel; Burst Mode dispatched ${res.dispatched} bot envelope(s).`);
+        await refreshAll();
+      } catch (err) {
+        alert("Channel post error: " + err.message);
+      }
+    });
+  });
+
   const slotSel = document.getElementById("slot-select");
   if (slotSel) {
     slotSel.addEventListener("change", () => { state.activeSlot = slotSel.value; });
@@ -1172,6 +1426,9 @@ function bindWorkspaceEvents() {
         });
         state.activeThreadId = res.outcome.thread_id;
         state.pendingApproval = res.outcome.pending_approval || null;
+        if (state.autoSpeak && res.outcome.reply && res.outcome.reply.content) {
+          speakText(res.outcome.reply.content);
+        }
         await loadActiveBotThread();
         await refreshAll();
       } catch (err) {
@@ -1186,7 +1443,7 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, slotsRes, botsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes] =
+    const [health, bricks, gpus, slotsRes, botsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
       await Promise.all([
         api("/api/health"),
         api("/api/bricks"),
@@ -1203,6 +1460,11 @@ async function refreshAll() {
         api("/rpc/v1/devices"),
         api("/rpc/v1/pages"),
         api("/rpc/v1/mcp/servers"),
+        api("/rpc/v1/drive/targets"),
+        api("/rpc/v1/channels"),
+        api("/rpc/v1/triggers"),
+        api("/rpc/v1/jobs"),
+        api("/rpc/v1/cloud/slots"),
       ]);
     document.getElementById("health-pill").textContent = `v${health.version} · ${health.bricks} bricks · ${health.sqlRevisions} SQL blocks`;
     document.getElementById("health-pill").className = "pill pill-ok";
@@ -1232,6 +1494,11 @@ async function refreshAll() {
     state.devices = devsRes.devices || [];
     state.pages = pagesRes.pages || [];
     state.mcpServers = mcpRes.servers || [];
+    state.driveTargets = driveT || null;
+    state.channels = chRes.channels || [];
+    state.triggers = trRes.triggers || [];
+    state.jobs = jobRes.jobs || [];
+    state.cloudSlots = cloudRes.slots || [];
     document.body.classList.toggle("drive-active", Boolean(state.drive.hud && state.drive.hud.active));
     if (layoutRes.layout && Array.isArray(layoutRes.layout.order)) {
       state.layout = layoutRes.layout;
@@ -1309,6 +1576,34 @@ document.getElementById("project-form").addEventListener("submit", async (e) => 
     await refreshAll();
   } catch (err) {
     alert("Could not open project: " + err.message);
+  }
+});
+
+const botModal = document.getElementById("bot-modal");
+document.getElementById("btn-close-bot-modal").addEventListener("click", () => botModal.classList.add("hidden"));
+document.getElementById("btn-cancel-bot-modal").addEventListener("click", () => botModal.classList.add("hidden"));
+document.getElementById("bot-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const bot_id = document.getElementById("bot-edit-id").value;
+  const existing = state.bots.find((b) => b.bot_id === bot_id) || {};
+  try {
+    await api("/rpc/v1/bots", {
+      method: "POST",
+      body: JSON.stringify({
+        bot_id,
+        name: document.getElementById("bot-edit-name").value.trim(),
+        title: document.getElementById("bot-edit-title").value.trim(),
+        color: document.getElementById("bot-edit-color").value.trim() || "#2dd4bf",
+        default_slot_id: document.getElementById("bot-edit-slot").value || null,
+        instructions: document.getElementById("bot-edit-instructions").value,
+        source: existing.source || "v2",
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    botModal.classList.add("hidden");
+    await refreshAll();
+  } catch (err) {
+    alert("Could not save bot profile: " + err.message);
   }
 });
 

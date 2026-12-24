@@ -22,7 +22,8 @@ use axum::{
 use base64::Engine as _;
 use catbot_foundation::{FoundationEvent, HostConfig};
 use chat_hub::BotProfile;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use cloud_drivers::CloudProviderConfig;
 use computer_drive::{DriveScope, DriveTargetKind, probe_desktop_environment};
 use futures_util::stream::{self, Stream};
 use infer_port::{InferencePort, TurnRequest};
@@ -49,6 +50,7 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/infer/slots", get(list_infer_slots).post(register_infer_slot))
         .route("/rpc/v1/infer/discover", post(discover_infer_slots))
         .route("/rpc/v1/infer/turn", post(run_infer_turn))
+        .route("/rpc/v1/cloud/slots", get(list_cloud_slots).post(register_cloud_slot))
         .route("/rpc/v1/bots", get(list_bots).post(upsert_bot))
         .route("/rpc/v1/bots/import-v1", post(import_v1_bots))
         .route("/rpc/v1/bots/import-v1-history", post(import_v1_history))
@@ -82,16 +84,28 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/api/from-expansion/gpu/release", post(expansion_release_gpu))
         .route("/rpc/v1/drive/status", get(drive_status))
         .route("/rpc/v1/drive/targets", get(drive_targets))
+        .route("/rpc/v1/drive/frame", get(drive_capture_frame))
         .route("/rpc/v1/drive/start", post(drive_start))
         .route("/rpc/v1/drive/halt", post(drive_halt))
         .route("/rpc/v1/drive/steer", post(drive_steer))
         .route("/rpc/v1/drive/blocked-apps", post(drive_add_blocked_app))
         .route("/rpc/v1/voice/status", get(voice_status))
+        .route("/rpc/v1/voice/settings", get(get_voice_settings).put(put_voice_settings))
+        .route("/rpc/v1/voice/speak", post(voice_speak))
+        .route("/rpc/v1/voice/transcribe", post(voice_transcribe))
         .route("/rpc/v1/voice/interrupt", post(voice_interrupt))
         .route("/rpc/v1/voice/chunk-preview", post(voice_chunk_preview))
         .route("/rpc/v1/channels", get(list_channels).post(create_channel))
-        .route("/rpc/v1/triggers", get(list_triggers))
-        .route("/rpc/v1/jobs", get(list_scheduled_jobs))
+        .route("/rpc/v1/channels/{id}/members", post(add_channel_member))
+        .route(
+            "/rpc/v1/channels/{id}/messages",
+            get(list_channel_messages).post(post_channel_message),
+        )
+        .route("/rpc/v1/triggers", get(list_triggers).post(create_trigger))
+        .route("/rpc/v1/triggers/{id}/toggle", post(toggle_trigger))
+        .route("/rpc/v1/triggers/fire", post(fire_trigger_event))
+        .route("/rpc/v1/jobs", get(list_scheduled_jobs).post(create_scheduled_job))
+        .route("/rpc/v1/jobs/tick", post(tick_scheduled_jobs))
         .route("/rpc/v1/mcp/servers", get(list_mcp_servers).post(upsert_mcp_server))
         .route("/rpc/v1/mcp/servers/{id}/probe", post(probe_mcp_server))
         .route("/rpc/v1/pages", get(list_published_pages).post(publish_page))
@@ -145,12 +159,20 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/studio/produce", post(studio_produce))
         .route("/rpc/v1/drive/status", get(drive_status))
         .route("/rpc/v1/drive/targets", get(drive_targets))
+        .route("/rpc/v1/drive/frame", get(drive_capture_frame))
         .route("/rpc/v1/drive/halt", post(drive_halt))
         .route("/rpc/v1/drive/steer", post(drive_steer))
         .route("/rpc/v1/voice/status", get(voice_status))
+        .route("/rpc/v1/voice/speak", post(voice_speak))
+        .route("/rpc/v1/voice/transcribe", post(voice_transcribe))
         .route("/rpc/v1/voice/interrupt", post(voice_interrupt))
         .route("/rpc/v1/voice/chunk-preview", post(voice_chunk_preview))
         .route("/rpc/v1/channels", get(list_channels).post(create_channel))
+        .route("/rpc/v1/channels/{id}/members", post(add_channel_member))
+        .route(
+            "/rpc/v1/channels/{id}/messages",
+            get(list_channel_messages).post(post_channel_message),
+        )
         .route("/rpc/v1/triggers", get(list_triggers))
         .route("/rpc/v1/jobs", get(list_scheduled_jobs))
         .route("/rpc/v1/mcp/servers", get(list_mcp_servers))
@@ -329,6 +351,23 @@ async fn list_gpus(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
 async fn list_infer_slots(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let slots = host.local_infer.registered_configs();
     Json(json!({ "slots": slots }))
+}
+
+async fn list_cloud_slots(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let slots = host.cloud_slots.lock().unwrap().clone();
+    Json(json!({ "slots": slots }))
+}
+
+async fn register_cloud_slot(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(cfg): Json<CloudProviderConfig>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let slots = host
+        .save_cloud_slot(cfg)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "slots": slots })))
 }
 
 async fn register_infer_slot(
@@ -1205,6 +1244,30 @@ async fn drive_targets() -> Json<Value> {
     }))
 }
 
+async fn drive_capture_frame(
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let preview = {
+        let mut buf = host.drive_frame_buffer.lock().unwrap();
+        buf.capture_via(&host.computer_drive, host.kde_target.as_ref())
+    };
+    match preview {
+        Ok(p) => Ok(Json(json!({ "frame": p }))),
+        Err(computer_drive::DriveError::NoActiveSession) => Err((
+            StatusCode::CONFLICT,
+            "no active Local Skydive session — start a session first".into(),
+        )),
+        Err(computer_drive::DriveError::Halted(why)) => {
+            Err((StatusCode::CONFLICT, format!("halted by kill switch: {why}")))
+        }
+        Err(computer_drive::DriveError::BlockedApp(app)) => Err((
+            StatusCode::FORBIDDEN,
+            format!("blocked sensitive app '{app}' — capture refused"),
+        )),
+        Err(e) => Err((StatusCode::BAD_GATEWAY, e.to_string())),
+    }
+}
+
 async fn voice_status(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let inventory = host.voice_paths.probe_inventory();
     let settings = {
@@ -1216,6 +1279,107 @@ async fn voice_status(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
         "settings": settings,
         "playback_state": format!("{:?}", host.voice_engine.playback_state()),
     }))
+}
+
+async fn get_voice_settings(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let guard = host.ledger.lock().unwrap();
+    let settings = voice_engine::VoiceStore::load_settings(&guard)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "settings": settings })))
+}
+
+async fn put_voice_settings(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(settings): Json<voice_engine::VoiceSettings>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let saved = {
+        let mut guard = host.ledger.lock().unwrap();
+        voice_engine::VoiceStore::save_settings(&mut guard, &settings)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let _ = host.voice_engine.sync_from_ledger(&guard);
+        voice_engine::VoiceStore::load_settings(&guard)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    Ok(Json(json!({ "settings": saved })))
+}
+
+#[derive(Deserialize)]
+struct VoiceSpeakBody {
+    text: String,
+    #[serde(default)]
+    bot_id: Option<String>,
+    #[serde(default)]
+    voice_id: Option<String>,
+    #[serde(default = "default_true")]
+    interrupt: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn voice_speak(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<VoiceSpeakBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let chunks = host
+        .voice_engine
+        .speak_streamed(
+            &body.text,
+            body.bot_id.as_deref(),
+            body.voice_id.as_deref(),
+            body.interrupt,
+            |_| {},
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let encoded: Vec<Value> = chunks
+        .into_iter()
+        .map(|c| {
+            json!({
+                "index": c.index,
+                "text": c.text,
+                "mime_type": c.mime_type,
+                "audio_base64": base64::engine::general_purpose::STANDARD.encode(&c.audio),
+                "bytes": c.audio.len(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "chunks": encoded })))
+}
+
+#[derive(Deserialize)]
+struct VoiceTranscribeBody {
+    wav_base64: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    pointer: Option<PointerHint>,
+}
+
+async fn voice_transcribe(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<VoiceTranscribeBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode(body.wav_base64.trim())
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid base64 wav: {e}")))?;
+    let utt = host
+        .voice_engine
+        .capture_utterance(
+            &wav,
+            body.source.unwrap_or_else(|| "ui-mic".into()),
+            body.pointer,
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(json!({ "utterance": utt })))
 }
 
 async fn voice_interrupt(
@@ -1279,6 +1443,90 @@ async fn create_channel(
     Ok(Json(json!({ "channel": ch })))
 }
 
+#[derive(Deserialize)]
+struct AddChannelMemberBody {
+    bot_id: String,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+async fn add_channel_member(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<AddChannelMemberBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let member = host
+        .automation_hub
+        .add_member(&id, &body.bot_id, body.role.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "member": member })))
+}
+
+async fn list_channel_messages(
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let messages = host
+        .automation_hub
+        .list_messages(&id, 50)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let members = host
+        .automation_hub
+        .list_members(&id)
+        .unwrap_or_default();
+    Ok(Json(json!({ "messages": messages, "members": members })))
+}
+
+#[derive(Deserialize)]
+struct PostChannelMessageBody {
+    sender_id: String,
+    #[serde(default)]
+    sender_is_bot: bool,
+    body: String,
+    #[serde(default)]
+    reply_to_id: Option<Uuid>,
+}
+
+async fn post_channel_message(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<PostChannelMessageBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let msg = host
+        .automation_hub
+        .post_message(automation_hub::PostMessage {
+            channel_id: id.clone(),
+            sender_id: body.sender_id.clone(),
+            sender_is_bot: body.sender_is_bot,
+            body: body.body,
+            reply_to_id: body.reply_to_id,
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let burst_plan = host
+        .automation_hub
+        .plan_burst_dispatch(&msg, None)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut dispatched = 0usize;
+    for target in &burst_plan.targets {
+        if let Ok(env) = target.to_delegate_envelope(&body.sender_id)
+            && host.agent_team.dispatch(env).is_ok()
+        {
+            dispatched += 1;
+        }
+    }
+    Ok(Json(json!({
+        "message": msg,
+        "burst_plan": burst_plan,
+        "dispatched": dispatched
+    })))
+}
+
 async fn list_triggers(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
     let triggers = host
         .automation_hub
@@ -1287,12 +1535,125 @@ async fn list_triggers(State(host): State<Arc<AssembledHost>>) -> Result<Json<Va
     Ok(Json(json!({ "triggers": triggers })))
 }
 
+#[derive(Deserialize)]
+struct CreateTriggerBody {
+    name: String,
+    on_event_topic: String,
+    #[serde(default)]
+    payload_contains: Option<String>,
+    bot_id: String,
+    prompt_template: String,
+    #[serde(default)]
+    cooldown_seconds: i64,
+}
+
+async fn create_trigger(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<CreateTriggerBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let trig = host
+        .automation_hub
+        .create_trigger(automation_hub::CreateTrigger {
+            name: body.name,
+            on_event_topic: body.on_event_topic,
+            payload_contains: body.payload_contains,
+            bot_id: body.bot_id,
+            prompt_template: body.prompt_template,
+            enabled: true,
+            cooldown_seconds: body.cooldown_seconds,
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "trigger": trig })))
+}
+
+#[derive(Deserialize)]
+struct ToggleBody {
+    enabled: bool,
+}
+
+async fn toggle_trigger(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<ToggleBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.automation_hub
+        .set_trigger_enabled(id, body.enabled)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "enabled": body.enabled })))
+}
+
+#[derive(Deserialize)]
+struct FireTriggerBody {
+    topic: String,
+    payload: String,
+}
+
+async fn fire_trigger_event(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<FireTriggerBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let fired = host
+        .automation_hub
+        .evaluate_event(&body.topic, &body.payload)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "fired": fired })))
+}
+
 async fn list_scheduled_jobs(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
     let jobs = host
         .automation_hub
         .list_scheduled_jobs()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "jobs": jobs })))
+}
+
+#[derive(Deserialize)]
+struct CreateScheduledJobBody {
+    name: String,
+    bot_id: String,
+    prompt: String,
+    #[serde(default)]
+    next_run_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    interval_seconds: Option<i64>,
+}
+
+async fn create_scheduled_job(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<CreateScheduledJobBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let job = host
+        .automation_hub
+        .create_scheduled_job(automation_hub::CreateScheduledJob {
+            name: body.name,
+            bot_id: body.bot_id,
+            prompt: body.prompt,
+            next_run_at: body.next_run_at.unwrap_or_else(Utc::now),
+            interval_seconds: body.interval_seconds,
+            enabled: true,
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "job": job })))
+}
+
+async fn tick_scheduled_jobs(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let claimed = host
+        .automation_hub
+        .claim_due_jobs(Utc::now())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "claimed": claimed })))
 }
 
 async fn list_mcp_servers(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
@@ -1706,6 +2067,7 @@ pub async fn serve_with_remote(
     }
     let listen: SocketAddr = config.listen_addr;
     let host = AssembledHost::boot(config, false, None)?;
+    spawn_automation_runner(Arc::clone(&host));
     let home_app = build_router(Arc::clone(&host));
     let home_listener = tokio::net::TcpListener::bind(listen).await?;
 
@@ -1720,6 +2082,58 @@ pub async fn serve_with_remote(
     }
     host.shutdown()?;
     Ok(())
+}
+
+/// Spawns lightweight background loops for scheduled jobs and event-bus automation triggers.
+fn spawn_automation_runner(host: Arc<AssembledHost>) {
+    let sched_host = Arc::clone(&host);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            if let Ok(claimed) = sched_host.automation_hub.claim_due_jobs(Utc::now()) {
+                for job in claimed {
+                    let _ = sched_host.agent_team.dispatch(AgentEnvelope::Delegate {
+                        task_id: Uuid::new_v4(),
+                        from_bot: "scheduler".into(),
+                        to_bot: job.bot_id,
+                        goal: job.prompt,
+                        context_slice: json!({ "job_id": job.job_id, "name": job.name }),
+                        max_steps: Some(4),
+                    });
+                }
+            }
+        }
+    });
+
+    let trig_host = Arc::clone(&host);
+    let mut rx = host
+        .foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .subscribe();
+    tokio::spawn(async move {
+        while let Ok(ev) = rx.recv().await {
+            let payload_str = ev.payload.to_string();
+            if let Ok(fired) = trig_host
+                .automation_hub
+                .evaluate_event(&ev.topic, &payload_str)
+            {
+                for item in fired {
+                    let _ = trig_host.agent_team.dispatch(AgentEnvelope::Delegate {
+                        task_id: Uuid::new_v4(),
+                        from_bot: "trigger".into(),
+                        to_bot: item.bot_id,
+                        goal: item.prompt,
+                        context_slice: json!({ "trigger_id": item.trigger_id, "topic": ev.topic }),
+                        max_steps: Some(4),
+                    });
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
