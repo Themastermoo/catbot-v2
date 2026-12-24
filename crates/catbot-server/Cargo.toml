@@ -12,6 +12,7 @@ approval-port = { workspace = true }
 axum = { workspace = true }
 catbot-connector-sdk = { workspace = true }
 catbot-foundation = { workspace = true }
+catbot-ui = { workspace = true }
 futures-util = { workspace = true }
 gpu-lease = { workspace = true }
 infer-port = { workspace = true }

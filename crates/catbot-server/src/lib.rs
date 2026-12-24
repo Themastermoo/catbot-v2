@@ -12,8 +12,8 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
-    response::sse::{Event, KeepAlive, Sse},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, sse::{Event, KeepAlive, Sse}},
     routing::{get, post},
 };
 use catbot_foundation::{FoundationEvent, HostConfig};
@@ -31,6 +31,9 @@ pub use assembly::AssembledHost;
 
 pub fn build_router(host: Arc<AssembledHost>) -> Router {
     Router::new()
+        .route("/", get(ui_index))
+        .route("/assets/style.css", get(ui_css))
+        .route("/assets/app.js", get(ui_js))
         .route("/api/health", get(health))
         .route("/api/bricks", get(bricks))
         .route("/rpc/v1/gpus", get(list_gpus))
@@ -67,6 +70,21 @@ fn check_loopback_origin(headers: &HeaderMap) -> Result<(), StatusCode> {
         }
     }
     Ok(())
+}
+
+async fn ui_index() -> Html<&'static str> {
+    Html(catbot_ui::INDEX_HTML)
+}
+
+async fn ui_css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], catbot_ui::STYLE_CSS)
+}
+
+async fn ui_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        catbot_ui::APP_JS,
+    )
 }
 
 async fn health(State(host): State<Arc<AssembledHost>>) -> Json<Value> {

@@ -1,0 +1,9 @@
+[package]
+name = "catbot-ui"
+description = "Catbot V2 composable UI shell: Stardock Fences-inspired card/widget workspace, swappable & drag-resizable 3-panel layout, native Projects, GPU Deck, and sandboxed Artifact/Simulator Stage."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stage-port = { workspace = true }

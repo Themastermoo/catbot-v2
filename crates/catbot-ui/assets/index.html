@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Catbot V2 — Local-First Workspace</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-dot"></span>
+      <strong>Catbot V2</strong>
+      <span id="health-pill" class="pill pill-muted">connecting...</span>
+      <span id="sse-pill" class="pill pill-muted">SSE</span>
+    </div>
+    <div class="topbar-controls">
+      <button class="btn btn-sm" id="btn-swap-lc" title="Swap Left and Center panels">⇄ Left / Center</button>
+      <button class="btn btn-sm" id="btn-swap-cr" title="Swap Center and Right panels">⇄ Center / Right</button>
+      <button class="btn btn-sm" id="btn-swap-lr" title="Flip Left and Right panels">⇄ Flip Sides</button>
+      <button class="btn btn-sm" id="btn-reset-layout" title="Reset 3-panel order and widths">↺ Reset</button>
+      <button class="btn btn-accent btn-sm" id="btn-new-project">+ Save / Open Project</button>
+    </div>
+  </header>
+
+  <main id="workspace-grid" class="workspace-grid" aria-label="Swappable 3-panel workspace">
+    <!-- Panels are dynamically ordered and sized from /rpc/v1/layout -->
+  </main>
+
+  <!-- Save / Open Project Modal -->
+  <div id="project-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Save / Open Native Project</h3>
+        <button class="icon-btn" id="btn-close-modal">✕</button>
+      </div>
+      <form id="project-form">
+        <label>
+          <span>Project Name</span>
+          <input type="text" id="proj-name" placeholder="e.g. Space Arcade" required />
+        </label>
+        <label>
+          <span>Filesystem Folder (absolute path)</span>
+          <input type="text" id="proj-path" placeholder="/home/user/Projects/SpaceArcade" required />
+        </label>
+        <label>
+          <span>Documentation Standard</span>
+          <input type="text" id="proj-std" value="VaultCodex-STE" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="btn-cancel-modal">Cancel</button>
+          <button type="submit" class="btn btn-accent">Save &amp; Open</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

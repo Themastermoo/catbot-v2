@@ -267,6 +267,7 @@ dependencies = [
  "axum",
  "catbot-connector-sdk",
  "catbot-foundation",
+ "catbot-ui",
  "futures-util",
  "gpu-lease",
  "infer-port",
@@ -284,6 +285,13 @@ dependencies = [
  "tokio",
  "uuid",
  "workspace-tools",
+]
+
+[[package]]
+name = "catbot-ui"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "stage-port",
 ]
 
 [[package]]
