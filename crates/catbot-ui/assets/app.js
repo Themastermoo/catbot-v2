@@ -1418,9 +1418,7 @@ function renderStagePanelBody() {
       <button class="btn btn-sm ${state.stageTab === "studio" ? "active" : ""}" data-stage-tab="studio">Studio V2 (${studioBadge})</button>
       <button class="btn btn-sm ${state.stageTab === "simulator" ? "active" : ""}" data-stage-tab="simulator">Apps &amp; Games (${state.pages.length})</button>
       <button class="btn btn-sm ${state.stageTab === "skydive" ? "active" : ""}" data-stage-tab="skydive">Skydive View</button>
-      <button class="btn btn-sm ${state.stageTab === "channels" ? "active" : ""}" data-stage-tab="channels">Channels (${state.channels.length})</button>
       <button class="btn btn-sm ${state.stageTab === "audit" ? "active" : ""}" data-stage-tab="audit">Audit</button>
-      <button class="btn btn-sm" id="btn-focus-stage" title="Swap Artifact Stage into the Center slot">⇄ Center</button>
     </div>`;
 
   if (state.stageTab === "artifacts") {
@@ -1570,50 +1568,6 @@ function renderStagePanelBody() {
         </div>
       </div>
       <div class="card">${frameHtml}</div>`;
-  }
-
-  if (state.stageTab === "channels") {
-    const chList = state.channels.length
-      ? state.channels
-          .map(
-            (c) => `
-            <div class="card">
-              <div class="card-row">
-                <strong>#${escapeHtml(c.name)}</strong>
-                <span class="pill ${c.burst_mode ? "pill-ok" : "pill-muted"}">${c.burst_mode ? "BURST ON" : "STANDARD"}</span>
-              </div>
-              <div class="mono">${escapeHtml(c.topic || "No topic")}</div>
-              <div class="card-row">
-                <input class="filter-input" style="flex:1" placeholder="Post to #${escapeHtml(c.name)}..." data-ch-msg-input="${escapeHtml(c.id)}" />
-                <button type="button" class="btn btn-sm btn-accent" data-ch-post="${escapeHtml(c.id)}">Send</button>
-              </div>
-            </div>`
-          )
-          .join("")
-      : `<div class="mono">No team channels yet. Create one below (enable Burst Mode for parallel bot fan-out!).</div>`;
-    return `
-      ${tabs}
-      <div class="card">
-        <strong>Create Team Channel</strong>
-        <form id="channel-create-form" style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
-          <div class="card-row">
-            <input id="ch-name" class="filter-input" style="flex:1" placeholder="e.g. architecture" required />
-            <label class="check-chip"><input type="checkbox" id="ch-burst" checked />Burst Mode</label>
-          </div>
-          <div class="card-row">
-            <input id="ch-topic" class="filter-input" style="flex:1" placeholder="Channel topic..." />
-            <button type="submit" class="btn btn-sm btn-accent">+ Create</button>
-          </div>
-        </form>
-      </div>
-      ${chList}
-      <div class="card">
-        <div class="card-row">
-          <strong>Automation &amp; Cloud Escalation</strong>
-          <span class="mono">triggers=${state.triggers.length} · jobs=${state.jobs.length} · cloud=${state.cloudSlots.length}</span>
-        </div>
-        <div class="mono">Background scheduler ticks every 15s and listens to FoundationEvent topics automatically.</div>
-      </div>`;
   }
 
   const auditRows = state.audit.length
