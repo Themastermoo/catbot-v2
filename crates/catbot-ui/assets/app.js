@@ -9,6 +9,7 @@ const state = {
   bricks: [],
   inbox: [],
   audit: [],
+  drive: { hud: { active: false, halted: false, intent: "" }, blocked_apps: [], environment: null },
   activeBot: "codemonkey",
   stageTab: "simulator",
   stageConsole: ["[stage] Sandboxed Artifact & Simulator Stage ready (opaque origin)."],
@@ -209,9 +210,38 @@ function renderLeftPanelBody() {
         .join("")
     : `<div class="mono">No active team hand-offs. Use "Delegate" in Chat to test typed envelopes.</div>`;
 
+  const hud = state.drive.hud || { active: false, halted: false, intent: "" };
+  const env = state.drive.environment;
+  const envLine = env
+    ? `${env.os} · ${env.session_type} · ${env.desktop} · pipewire=${env.has_pipewire} · podman=${env.has_podman}`
+    : "probing desktop...";
+  const driveHtml = `
+    <div class="card">
+      <div class="card-row">
+        <strong>${hud.active ? "Driving Active" : hud.halted ? "Halted (Kill Switch)" : "Standby (Safe)"}</strong>
+        <span class="pill ${hud.active ? "pill-ok" : "pill-muted"}">${hud.active ? "HUD ON" : "OFF"}</span>
+      </div>
+      <div class="mono">${escapeHtml(envLine)}</div>
+      ${hud.intent ? `<div class="mono">Intent: ${escapeHtml(hud.intent)}</div>` : ""}
+      <div class="card-row">
+        <button class="btn btn-sm btn-accent" id="btn-drive-start">▶ Start Virtual Drive</button>
+        <button class="btn btn-sm btn-danger" id="btn-drive-halt">■ Kill Switch (Esc×2)</button>
+      </div>
+      ${
+        hud.active
+          ? `<div class="card-row">
+               <input id="drive-steer-input" class="btn-sm" style="flex:1;background:rgba(15,23,42,.9);color:var(--text);border:1px solid var(--border);border-radius:6px" placeholder="Steer mid-flight..." />
+               <button class="btn btn-sm" id="btn-drive-steer">Steer</button>
+             </div>`
+          : ""
+      }
+      <div class="mono">Blocked apps (${(state.drive.blocked_apps || []).length}): ${escapeHtml((state.drive.blocked_apps || []).slice(0, 6).join(", "))}</div>
+    </div>`;
+
   return [
     renderFence("projects", "Native Projects", `${state.projects.length}`, projHtml),
     renderFence("gpus", "Dual-GPU VRAM Deck", `${state.gpus.devices.length} GPUs`, gpuHtml),
+    renderFence("skydive", "Local Skydive (Drive)", hud.active ? "ACTIVE" : "SAFE", driveHtml),
     renderFence("inbox", "Team Inbox & Branches", `${state.inbox.length}`, inboxHtml),
   ].join("");
 }
@@ -461,6 +491,46 @@ function bindWorkspaceEvents() {
     });
   });
 
+  // Local Skydive controls
+  const driveStart = document.getElementById("btn-drive-start");
+  if (driveStart) {
+    driveStart.addEventListener("click", async () => {
+      await api("/rpc/v1/drive/start", {
+        method: "POST",
+        body: JSON.stringify({
+          bot_id: state.activeBot,
+          target: "virtual_desktop",
+          scope: { kind: "virtual_sandbox", container_name: "catbot-sandbox" },
+          intent: "Interactive Local Skydive preview",
+        }),
+      });
+      await refreshAll();
+    });
+  }
+  const driveHalt = document.getElementById("btn-drive-halt");
+  if (driveHalt) {
+    driveHalt.addEventListener("click", async () => {
+      await api("/rpc/v1/drive/halt", {
+        method: "POST",
+        body: JSON.stringify({ reason: "UI Kill Switch" }),
+      });
+      await refreshAll();
+    });
+  }
+  const driveSteer = document.getElementById("btn-drive-steer");
+  if (driveSteer) {
+    driveSteer.addEventListener("click", async () => {
+      const inp = document.getElementById("drive-steer-input");
+      if (!inp || !inp.value.trim()) return;
+      await api("/rpc/v1/drive/steer", {
+        method: "POST",
+        body: JSON.stringify({ text: inp.value.trim(), source: "ui-steer" }),
+      });
+      inp.value = "";
+      await refreshAll();
+    });
+  }
+
   // Stage tabs & focus
   document.querySelectorAll("[data-stage-tab]").forEach((b) => {
     b.addEventListener("click", () => {
@@ -556,7 +626,7 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, projects, inbox, audit, layoutRes] = await Promise.all([
+    const [health, bricks, gpus, projects, inbox, audit, layoutRes, driveRes] = await Promise.all([
       api("/api/health"),
       api("/api/bricks"),
       api("/rpc/v1/gpus"),
@@ -564,6 +634,7 @@ async function refreshAll() {
       api("/rpc/v1/team/inbox"),
       api("/rpc/v1/audit"),
       api("/rpc/v1/layout"),
+      api("/rpc/v1/drive/status"),
     ]);
     document.getElementById("health-pill").textContent = `v${health.version} · ${health.bricks} bricks · ${health.sqlRevisions} SQL blocks`;
     document.getElementById("health-pill").className = "pill pill-ok";
@@ -572,6 +643,8 @@ async function refreshAll() {
     state.projects = projects.projects || [];
     state.inbox = inbox.items || [];
     state.audit = audit.entries || [];
+    state.drive = driveRes || state.drive;
+    document.body.classList.toggle("drive-active", Boolean(state.drive.hud && state.drive.hud.active));
     if (layoutRes.layout && Array.isArray(layoutRes.layout.order)) {
       state.layout = layoutRes.layout;
     }
@@ -585,6 +658,20 @@ async function refreshAll() {
 window.addEventListener("message", (ev) => {
   if (ev.data && ev.data.catbotStageConsole) {
     logStage(ev.data.level || "log", ev.data.msg || "");
+  }
+});
+
+// Double-Esc emergency Kill Switch shortcut in UI
+let lastEscMs = 0;
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    const now = Date.now();
+    if (now - lastEscMs < 450) {
+      api("/rpc/v1/drive/halt", { method: "POST", body: JSON.stringify({ reason: "Double-Esc Kill Switch" }) })
+        .then(() => refreshAll())
+        .catch(() => {});
+    }
+    lastEscMs = now;
   }
 });
 
@@ -637,5 +724,6 @@ sse.onopen = () => {
   el.className = "pill pill-ok";
 };
 sse.addEventListener("project.saved", () => refreshAll());
+sse.addEventListener("drive.hud", () => refreshAll());
 
 refreshAll();

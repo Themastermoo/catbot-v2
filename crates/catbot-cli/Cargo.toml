@@ -13,6 +13,7 @@ path = "src/main.rs"
 catbot-foundation = { workspace = true }
 catbot-server = { workspace = true }
 clap = { workspace = true }
+computer-drive = { workspace = true }
 project-port = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }

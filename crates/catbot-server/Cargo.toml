@@ -14,6 +14,8 @@ axum = { workspace = true }
 catbot-connector-sdk = { workspace = true }
 catbot-foundation = { workspace = true }
 catbot-ui = { workspace = true }
+chrono = { workspace = true }
+computer-drive = { workspace = true }
 connector-host = { workspace = true }
 futures-util = { workspace = true }
 gpu-lease = { workspace = true }
@@ -30,6 +32,7 @@ stage-port = { workspace = true }
 team-port = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
+voice-port = { workspace = true }
 workspace-tools = { workspace = true }
 
 [dev-dependencies]

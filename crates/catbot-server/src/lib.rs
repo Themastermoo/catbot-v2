@@ -17,6 +17,8 @@ use axum::{
     routing::{get, post},
 };
 use catbot_foundation::{FoundationEvent, HostConfig};
+use chrono::Utc;
+use computer_drive::{DriveScope, DriveTargetKind, probe_desktop_environment};
 use futures_util::stream::{self, Stream};
 use infer_port::{InferencePort, TurnRequest};
 use local_infer::LocalSlotConfig;
@@ -26,6 +28,7 @@ use serde_json::{Value, json};
 use stage_port::WorkspaceLayout;
 use team_port::{AgentEnvelope, TeamBusPort};
 use uuid::Uuid;
+use voice_port::{PointerHint, VoiceUtterance};
 
 pub use assembly::AssembledHost;
 
@@ -59,6 +62,11 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/assets", get(list_assets))
         .route("/api/from-expansion/gpu/lease", post(expansion_acquire_gpu))
         .route("/api/from-expansion/gpu/release", post(expansion_release_gpu))
+        .route("/rpc/v1/drive/status", get(drive_status))
+        .route("/rpc/v1/drive/start", post(drive_start))
+        .route("/rpc/v1/drive/halt", post(drive_halt))
+        .route("/rpc/v1/drive/steer", post(drive_steer))
+        .route("/rpc/v1/drive/blocked-apps", post(drive_add_blocked_app))
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/stream/v1/events", get(event_stream))
@@ -456,6 +464,115 @@ async fn expansion_release_gpu(
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn drive_status(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({
+        "hud": host.computer_drive.hud_state(),
+        "blocked_apps": host.computer_drive.blocked_apps(),
+        "environment": probe_desktop_environment(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct DriveStartBody {
+    bot_id: String,
+    target: DriveTargetKind,
+    scope: DriveScope,
+    intent: String,
+}
+
+async fn drive_start(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<DriveStartBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let session_id = host
+        .computer_drive
+        .start_session(body.bot_id, body.target, body.scope, body.intent);
+    let hud = host.computer_drive.hud_state();
+    host.foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .publish(FoundationEvent {
+            topic: "drive.hud".into(),
+            source_brick: "computer-drive".into(),
+            payload: json!(hud),
+        });
+    Ok(Json(json!({ "session_id": session_id, "hud": hud })))
+}
+
+#[derive(Deserialize)]
+struct DriveHaltBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn drive_halt(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<DriveHaltBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.computer_drive
+        .halt_now(body.reason.unwrap_or_else(|| "User Kill Switch".into()));
+    let hud = host.computer_drive.hud_state();
+    host.foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .publish(FoundationEvent {
+            topic: "drive.hud".into(),
+            source_brick: "computer-drive".into(),
+            payload: json!(hud),
+        });
+    Ok(Json(json!({ "hud": hud })))
+}
+
+#[derive(Deserialize)]
+struct DriveSteerBody {
+    text: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    pointer: Option<PointerHint>,
+}
+
+async fn drive_steer(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<DriveSteerBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.computer_drive
+        .steer(VoiceUtterance {
+            utterance_id: Uuid::new_v4(),
+            text: body.text,
+            source: body.source.unwrap_or_else(|| "ui-steer".into()),
+            pointer: body.pointer,
+            captured_at: Utc::now(),
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "hud": host.computer_drive.hud_state() })))
+}
+
+#[derive(Deserialize)]
+struct BlockedAppBody {
+    pattern: String,
+}
+
+async fn drive_add_blocked_app(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<BlockedAppBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.computer_drive.add_blocked_app(&body.pattern);
+    Ok(Json(json!({ "blocked_apps": host.computer_drive.blocked_apps() })))
+}
+
 async fn get_layout(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let layout = host.layout.lock().unwrap().clone();
     Json(json!({ "layout": layout }))
@@ -533,7 +650,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 11);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 13);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

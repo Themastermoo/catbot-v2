@@ -33,6 +33,8 @@ enum Command {
         #[command(subcommand)]
         action: ProjectAction,
     },
+    /// Probe local desktop capture, input, and virtual-desktop readiness (Local Skydive).
+    DriveProbe,
     /// Start the loopback host server (127.0.0.1 only).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
@@ -187,6 +189,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
             }
             host.shutdown()?;
+        }
+        Command::DriveProbe => {
+            let p = computer_drive::probe_desktop_environment();
+            println!(
+                "os={} session={} desktop={} pipewire={} ydotool={} xdotool={} podman={} docker={}",
+                p.os,
+                p.session_type,
+                p.desktop,
+                p.has_pipewire,
+                p.has_ydotool,
+                p.has_xdotool,
+                p.has_podman,
+                p.has_docker
+            );
         }
         Command::Serve { listen } => {
             let mut serve_cfg = cfg;

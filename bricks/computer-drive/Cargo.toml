@@ -1,0 +1,15 @@
+[package]
+name = "computer-drive"
+description = "Local Skydive computer-driving brick (drive.session/v1, drive.perceive/v1, drive.actuate/v1): OS-thread kill switch, blocked_apps blacklist, DPI scaling, dirty-region diff, and voice steering."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+voice-port = { workspace = true }

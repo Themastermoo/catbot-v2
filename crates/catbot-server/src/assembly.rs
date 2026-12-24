@@ -10,6 +10,7 @@ use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use asset_bus::AssetBusPort;
 use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
+use computer_drive::ComputerDriveCoordinator;
 use connector_host::ConnectorHost;
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
 use infer_port::InferencePort;
@@ -207,6 +208,40 @@ impl Brick for SkillsRunnerBrick {
     }
 }
 
+struct VoiceBridgeBrick;
+impl Brick for VoiceBridgeBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "voice-bridge".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![voice_port::CONTRACT.into()],
+            requires: vec![],
+        }
+    }
+}
+
+struct ComputerDriveBrick;
+impl Brick for ComputerDriveBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "computer-drive".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![
+                computer_drive::SESSION_CONTRACT.into(),
+                computer_drive::PERCEIVE_CONTRACT.into(),
+                computer_drive::ACTUATE_CONTRACT.into(),
+            ],
+            requires: vec![
+                sql_ledger::CONTRACT.into(),
+                approval_port::CONTRACT.into(),
+                voice_port::CONTRACT.into(),
+            ],
+        }
+    }
+}
+
 /// Fully assembled headless Catbot V2 runtime.
 pub struct AssembledHost {
     pub foundation: Mutex<Foundation>,
@@ -219,6 +254,7 @@ pub struct AssembledHost {
     pub agent_team: Arc<SqliteAgentTeam>,
     pub skills_runner: Arc<SqliteSkillsRunner>,
     pub connector_host: Arc<ConnectorHost>,
+    pub computer_drive: Arc<ComputerDriveCoordinator>,
     pub layout: Mutex<WorkspaceLayout>,
 }
 
@@ -275,6 +311,7 @@ impl AssembledHost {
             config.home_dir.join("assets"),
             env!("CARGO_PKG_VERSION").to_string(),
         )?);
+        let computer_drive = Arc::new(ComputerDriveCoordinator::new(Arc::clone(&ledger))?);
 
         // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
         let layout = ledger
@@ -308,6 +345,8 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(WorkspaceToolsBrick))?;
         foundation.registry.register(Arc::new(AgentTeamBrick))?;
         foundation.registry.register(Arc::new(SkillsRunnerBrick))?;
+        foundation.registry.register(Arc::new(VoiceBridgeBrick))?;
+        foundation.registry.register(Arc::new(ComputerDriveBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
         foundation.boot()?;
@@ -323,6 +362,7 @@ impl AssembledHost {
             agent_team,
             skills_runner,
             connector_host,
+            computer_drive,
             layout: Mutex::new(layout),
         }))
     }

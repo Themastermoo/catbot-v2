@@ -1,0 +1,12 @@
+[package]
+name = "voice-port"
+description = "Shared voice streaming contract (voice.stream/v1) for Silero VAD, Whisper STT, Kokoro/Piper TTS, and Show-and-Tell pointer utterances."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
