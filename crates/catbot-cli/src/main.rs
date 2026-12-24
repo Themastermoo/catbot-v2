@@ -35,6 +35,16 @@ enum Command {
     },
     /// Probe local desktop capture, input, and virtual-desktop readiness (Local Skydive).
     DriveProbe,
+    /// Auto-discover local Ollama models into Catbot V2's inference registry (no model cloning).
+    DiscoverModels {
+        #[arg(long, default_value = "http://127.0.0.1:11434")]
+        endpoint: String,
+    },
+    /// Safely import non-archived bots from Catbot V1 (~/.local/share/catbot/catbot.db) read-only.
+    ImportV1 {
+        #[arg(long)]
+        v1_db: Option<PathBuf>,
+    },
     /// Start the loopback host server (127.0.0.1 only).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
@@ -203,6 +213,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 p.has_podman,
                 p.has_docker
             );
+        }
+        Command::DiscoverModels { endpoint } => {
+            let host = AssembledHost::boot(cfg, false, None)?;
+            let found = host.local_infer.discover_ollama_slots(&endpoint).await?;
+            println!("Discovered {} local model slot(s) from {endpoint}:", found.len());
+            for s in found {
+                println!(
+                    "  {:<36} {:?}  vram={} MiB  gpu={:?}  vision={}",
+                    s.slot.id, s.slot.tier, s.slot.vram_mb, s.preferred_gpu_id, s.slot.supports_vision
+                );
+            }
+            host.shutdown()?;
+        }
+        Command::ImportV1 { v1_db } => {
+            let host = AssembledHost::boot(cfg, false, None)?;
+            let path = v1_db.unwrap_or_else(|| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                PathBuf::from(home).join(".local/share/catbot/catbot.db")
+            });
+            let summary = host.chat_hub.import_v1_bots(&path)?;
+            println!(
+                "Imported {} bot(s) read-only from {}: {:?}",
+                summary.bots_imported,
+                summary.source_db.display(),
+                summary.bot_ids
+            );
+            host.shutdown()?;
         }
         Command::Serve { listen } => {
             let mut serve_cfg = cfg;

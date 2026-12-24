@@ -10,6 +10,7 @@ use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use asset_bus::AssetBusPort;
 use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
+use chat_hub::SqliteChatHub;
 use computer_drive::ComputerDriveCoordinator;
 use connector_host::ConnectorHost;
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
@@ -256,6 +257,26 @@ impl Brick for RemoteDoorBrick {
     }
 }
 
+struct ChatHubBrick;
+impl Brick for ChatHubBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "chat-hub".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![chat_hub::CONTRACT.into()],
+            requires: vec![
+                sql_ledger::CONTRACT.into(),
+                infer_port::CONTRACT.into(),
+                memory_index::QUERY_CONTRACT.into(),
+                project_port::WORKSPACE_CONTRACT.into(),
+                team_port::ENVELOPE_CONTRACT.into(),
+                approval_port::CONTRACT.into(),
+            ],
+        }
+    }
+}
+
 /// Fully assembled headless Catbot V2 runtime.
 pub struct AssembledHost {
     pub foundation: Mutex<Foundation>,
@@ -270,6 +291,10 @@ pub struct AssembledHost {
     pub connector_host: Arc<ConnectorHost>,
     pub computer_drive: Arc<ComputerDriveCoordinator>,
     pub remote_door: Arc<SqliteRemoteDoor>,
+    pub chat_hub: Arc<SqliteChatHub>,
+    pub http_client: reqwest::Client,
+    pub studio_endpoint: Mutex<String>,
+    pub studio_key: Mutex<Option<String>>,
     pub layout: Mutex<WorkspaceLayout>,
 }
 
@@ -328,6 +353,15 @@ impl AssembledHost {
         )?);
         let computer_drive = Arc::new(ComputerDriveCoordinator::new(Arc::clone(&ledger))?);
         let remote_door = Arc::new(SqliteRemoteDoor::new(Arc::clone(&ledger))?);
+        let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()?;
+        let studio_endpoint = std::env::var("CATBOT_STUDIO_V2_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8799".into());
+        let studio_key = std::env::var("CATBOT_STUDIO_V2_KEY")
+            .ok()
+            .filter(|s| !s.is_empty());
 
         // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
         let layout = ledger
@@ -364,6 +398,7 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(VoiceBridgeBrick))?;
         foundation.registry.register(Arc::new(ComputerDriveBrick))?;
         foundation.registry.register(Arc::new(RemoteDoorBrick))?;
+        foundation.registry.register(Arc::new(ChatHubBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
         foundation.boot()?;
@@ -381,6 +416,10 @@ impl AssembledHost {
             connector_host,
             computer_drive,
             remote_door,
+            chat_hub,
+            http_client,
+            studio_endpoint: Mutex::new(studio_endpoint),
+            studio_key: Mutex::new(studio_key),
             layout: Mutex::new(layout),
         }))
     }

@@ -1,4 +1,3 @@
-const DEFAULT_BOTS = ["codemonkey", "palette", "gamewright", "moxie"];
 const DEFAULT_TEAMS = ["studio", "headquarters"];
 
 const state = {
@@ -6,21 +5,25 @@ const state = {
   collapsedFences: new Set(),
   projects: [],
   gpus: { devices: [], leases: [] },
+  slots: [],
+  bots: [],
+  activeBot: "codemonkey",
+  activeSlot: "",
+  activeThreadId: null,
+  threads: [],
+  messages: [],
+  pendingApproval: null,
+  sendingChat: false,
+  producingStudio: false,
+  studioHealth: { online: false },
+  studioResult: null,
+  assets: [],
   bricks: [],
   inbox: [],
   audit: [],
   drive: { hud: { active: false, halted: false, intent: "" }, blocked_apps: [], environment: null },
-  activeBot: "codemonkey",
-  stageTab: "simulator",
+  stageTab: "studio",
   stageConsole: ["[stage] Sandboxed Artifact & Simulator Stage ready (opaque origin)."],
-  messages: [
-    {
-      who: "Catbot V2",
-      role: "bot",
-      text: "Foundation online. Try swapping or drag-resizing any panel, saving a native Project with checkbox bot/team owners, or launching the live playable Canvas game in the Artifact Stage."
-    }
-  ],
-  inlineGameMounted: false,
   dragPanelRole: null,
 };
 
@@ -133,18 +136,20 @@ function renderFence(id, title, badge, innerHtml) {
 }
 
 function renderLeftPanelBody() {
+  const botIds = state.bots.length ? state.bots.slice(0, 8).map((b) => b.bot_id) : ["codemonkey", "palette", "gamewright", "moxie"];
+
   // Fence 1: Native Projects with checkbox bot/team ownership & tasks
   const projHtml = state.projects.length
     ? state.projects
         .map((p) => {
           const ownerSet = new Set(p.owners.map((o) => `${o.kind}:${o.id}`));
           const checks = [
-            ...DEFAULT_BOTS.map((b) => ({ kind: "bot", id: b, label: `@${b}` })),
+            ...botIds.map((b) => ({ kind: "bot", id: b, label: `@${b}` })),
             ...DEFAULT_TEAMS.map((t) => ({ kind: "team", id: t, label: `#${t}` })),
           ]
             .map((o) => {
               const checked = ownerSet.has(`${o.kind}:${o.id}`) ? "checked" : "";
-              return `<label class="check-chip"><input type="checkbox" data-owner-proj="${p.project_id}" data-owner-kind="${o.kind}" data-owner-id="${o.id}" ${checked} />${o.label}</label>`;
+              return `<label class="check-chip"><input type="checkbox" data-owner-proj="${p.project_id}" data-owner-kind="${o.kind}" data-owner-id="${o.id}" ${checked} />${escapeHtml(o.label)}</label>`;
             })
             .join("");
           return `
@@ -164,7 +169,21 @@ function renderLeftPanelBody() {
         .join("")
     : `<div class="mono">No native projects saved yet. Click "+ Save / Open Project" above.</div>`;
 
-  // Fence 2: Dual-GPU VRAM Deck
+  // Fence 2: Local Models
+  const modelsHtml = state.slots.length
+    ? state.slots
+        .map((s) => `
+          <div class="card">
+            <div class="card-row">
+              <strong>${escapeHtml(s.slot.model_name)}</strong>
+              <span class="pill ${s.slot.supports_vision ? "pill-ok" : "pill-muted"}">${escapeHtml(s.slot.tier)}</span>
+            </div>
+            <div class="mono">gpu=${escapeHtml(s.preferred_gpu_id || "auto")} · ${s.slot.vram_mb} MiB · ctx=${s.slot.context_tokens}</div>
+          </div>`)
+        .join("")
+    : `<div class="mono">No local models registered yet. Click "↻ Discover Models" in the top bar.</div>`;
+
+  // Fence 3: Dual-GPU VRAM Deck
   const gpuHtml = state.gpus.devices.length
     ? state.gpus.devices
         .map((d) => {
@@ -189,31 +208,11 @@ function renderLeftPanelBody() {
         .join("")
     : `<div class="mono">No GPUs detected.</div>`;
 
-  // Fence 3: Unified Team Inbox & Active Bricks
-  const inboxHtml = state.inbox.length
-    ? state.inbox
-        .slice(0, 6)
-        .map(
-          (i) => `
-          <div class="card">
-            <div class="card-row">
-              <span>${escapeHtml(i.title)}</span>
-              <span class="pill pill-muted">${escapeHtml(i.status)}</span>
-            </div>
-            ${
-              i.status === "running"
-                ? `<button class="btn btn-sm btn-danger" data-stop-branch="${i.ref_id}">Stop Branch</button>`
-                : ""
-            }
-          </div>`
-        )
-        .join("")
-    : `<div class="mono">No active team hand-offs. Use "Delegate" in Chat to test typed envelopes.</div>`;
-
+  // Fence 4: Local Skydive
   const hud = state.drive.hud || { active: false, halted: false, intent: "" };
   const env = state.drive.environment;
   const envLine = env
-    ? `${env.os} · ${env.session_type} · ${env.desktop} · pipewire=${env.has_pipewire} · podman=${env.has_podman}`
+    ? `${env.os} · ${env.session_type} · ${env.desktop} · pipewire=${env.has_pipewire} · docker=${env.has_docker}`
     : "probing desktop...";
   const driveHtml = `
     <div class="card">
@@ -238,7 +237,29 @@ function renderLeftPanelBody() {
       <div class="mono">Blocked apps (${(state.drive.blocked_apps || []).length}): ${escapeHtml((state.drive.blocked_apps || []).slice(0, 6).join(", "))}</div>
     </div>`;
 
+  // Fence 5: Team Inbox
+  const inboxHtml = state.inbox.length
+    ? state.inbox
+        .slice(0, 6)
+        .map(
+          (i) => `
+          <div class="card">
+            <div class="card-row">
+              <span>${escapeHtml(i.title)}</span>
+              <span class="pill pill-muted">${escapeHtml(i.status)}</span>
+            </div>
+            ${
+              i.status === "running"
+                ? `<button class="btn btn-sm btn-danger" data-stop-branch="${i.ref_id}">Stop Branch</button>`
+                : ""
+            }
+          </div>`
+        )
+        .join("")
+    : `<div class="mono">No active team hand-offs. Use "/delegate &lt;goal&gt;" in Chat.</div>`;
+
   return [
+    renderFence("models", "Local Models (Ollama / llama)", `${state.slots.length}`, modelsHtml),
     renderFence("projects", "Native Projects", `${state.projects.length}`, projHtml),
     renderFence("gpus", "Dual-GPU VRAM Deck", `${state.gpus.devices.length} GPUs`, gpuHtml),
     renderFence("skydive", "Local Skydive (Drive)", hud.active ? "ACTIVE" : "SAFE", driveHtml),
@@ -247,66 +268,155 @@ function renderLeftPanelBody() {
 }
 
 function renderChatPanelBody() {
-  const msgs = state.messages
-    .map(
-      (m) => `
-      <div class="msg ${m.role === "user" ? "msg-user" : "msg-bot"}">
-        <div class="msg-meta"><strong>${escapeHtml(m.who)}</strong></div>
-        <div>${escapeHtml(m.text)}</div>
-        ${
-          m.inlineSim
-            ? `<div style="margin-top:8px">
-                 <iframe class="sim-frame" style="height:210px;min-height:210px" sandbox="allow-scripts" srcdoc="${PLAYABLE_GAME_SRCDOC.replace(/"/g, "&quot;")}"></iframe>
-                 <div style="margin-top:4px;display:flex;justify-content:flex-end">
-                   <button class="btn btn-sm btn-accent" data-popout-sim="1">↗ Pop Out to Stage Panel</button>
-                 </div>
-               </div>`
-            : ""
-        }
-      </div>`
-    )
+  const msgs = state.messages.length
+    ? state.messages
+        .map((m) => {
+          const traces = (m.tool_trace || [])
+            .map((t) => `<span class="tool-badge">⚙ ${escapeHtml(t.tool)} ${t.ok ? "✓" : "✕"}</span>`)
+            .join("");
+          const usageStr =
+            m.usage && (m.usage.prompt_tokens || m.usage.completion_tokens)
+              ? `<span class="mono">${m.usage.prompt_tokens}p / ${m.usage.completion_tokens}c</span>`
+              : "";
+          return `
+          <div class="msg ${m.role === "user" ? "msg-user" : "msg-bot"}">
+            <div class="msg-meta">
+              <strong>${escapeHtml(m.sender || m.who || m.role)}</strong>
+              ${m.slot_id ? `<span class="mono">${escapeHtml(m.slot_id)}</span>` : ""}
+              ${usageStr}
+            </div>
+            ${traces ? `<div>${traces}</div>` : ""}
+            <div style="white-space:pre-wrap">${escapeHtml(m.content || m.text || "")}</div>
+            ${
+              m.inlineSim
+                ? `<div style="margin-top:8px">
+                     <iframe class="sim-frame" style="height:210px;min-height:210px" sandbox="allow-scripts" srcdoc="${PLAYABLE_GAME_SRCDOC.replace(/"/g, "&quot;")}"></iframe>
+                     <div style="margin-top:4px;display:flex;justify-content:flex-end">
+                       <button class="btn btn-sm btn-accent" data-popout-sim="1">↗ Pop Out to Stage Panel</button>
+                     </div>
+                   </div>`
+                : ""
+            }
+          </div>`;
+        })
+        .join("")
+    : `<div class="mono">Live thread ready for @${escapeHtml(state.activeBot)}. Send a message to chat with your local Ollama model, use <b>/studio &lt;prompt&gt;</b> for live ComfyUI concept art, or <b>/delegate &lt;goal&gt;</b> for team hand-offs.</div>`;
+
+  const botList = state.bots.length ? state.bots : [{ bot_id: "codemonkey", name: "Codemonkey" }];
+  const botOpts = botList
+    .map((b) => `<option value="${escapeHtml(b.bot_id)}" ${b.bot_id === state.activeBot ? "selected" : ""}>@${escapeHtml(b.bot_id)} — ${escapeHtml(b.name)}</option>`)
     .join("");
 
-  const botOpts = DEFAULT_BOTS.map(
-    (b) => `<option value="${b}" ${b === state.activeBot ? "selected" : ""}>@${b}</option>`
-  ).join("");
+  const slotOpts = state.slots.length
+    ? state.slots
+        .map((s) => `<option value="${escapeHtml(s.slot.id)}" ${s.slot.id === state.activeSlot ? "selected" : ""}>${escapeHtml(s.slot.model_name)}</option>`)
+        .join("")
+    : `<option value="">(click Discover Models)</option>`;
+
+  const approvalBanner = state.pendingApproval
+    ? `<div class="approval-bar">
+         <div><strong>Approval needed:</strong> ${escapeHtml(state.pendingApproval.summary)}</div>
+         <button class="btn btn-sm btn-accent" id="btn-approve-rule">Allow Always</button>
+       </div>`
+    : "";
 
   return `
-    <div class="card-row">
-      <div style="display:flex;gap:6px;align-items:center">
-        <span class="pill pill-ok">Active Bot</span>
+    <div class="card-row" style="flex-wrap:wrap">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
         <select id="bot-select" class="btn btn-sm">${botOpts}</select>
+        <select id="slot-select" class="btn btn-sm">${slotOpts}</select>
       </div>
       <div style="display:flex;gap:5px">
-        <button class="btn btn-sm btn-accent" id="btn-launch-game">▶ Run Game in Stage</button>
-        <button class="btn btn-sm" id="btn-inline-card">◫ Inline Chat Card</button>
+        <button class="btn btn-sm" id="btn-new-thread">+ Thread</button>
+        <button class="btn btn-sm btn-accent" id="btn-launch-game">▶ Game</button>
+        <button class="btn btn-sm" id="btn-inline-card">◫ Inline Card</button>
       </div>
     </div>
+    ${approvalBanner}
     <div id="chat-stream" class="chat-stream">${msgs}</div>
     <form id="chat-form" class="composer">
       <div class="composer-row">
-        <input id="chat-input" type="text" placeholder="Message @${state.activeBot}, or type /delegate <goal>..." />
-        <button type="submit" class="btn btn-accent">Send</button>
+        <input id="chat-input" type="text" ${state.sendingChat ? "disabled" : ""} placeholder="${state.sendingChat ? "Thinking on local GPU..." : `Message @${state.activeBot}, /studio <concept>, or /delegate <goal>...`}" />
+        <button type="submit" class="btn btn-accent" ${state.sendingChat ? "disabled" : ""}>${state.sendingChat ? "..." : "Send"}</button>
       </div>
     </form>
   `;
 }
 
 function renderStagePanelBody() {
+  const studioBadge = state.studioHealth.online ? "ONLINE" : "OFFLINE";
   const tabs = `
     <div class="stage-tabs">
+      <button class="btn btn-sm ${state.stageTab === "studio" ? "active" : ""}" data-stage-tab="studio">Studio V2 Art (${studioBadge})</button>
       <button class="btn btn-sm ${state.stageTab === "simulator" ? "active" : ""}" data-stage-tab="simulator">Live Simulator / Game</button>
-      <button class="btn btn-sm ${state.stageTab === "bricks" ? "active" : ""}" data-stage-tab="bricks">Foundation Bricks (${state.bricks.length})</button>
-      <button class="btn btn-sm ${state.stageTab === "audit" ? "active" : ""}" data-stage-tab="audit">Audit Log</button>
+      <button class="btn btn-sm ${state.stageTab === "bricks" ? "active" : ""}" data-stage-tab="bricks">Bricks (${state.bricks.length})</button>
+      <button class="btn btn-sm ${state.stageTab === "audit" ? "active" : ""}" data-stage-tab="audit">Audit</button>
       <button class="btn btn-sm" id="btn-focus-stage" title="Swap Artifact Stage into the Center slot">⇄ Focus Center</button>
     </div>`;
+
+  if (state.stageTab === "studio") {
+    const sh = state.studioHealth;
+    const ckpts = (sh.studio && sh.studio.checkpoints) ? sh.studio.checkpoints.join(", ") : "none";
+    const critic = (sh.studio && sh.studio.critic_model) ? sh.studio.critic_model : "qwen3-vl:4b-instruct";
+    const imgAssets = state.assets.filter((a) => a.kind === "image").slice(0, 4);
+    const verdictHtml = state.studioResult && state.studioResult.outcome && state.studioResult.outcome.verdicts
+      ? state.studioResult.outcome.verdicts
+          .map((v) => `
+            <div class="card">
+              <div class="card-row">
+                <strong>Round ${v.iteration} · VLM Critic Score: ${v.score}/100</strong>
+                <span class="pill ${v.passed ? "pill-ok" : "pill-muted"}">${v.passed ? "PASSED" : "ITERATED"}</span>
+              </div>
+              ${v.issues && v.issues.length ? `<div class="mono">Issues: ${escapeHtml(v.issues.join("; "))}</div>` : ""}
+              ${v.prompt_delta ? `<div class="mono">Next tweak: ${escapeHtml(v.prompt_delta)}</div>` : ""}
+            </div>`)
+          .join("")
+      : "";
+
+    const galleryHtml = imgAssets.length
+      ? imgAssets
+          .map((a) => `
+            <div class="card">
+              <div class="card-row">
+                <strong>${escapeHtml(a.filename)}</strong>
+                <span class="mono">${Math.round(a.size_bytes / 1024)} KB</span>
+              </div>
+              <img class="studio-img" src="/rpc/v1/assets/${a.asset_id}/blob" alt="${escapeHtml(a.filename)}" />
+            </div>`)
+          .join("")
+      : `<div class="mono">No Studio V2 concept renders on the Asset Bus yet. Run a concept brief below!</div>`;
+
+    return `
+      ${tabs}
+      <div class="card">
+        <div class="card-row">
+          <strong>Catbot Studio V2 (ComfyUI + Local VLM)</strong>
+          <span class="pill ${sh.online ? "pill-ok" : "pill-muted"}">${studioBadge}</span>
+        </div>
+        <div class="mono">Checkpoints: ${escapeHtml(ckpts)} · Critic: ${escapeHtml(critic)}</div>
+        <form id="studio-form" style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
+          <input id="studio-prompt" class="btn-sm" style="background:rgba(15,23,42,.9);color:var(--text);border:1px solid var(--border);border-radius:6px" placeholder="Concept art brief (e.g. bioluminescent cybernetic cat workshop)..." required />
+          <div class="card-row">
+            <input id="studio-style" class="btn-sm" style="flex:1;background:rgba(15,23,42,.9);color:var(--text);border:1px solid var(--border);border-radius:6px" value="painterly concept art, dramatic volumetric lighting" />
+            <select id="studio-rounds" class="btn btn-sm">
+              <option value="1" selected>1 round</option>
+              <option value="2">2 rounds</option>
+              <option value="3">3 rounds</option>
+            </select>
+            <button type="submit" class="btn btn-sm btn-accent" ${state.producingStudio ? "disabled" : ""}>${state.producingStudio ? "Rendering..." : "▶ Produce"}</button>
+          </div>
+        </form>
+      </div>
+      ${verdictHtml}
+      ${galleryHtml}`;
+  }
 
   if (state.stageTab === "simulator") {
     return `
       ${tabs}
       <iframe id="stage-iframe" class="sim-frame" sandbox="allow-scripts" srcdoc="${PLAYABLE_GAME_SRCDOC.replace(/"/g, "&quot;")}"></iframe>
       <div class="card-row">
-        <span class="mono">sandbox="allow-scripts" (isolated from 127.0.0.1:8788 RPC)</span>
+        <span class="mono">sandbox="allow-scripts" (isolated from host RPC)</span>
         <button class="btn btn-sm" id="btn-reload-sim">↻ Restart Build</button>
       </div>
       <div id="stage-console-box" class="console-box">
@@ -371,21 +481,62 @@ function renderWorkspace() {
   });
 
   grid.innerHTML = html;
+  const chatStream = document.getElementById("chat-stream");
+  if (chatStream) chatStream.scrollTop = chatStream.scrollHeight;
   bindWorkspaceEvents();
 }
 
-function bindWorkspaceEvents() {
-  // Drag-to-swap panel headers
-  document.querySelectorAll("[data-drag-role]").forEach((head) => {
-    head.addEventListener("dragstart", () => {
-      state.dragPanelRole = head.dataset.dragRole;
+async function loadActiveBotThread() {
+  try {
+    const res = await api(`/rpc/v1/bots/${encodeURIComponent(state.activeBot)}/threads`);
+    state.threads = res.threads || [];
+    if (state.threads.length) {
+      if (!state.activeThreadId || !state.threads.some((t) => t.thread_id === state.activeThreadId)) {
+        state.activeThreadId = state.threads[0].thread_id;
+      }
+      const mRes = await api(`/rpc/v1/threads/${state.activeThreadId}/messages`);
+      state.messages = mRes.messages || [];
+    } else {
+      state.activeThreadId = null;
+      state.messages = [];
+    }
+  } catch (e) {
+    logStage("err", "Thread load failed: " + e.message);
+  }
+}
+
+async function runStudioConcept(promptGoal, styleNotes, maxIterations) {
+  state.producingStudio = true;
+  state.stageTab = "studio";
+  renderWorkspace();
+  try {
+    const res = await api("/rpc/v1/studio/produce", {
+      method: "POST",
+      body: JSON.stringify({
+        title: promptGoal.slice(0, 48),
+        prompt_goal: promptGoal,
+        style_notes: styleNotes,
+        max_iterations: maxIterations,
+      }),
     });
+    state.studioResult = res;
+    logStage("log", `Studio V2 finished ${res.outcome.iterations_run} round(s), best score ${res.outcome.best_score}/100.`);
+    await refreshAll();
+  } catch (err) {
+    logStage("err", "Studio V2 error: " + err.message);
+    alert("Studio V2 error: " + err.message);
+  } finally {
+    state.producingStudio = false;
+    renderWorkspace();
+  }
+}
+
+function bindWorkspaceEvents() {
+  document.querySelectorAll("[data-drag-role]").forEach((head) => {
+    head.addEventListener("dragstart", () => { state.dragPanelRole = head.dataset.dragRole; });
   });
   document.querySelectorAll(".panel").forEach((panel) => {
-    panel.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      panel.classList.add("drag-over");
-    });
+    panel.addEventListener("dragover", (e) => { e.preventDefault(); panel.classList.add("drag-over"); });
     panel.addEventListener("dragleave", () => panel.classList.remove("drag-over"));
     panel.addEventListener("drop", (e) => {
       e.preventDefault();
@@ -398,7 +549,6 @@ function bindWorkspaceEvents() {
     });
   });
 
-  // Drag-to-resize split handles
   document.querySelectorAll(".resizer").forEach((bar) => {
     bar.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
@@ -408,7 +558,6 @@ function bindWorkspaceEvents() {
       const totalW = document.getElementById("workspace-grid").clientWidth || 1200;
       const startWidths = [...state.layout.widths];
       bar.classList.add("active");
-
       const onMove = (m) => {
         const dx = (m.clientX - startX) / totalW;
         let wL = startWidths[leftIdx] + dx;
@@ -432,7 +581,6 @@ function bindWorkspaceEvents() {
     });
   });
 
-  // Collapsible Stardock Fences headers
   document.querySelectorAll("[data-toggle-fence]").forEach((el) => {
     el.addEventListener("click", () => {
       const id = el.dataset.toggleFence;
@@ -442,7 +590,6 @@ function bindWorkspaceEvents() {
     });
   });
 
-  // Checkbox multi-bot / multi-team project ownership toggles
   document.querySelectorAll("[data-owner-proj]").forEach((cb) => {
     cb.addEventListener("change", async () => {
       const pid = cb.dataset.ownerProj;
@@ -459,7 +606,6 @@ function bindWorkspaceEvents() {
     });
   });
 
-  // In-project quick task creation
   document.querySelectorAll("[data-add-task]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const pid = btn.dataset.addTask;
@@ -470,20 +616,14 @@ function bindWorkspaceEvents() {
           method: "POST",
           body: JSON.stringify({ title: input.value.trim(), assigned_bot: state.activeBot }),
         });
-        state.messages.push({
-          who: "Project Hub",
-          role: "bot",
-          text: `Assigned task "${input.value.trim()}" to @${state.activeBot}.`,
-        });
         input.value = "";
-        renderWorkspace();
+        await refreshAll();
       } catch (e) {
         logStage("err", e.message);
       }
     });
   });
 
-  // Stop team hand-off branch
   document.querySelectorAll("[data-stop-branch]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api(`/rpc/v1/team/branches/${btn.dataset.stopBranch}/stop`, { method: "POST" });
@@ -491,7 +631,6 @@ function bindWorkspaceEvents() {
     });
   });
 
-  // Local Skydive controls
   const driveStart = document.getElementById("btn-drive-start");
   if (driveStart) {
     driveStart.addEventListener("click", async () => {
@@ -510,10 +649,7 @@ function bindWorkspaceEvents() {
   const driveHalt = document.getElementById("btn-drive-halt");
   if (driveHalt) {
     driveHalt.addEventListener("click", async () => {
-      await api("/rpc/v1/drive/halt", {
-        method: "POST",
-        body: JSON.stringify({ reason: "UI Kill Switch" }),
-      });
+      await api("/rpc/v1/drive/halt", { method: "POST", body: JSON.stringify({ reason: "UI Kill Switch" }) });
       await refreshAll();
     });
   }
@@ -522,36 +658,79 @@ function bindWorkspaceEvents() {
     driveSteer.addEventListener("click", async () => {
       const inp = document.getElementById("drive-steer-input");
       if (!inp || !inp.value.trim()) return;
-      await api("/rpc/v1/drive/steer", {
-        method: "POST",
-        body: JSON.stringify({ text: inp.value.trim(), source: "ui-steer" }),
-      });
+      await api("/rpc/v1/drive/steer", { method: "POST", body: JSON.stringify({ text: inp.value.trim(), source: "ui-steer" }) });
       inp.value = "";
       await refreshAll();
     });
   }
 
-  // Stage tabs & focus
   document.querySelectorAll("[data-stage-tab]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.stageTab = b.dataset.stageTab;
-      renderWorkspace();
-    });
+    b.addEventListener("click", () => { state.stageTab = b.dataset.stageTab; renderWorkspace(); });
   });
   const focusBtn = document.getElementById("btn-focus-stage");
   if (focusBtn) focusBtn.addEventListener("click", () => swapRoles("chat", "artifact_stage"));
   const reloadSim = document.getElementById("btn-reload-sim");
   if (reloadSim) reloadSim.addEventListener("click", () => renderWorkspace());
 
-  // Chat controls
+  const studioForm = document.getElementById("studio-form");
+  if (studioForm) {
+    studioForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const promptGoal = document.getElementById("studio-prompt").value.trim();
+      const styleNotes = document.getElementById("studio-style").value.trim();
+      const rounds = Number(document.getElementById("studio-rounds").value) || 1;
+      if (!promptGoal) return;
+      await runStudioConcept(promptGoal, styleNotes, rounds);
+    });
+  }
+
   const botSel = document.getElementById("bot-select");
-  if (botSel) botSel.addEventListener("change", () => { state.activeBot = botSel.value; renderWorkspace(); });
+  if (botSel) {
+    botSel.addEventListener("change", async () => {
+      state.activeBot = botSel.value;
+      state.activeThreadId = null;
+      await loadActiveBotThread();
+      renderWorkspace();
+    });
+  }
+
+  const slotSel = document.getElementById("slot-select");
+  if (slotSel) {
+    slotSel.addEventListener("change", () => { state.activeSlot = slotSel.value; });
+  }
+
+  const newThreadBtn = document.getElementById("btn-new-thread");
+  if (newThreadBtn) {
+    newThreadBtn.addEventListener("click", async () => {
+      const res = await api(`/rpc/v1/bots/${encodeURIComponent(state.activeBot)}/threads`, {
+        method: "POST",
+        body: JSON.stringify({ title: "New Thread " + new Date().toLocaleTimeString() }),
+      });
+      state.activeThreadId = res.thread.thread_id;
+      await loadActiveBotThread();
+      renderWorkspace();
+    });
+  }
+
+  const approveBtn = document.getElementById("btn-approve-rule");
+  if (approveBtn && state.pendingApproval) {
+    approveBtn.addEventListener("click", async () => {
+      await api("/rpc/v1/approvals/grant", {
+        method: "POST",
+        body: JSON.stringify({
+          bot_id: state.pendingApproval.bot_id,
+          action_kind: state.pendingApproval.action_kind,
+        }),
+      });
+      state.pendingApproval = null;
+      await refreshAll();
+    });
+  }
 
   const launchGame = document.getElementById("btn-launch-game");
   if (launchGame) {
     launchGame.addEventListener("click", () => {
       state.stageTab = "simulator";
-      logStage("log", "Mounted live HTML5 Canvas build in Artifact Stage.");
       renderWorkspace();
     });
   }
@@ -560,9 +739,9 @@ function bindWorkspaceEvents() {
   if (inlineCard) {
     inlineCard.addEventListener("click", () => {
       state.messages.push({
-        who: `@${state.activeBot}`,
-        role: "bot",
-        text: "Mounted compact interactive build directly inside the chat timeline (stage.embed/v1 ChatInlineCard):",
+        sender: `@${state.activeBot}`,
+        role: "assistant",
+        content: "Mounted compact interactive build directly inside the chat timeline (stage.embed/v1 ChatInlineCard):",
         inlineSim: true,
       });
       renderWorkspace();
@@ -582,86 +761,114 @@ function bindWorkspaceEvents() {
       e.preventDefault();
       const input = document.getElementById("chat-input");
       const text = input.value.trim();
-      if (!text) return;
-      state.messages.push({ who: "You", role: "user", text });
+      if (!text || state.sendingChat) return;
       input.value = "";
+
+      if (text.startsWith("/studio ")) {
+        const promptGoal = text.slice("/studio ".length).trim();
+        await runStudioConcept(promptGoal, "cinematic concept art, rich lighting", 1);
+        return;
+      }
 
       if (text.startsWith("/delegate ")) {
         const goal = text.slice("/delegate ".length).trim();
         const target = state.activeBot === "codemonkey" ? "palette" : "codemonkey";
-        try {
-          await api("/rpc/v1/team/dispatch", {
-            method: "POST",
-            body: JSON.stringify({
-              kind: "delegate",
-              task_id: crypto.randomUUID(),
-              from_bot: state.activeBot,
-              to_bot: target,
-              goal,
-              context_slice: { source: "ui-shell" },
-              max_steps: 4,
-            }),
-          });
-          state.messages.push({
-            who: "Team Bus",
-            role: "bot",
-            text: `Dispatched typed Delegate envelope: @${state.activeBot} → @${target} ("${goal}"). Check Team Inbox.`,
-          });
-          await refreshAll();
-          return;
-        } catch (err) {
-          state.messages.push({ who: "Team Bus", role: "bot", text: `Error: ${err.message}` });
-        }
-      } else {
-        state.messages.push({
-          who: `@${state.activeBot}`,
-          role: "bot",
-          text: `Received "${text}". Register a local llama-server/Ollama slot at /rpc/v1/infer/slots or use "/delegate <goal>" to test live team envelopes.`,
+        await api("/rpc/v1/team/dispatch", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "delegate",
+            task_id: crypto.randomUUID(),
+            from_bot: state.activeBot,
+            to_bot: target,
+            goal,
+            context_slice: { source: "ui-shell" },
+            max_steps: 4,
+          }),
         });
+        await refreshAll();
+        return;
       }
+
+      state.sendingChat = true;
+      state.messages.push({ role: "user", sender: "You", content: text });
       renderWorkspace();
+      try {
+        const res = await api("/rpc/v1/chat/send", {
+          method: "POST",
+          body: JSON.stringify({
+            bot_id: state.activeBot,
+            thread_id: state.activeThreadId,
+            slot_id: state.activeSlot || null,
+            text,
+          }),
+        });
+        state.activeThreadId = res.outcome.thread_id;
+        state.pendingApproval = res.outcome.pending_approval || null;
+        await loadActiveBotThread();
+        await refreshAll();
+      } catch (err) {
+        state.messages.push({ role: "assistant", sender: "System", content: "Error: " + err.message });
+      } finally {
+        state.sendingChat = false;
+        renderWorkspace();
+      }
     });
   }
 }
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, projects, inbox, audit, layoutRes, driveRes] = await Promise.all([
-      api("/api/health"),
-      api("/api/bricks"),
-      api("/rpc/v1/gpus"),
-      api("/rpc/v1/projects"),
-      api("/rpc/v1/team/inbox"),
-      api("/rpc/v1/audit"),
-      api("/rpc/v1/layout"),
-      api("/rpc/v1/drive/status"),
-    ]);
+    const [health, bricks, gpus, slotsRes, botsRes, projects, inbox, audit, layoutRes, driveRes, assetsRes, studioH] =
+      await Promise.all([
+        api("/api/health"),
+        api("/api/bricks"),
+        api("/rpc/v1/gpus"),
+        api("/rpc/v1/infer/slots"),
+        api("/rpc/v1/bots"),
+        api("/rpc/v1/projects"),
+        api("/rpc/v1/team/inbox"),
+        api("/rpc/v1/audit"),
+        api("/rpc/v1/layout"),
+        api("/rpc/v1/drive/status"),
+        api("/rpc/v1/assets"),
+        api("/rpc/v1/studio/health"),
+      ]);
     document.getElementById("health-pill").textContent = `v${health.version} · ${health.bricks} bricks · ${health.sqlRevisions} SQL blocks`;
     document.getElementById("health-pill").className = "pill pill-ok";
     state.bricks = bricks.bricks || [];
     state.gpus = gpus;
+    state.slots = slotsRes.slots || [];
+    if (!state.activeSlot && state.slots.length) {
+      const pref = state.slots.find((s) => s.slot.model_name.includes("llama3.1")) || state.slots[0];
+      state.activeSlot = pref.slot.id;
+    }
+    state.bots = botsRes.bots || [];
+    if (state.bots.length && !state.bots.some((b) => b.bot_id === state.activeBot)) {
+      state.activeBot = state.bots[0].bot_id;
+    }
     state.projects = projects.projects || [];
     state.inbox = inbox.items || [];
     state.audit = audit.entries || [];
     state.drive = driveRes || state.drive;
+    state.assets = assetsRes.assets || [];
+    state.studioHealth = studioH || { online: false };
     document.body.classList.toggle("drive-active", Boolean(state.drive.hud && state.drive.hud.active));
     if (layoutRes.layout && Array.isArray(layoutRes.layout.order)) {
       state.layout = layoutRes.layout;
     }
+    await loadActiveBotThread();
     renderWorkspace();
   } catch (e) {
     logStage("err", "Refresh failed: " + e.message);
   }
 }
 
-// Listen for sandboxed simulator console messages
 window.addEventListener("message", (ev) => {
   if (ev.data && ev.data.catbotStageConsole) {
     logStage(ev.data.level || "log", ev.data.msg || "");
   }
 });
 
-// Double-Esc emergency Kill Switch shortcut in UI
 let lastEscMs = 0;
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -675,7 +882,26 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Topbar buttons & Project Modal
+document.getElementById("btn-discover-models").addEventListener("click", async () => {
+  try {
+    const res = await api("/rpc/v1/infer/discover", { method: "POST", body: JSON.stringify({}) });
+    logStage("log", `Discovered ${res.discovered} local Ollama models from ${res.endpoint}.`);
+    await refreshAll();
+  } catch (e) {
+    alert("Could not discover Ollama models: " + e.message);
+  }
+});
+
+document.getElementById("btn-import-v1").addEventListener("click", async () => {
+  try {
+    const res = await api("/rpc/v1/bots/import-v1", { method: "POST", body: JSON.stringify({}) });
+    logStage("log", `Imported ${res.summary.bots_imported} bot(s) read-only from Catbot V1.`);
+    await refreshAll();
+  } catch (e) {
+    alert("Could not import V1 bots: " + e.message);
+  }
+});
+
 document.getElementById("btn-swap-lc").addEventListener("click", () => swapSlots(0, 1));
 document.getElementById("btn-swap-cr").addEventListener("click", () => swapSlots(1, 2));
 document.getElementById("btn-swap-lr").addEventListener("click", () => swapSlots(0, 2));
@@ -716,7 +942,6 @@ document.getElementById("project-form").addEventListener("submit", async (e) => 
   }
 });
 
-// Connect live SSE event stream
 const sse = new EventSource("/stream/v1/events");
 sse.onopen = () => {
   const el = document.getElementById("sse-pill");
@@ -725,5 +950,6 @@ sse.onopen = () => {
 };
 sse.addEventListener("project.saved", () => refreshAll());
 sse.addEventListener("drive.hud", () => refreshAll());
+sse.addEventListener("studio.produced", () => refreshAll());
 
 refreshAll();

@@ -267,9 +267,11 @@ dependencies = [
  "approval-port",
  "asset-bus",
  "axum",
+ "base64 0.22.1",
  "catbot-connector-sdk",
  "catbot-foundation",
  "catbot-ui",
+ "chat-hub",
  "chrono",
  "computer-drive",
  "connector-host",
@@ -281,6 +283,7 @@ dependencies = [
  "project-hub",
  "project-port",
  "remote-door",
+ "reqwest",
  "serde",
  "serde_json",
  "skills-runner",
@@ -332,6 +335,31 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.2",
  "rand_core",
+]
+
+[[package]]
+name = "chat-hub"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "agent-team",
+ "approval-gate",
+ "approval-port",
+ "async-trait",
+ "chrono",
+ "infer-port",
+ "memory-index",
+ "project-hub",
+ "project-port",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "team-port",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+ "workspace-tools",
 ]
 
 [[package]]

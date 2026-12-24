@@ -24,6 +24,7 @@ members = [
     "bricks/computer-drive",
     "bricks/remote-door",
     "bricks/cloud-drivers",
+    "bricks/chat-hub",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -37,6 +38,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 async-trait = "0.1"
 axum = "0.8"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
@@ -74,5 +76,6 @@ stage-port = { path = "bricks/stage-port" }
 voice-port = { path = "bricks/voice-port" }
 computer-drive = { path = "bricks/computer-drive" }
 remote-door = { path = "bricks/remote-door" }
+chat-hub = { path = "bricks/chat-hub" }
 catbot-ui = { path = "crates/catbot-ui" }
 catbot-server = { path = "crates/catbot-server" }

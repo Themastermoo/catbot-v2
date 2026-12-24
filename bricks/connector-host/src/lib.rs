@@ -316,6 +316,46 @@ impl ConnectorHost {
         Ok(rec)
     }
 
+    /// Stores a verified asset emitted by a trusted loopback expansion proxy call.
+    pub fn store_asset_bytes(
+        &self,
+        producer_id: String,
+        kind: AssetKind,
+        filename: String,
+        mime_type: String,
+        bytes: &[u8],
+        parent_asset_id: Option<Uuid>,
+    ) -> Result<AssetRecord, ConnectorError> {
+        validate_filename(&filename)?;
+        let asset_id = Uuid::new_v4();
+        let rec = AssetRecord {
+            asset_id,
+            kind,
+            filename: filename.clone(),
+            mime_type,
+            size_bytes: bytes.len() as u64,
+            sha256_hex: sha256_hex(bytes),
+            producer_id,
+            parent_asset_id,
+            created_at: Utc::now(),
+        };
+        verify_bytes(&rec, bytes)?;
+        let dir = self.assets_dir.join(asset_id.to_string());
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(&filename), bytes)?;
+        self.register(rec.clone())?;
+        Ok(rec)
+    }
+
+    /// Reads an asset's raw bytes from disk after verifying its SHA-256 matches the catalog.
+    pub fn read_asset_bytes(&self, asset_id: Uuid) -> Result<(AssetRecord, Vec<u8>), ConnectorError> {
+        let rec = self.get(asset_id)?;
+        let path = self.assets_dir.join(asset_id.to_string()).join(&rec.filename);
+        let bytes = std::fs::read(&path)?;
+        verify_bytes(&rec, &bytes)?;
+        Ok((rec, bytes))
+    }
+
     pub fn list_assets(&self, limit: usize) -> Vec<AssetRecord> {
         let guard = self.ledger.lock().unwrap();
         let mut out = Vec::new();

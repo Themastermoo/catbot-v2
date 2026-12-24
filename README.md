@@ -31,9 +31,10 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | | `bricks/computer-drive` | Local Skydive (`drive.session/v1`, `drive.perceive/v1`, `drive.actuate/v1`): OS-thread `AtomicBool` kill switch, `[safety].blocked_apps` blacklist, fractional DPI scaling, dirty-region frame diff, Live/Virtual target ports, and pixel-free audit SQL block. |
 | | `bricks/remote-door` | Paired-device Tailscale Funnel auth (`remote.door/v1`): 10-minute single-use pairing codes, SHA-256 device keys, instant revocation, and idempotent `operation_id` dedup. |
 | | `bricks/cloud-drivers` | Optional cloud escalation router behind `infer.turn/v1` with rate-limit cooldown tracking and automatic return to primary local models. |
-| **Binaries & UI** | `crates/catbot-ui` | Zero-CDN interactive UI shell: Stardock Fences glass card/widget workspace, swappable/drag-resizable 3-panel layout, live Dual-GPU Deck, native Projects, and sandboxed Artifact/Simulator/Game Stage. |
+| | `bricks/chat-hub` | Persistent SQLite `chat` block (`chat.hub/v1`): bot profiles, chat threads/messages, live agentic tool-calling loop (`memory_search`, `project_*`, `team_delegate`), and read-only Catbot V1 bot importer. |
+| **Binaries & UI** | `crates/catbot-ui` | Zero-CDN interactive UI shell: Stardock Fences glass card/widget workspace, swappable/drag-resizable 3-panel layout, live Local Models & Dual-GPU Deck, native Projects, live local chat, Studio V2 Concept Art Stage, and sandboxed Simulator/Game Stage. |
 | | `crates/catbot-server` | Loopback host server (`127.0.0.1:8788`) serving `catbot-ui`, typed `/rpc/v1/*`, `/api/from-expansion/*`, and live `/stream/v1/events` SSE. |
-| | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot project`, `catbot serve`). |
+| | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot discover-models`, `catbot import-v1`, `catbot project`, `catbot drive-probe`, `catbot serve`). |
 
 ## Build and Test
 
@@ -43,6 +44,9 @@ cargo clippy --workspace --all-targets
 cargo run -p catbot-cli -- doctor
 cargo run -p catbot-cli -- bricks
 cargo run -p catbot-cli -- gpus
+cargo run -p catbot-cli -- discover-models
+cargo run -p catbot-cli -- import-v1
+cargo run -p catbot-cli -- serve --listen 127.0.0.1:8798
 ```
 
 ## Specifications

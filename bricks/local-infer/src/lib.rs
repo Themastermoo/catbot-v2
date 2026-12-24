@@ -205,6 +205,83 @@ impl LocalInferEngine {
         self.slots.lock().unwrap().values().cloned().collect()
     }
 
+    /// Probes a loopback Ollama server (`GET /api/tags`) and registers every installed model
+    /// with dual-GPU hints and native `num_ctx` (never cloning models via `/api/create`).
+    pub async fn discover_ollama_slots(
+        &self,
+        endpoint: &str,
+    ) -> Result<Vec<LocalSlotConfig>, LocalInferError> {
+        if !is_loopback_url(endpoint) {
+            return Err(LocalInferError::NonLoopbackEndpoint(endpoint.to_string()));
+        }
+        let url = format!("{}/api/tags", endpoint.trim_end_matches('/'));
+        let resp = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|_| LocalInferError::NonLoopbackEndpoint(format!("unreachable: {url}")))?;
+        if !resp.status().is_success() {
+            return Ok(Vec::new());
+        }
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        let Some(models) = body["models"].as_array() else {
+            return Ok(Vec::new());
+        };
+
+        let mut registered = Vec::new();
+        for m in models {
+            let Some(name) = m["name"].as_str() else {
+                continue;
+            };
+            let size_bytes = m["size"].as_u64().unwrap_or(4_000_000_000);
+            let raw_mib = (size_bytes / (1024 * 1024)).max(512);
+            // Cap lease reservation to fit hybrid GPU+RAM offload cleanly on 16 GB GPUs.
+            let vram_mb = raw_mib.min(12288);
+            let caps: Vec<&str> = m["capabilities"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            let lower = name.to_ascii_lowercase();
+            let supports_vision =
+                caps.contains(&"vision") || lower.contains("-vl") || lower.contains("vision");
+            let tier = if supports_vision {
+                ModelTier::LocalVision
+            } else if raw_mib <= 5600 {
+                ModelTier::LocalUtility
+            } else {
+                ModelTier::LocalPrimary
+            };
+            let preferred_gpu_id = if vram_mb <= 6400 {
+                Some("nvidia-0".into())
+            } else {
+                Some("amd-0".into())
+            };
+            let raw_ctx = m["details"]["context_length"].as_u64().unwrap_or(16384);
+            let context_tokens = raw_ctx.clamp(4096, 32768) as u32;
+            let slot_id = format!("ollama:{}", sanitize_slot_id(name));
+
+            let cfg = LocalSlotConfig {
+                slot: ModelSlot {
+                    id: slot_id,
+                    model_name: name.to_string(),
+                    tier,
+                    context_tokens,
+                    vram_mb,
+                    supports_vision,
+                    supports_grammar: true,
+                },
+                backend: BackendKind::Ollama,
+                endpoint: endpoint.trim_end_matches('/').to_string(),
+                preferred_gpu_id,
+            };
+            self.register_slot(cfg.clone())?;
+            registered.push(cfg);
+        }
+        Ok(registered)
+    }
+
     /// Computes a deterministic history slice keeping prefix-cache boundaries stable across turns.
     ///
     /// Keeps `cut_index` fixed across consecutive turns until estimated prompt tokens exceed 80%
@@ -374,8 +451,16 @@ impl InferencePort for LocalInferEngine {
             prompt_budget,
         );
 
-        let payload = build_chat_payload(&cfg, sliced, &req.grammar, req.max_output_tokens);
-        let url = format!("{}/v1/chat/completions", cfg.endpoint.trim_end_matches('/'));
+        let (url, payload) = match cfg.backend {
+            BackendKind::Ollama => (
+                format!("{}/api/chat", cfg.endpoint.trim_end_matches('/')),
+                build_ollama_chat_payload(&cfg, sliced, &req.grammar, req.max_output_tokens),
+            ),
+            BackendKind::LlamaServer | BackendKind::LmStudio => (
+                format!("{}/v1/chat/completions", cfg.endpoint.trim_end_matches('/')),
+                build_chat_payload(&cfg, sliced, &req.grammar, req.max_output_tokens),
+            ),
+        };
 
         let resp = self
             .client
@@ -399,21 +484,43 @@ impl InferencePort for LocalInferEngine {
             .await
             .map_err(|e| InferError::BackendUnavailable(e.to_string()))?;
 
-        let text = body["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        let finish_reason = body["choices"][0]["finish_reason"]
-            .as_str()
-            .unwrap_or("stop")
-            .to_string();
-        let usage = TokenUsage {
-            prompt_tokens: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32,
-            cached_prompt_tokens: body["usage"]["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .or_else(|| body["timings"]["cache_n"].as_u64())
-                .unwrap_or(0) as u32,
-            completion_tokens: body["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32,
+        let (text, finish_reason, usage) = match cfg.backend {
+            BackendKind::Ollama => {
+                let text = body["message"]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let finish_reason = body["done_reason"]
+                    .as_str()
+                    .unwrap_or("stop")
+                    .to_string();
+                let usage = TokenUsage {
+                    prompt_tokens: body["prompt_eval_count"].as_u64().unwrap_or(0) as u32,
+                    cached_prompt_tokens: 0,
+                    completion_tokens: body["eval_count"].as_u64().unwrap_or(0) as u32,
+                };
+                (text, finish_reason, usage)
+            }
+            BackendKind::LlamaServer | BackendKind::LmStudio => {
+                let text = body["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let finish_reason = body["choices"][0]["finish_reason"]
+                    .as_str()
+                    .unwrap_or("stop")
+                    .to_string();
+                let usage = TokenUsage {
+                    prompt_tokens: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32,
+                    cached_prompt_tokens: body["usage"]["prompt_tokens_details"]["cached_tokens"]
+                        .as_u64()
+                        .or_else(|| body["timings"]["cache_n"].as_u64())
+                        .unwrap_or(0) as u32,
+                    completion_tokens: body["usage"]["completion_tokens"].as_u64().unwrap_or(0)
+                        as u32,
+                };
+                (text, finish_reason, usage)
+            }
         };
 
         self.record_usage(&cfg.slot.id, &usage);
@@ -479,6 +586,61 @@ pub fn build_chat_payload(
     }
 
     Value::Object(obj)
+}
+
+/// Builds a native Ollama `/api/chat` payload passing `options.num_ctx` and optional vision images
+/// directly per request (eliminating Catbot V1's `/api/create` model cloning).
+pub fn build_ollama_chat_payload(
+    cfg: &LocalSlotConfig,
+    messages: &[Message],
+    grammar: &GrammarConstraint,
+    max_output_tokens: u32,
+) -> Value {
+    let msgs: Vec<Value> = messages
+        .iter()
+        .map(|m| {
+            let mut msg = serde_json::Map::new();
+            msg.insert("role".into(), json!(m.role));
+            msg.insert("content".into(), json!(m.text));
+            if !m.image_refs.is_empty() {
+                msg.insert("images".into(), json!(m.image_refs));
+            }
+            Value::Object(msg)
+        })
+        .collect();
+
+    let mut obj = serde_json::Map::new();
+    obj.insert("model".into(), json!(cfg.slot.model_name));
+    obj.insert("messages".into(), Value::Array(msgs));
+    obj.insert("stream".into(), json!(false));
+    obj.insert(
+        "options".into(),
+        json!({
+            "num_ctx": cfg.slot.context_tokens,
+            "num_predict": max_output_tokens
+        }),
+    );
+
+    if cfg.slot.supports_grammar
+        && let GrammarConstraint::JsonSchema(schema) = grammar
+    {
+        obj.insert("format".into(), schema.clone());
+    }
+
+    Value::Object(obj)
+}
+
+fn sanitize_slot_id(model_name: &str) -> String {
+    model_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 fn is_loopback_url(url: &str) -> bool {
@@ -671,5 +833,96 @@ mod tests {
         assert_eq!(sent["cache_prompt"], json!(true));
         assert_eq!(sent["n_ctx"], json!(32768));
         assert_eq!(sent["response_format"]["type"], json!("json_schema"));
+    }
+
+    #[tokio::test]
+    async fn discovers_ollama_models_and_calls_native_api_chat_with_num_ctx() {
+        use axum::routing::get;
+
+        let captured = Arc::new(Mutex::new(Value::Null));
+        let cap_clone = Arc::clone(&captured);
+
+        let app = Router::new()
+            .route(
+                "/api/tags",
+                get(|| async {
+                    Json(json!({
+                        "models": [
+                            {
+                                "name": "qwen3-vl:4b-instruct",
+                                "size": 3_337_225_651u64,
+                                "capabilities": ["completion", "vision", "tools"],
+                                "details": { "context_length": 262144 }
+                            },
+                            {
+                                "name": "llama3.1:8b",
+                                "size": 4_900_000_000u64,
+                                "capabilities": ["completion", "tools"],
+                                "details": { "context_length": 131072 }
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/api/chat",
+                post(move |Json(body): Json<Value>| {
+                    let cap = Arc::clone(&cap_clone);
+                    async move {
+                        *cap.lock().unwrap() = body;
+                        Json(json!({
+                            "message": { "role": "assistant", "content": "Hello from local Ollama!" },
+                            "done": true,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 42,
+                            "eval_count": 9
+                        }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let broker: Arc<dyn GpuLeasePort> = Arc::new(InMemoryGpuBroker::new(vec![]));
+        let engine = LocalInferEngine::new(ledger, broker).unwrap();
+
+        let discovered = engine
+            .discover_ollama_slots(&format!("http://{addr}"))
+            .await
+            .unwrap();
+        assert_eq!(discovered.len(), 2);
+        let vl = discovered
+            .iter()
+            .find(|c| c.slot.model_name == "qwen3-vl:4b-instruct")
+            .unwrap();
+        assert_eq!(vl.slot.tier, ModelTier::LocalVision);
+        assert!(vl.slot.supports_vision);
+        assert_eq!(vl.preferred_gpu_id.as_deref(), Some("nvidia-0"));
+
+        let resp = engine
+            .run_turn(TurnRequest {
+                slot_id: vl.slot.id.clone(),
+                messages: vec![Message {
+                    role: "user".into(),
+                    text: "Hi".into(),
+                    image_refs: vec![],
+                }],
+                grammar: GrammarConstraint::None,
+                max_output_tokens: 64,
+                prefix_cache_key: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.text, "Hello from local Ollama!");
+        assert_eq!(resp.usage.prompt_tokens, 42);
+        assert_eq!(resp.usage.completion_tokens, 9);
+        let sent = captured.lock().unwrap().clone();
+        assert_eq!(sent["options"]["num_ctx"], json!(32768));
+        assert_eq!(sent["stream"], json!(false));
     }
 }

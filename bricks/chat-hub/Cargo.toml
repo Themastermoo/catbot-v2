@@ -1,0 +1,29 @@
+[package]
+name = "chat-hub"
+description = "Catbot V2 persistent bot profiles, chat threads, live local tool-calling runtime, and read-only Catbot V1 bot importer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agent-team = { workspace = true }
+approval-gate = { workspace = true }
+approval-port = { workspace = true }
+chrono = { workspace = true }
+infer-port = { workspace = true }
+memory-index = { workspace = true }
+project-hub = { workspace = true }
+project-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+team-port = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+workspace-tools = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }

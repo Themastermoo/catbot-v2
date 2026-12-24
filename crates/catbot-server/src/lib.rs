@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use asset_bus::AssetKind;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -16,7 +17,9 @@ use axum::{
     response::{Html, IntoResponse, sse::{Event, KeepAlive, Sse}},
     routing::{get, post},
 };
+use base64::Engine as _;
 use catbot_foundation::{FoundationEvent, HostConfig};
+use chat_hub::BotProfile;
 use chrono::Utc;
 use computer_drive::{DriveScope, DriveTargetKind, probe_desktop_environment};
 use futures_util::stream::{self, Stream};
@@ -41,7 +44,14 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/api/bricks", get(bricks))
         .route("/rpc/v1/gpus", get(list_gpus))
         .route("/rpc/v1/infer/slots", get(list_infer_slots).post(register_infer_slot))
+        .route("/rpc/v1/infer/discover", post(discover_infer_slots))
         .route("/rpc/v1/infer/turn", post(run_infer_turn))
+        .route("/rpc/v1/bots", get(list_bots).post(upsert_bot))
+        .route("/rpc/v1/bots/import-v1", post(import_v1_bots))
+        .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
+        .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
+        .route("/rpc/v1/chat/send", post(send_chat_turn))
+        .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
         .route(
@@ -60,6 +70,9 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/expansions/register", post(register_expansion))
         .route("/rpc/v1/expansions/{id}/revoke", post(revoke_expansion))
         .route("/rpc/v1/assets", get(list_assets))
+        .route("/rpc/v1/assets/{id}/blob", get(get_asset_blob))
+        .route("/rpc/v1/studio/health", get(studio_health))
+        .route("/rpc/v1/studio/produce", post(studio_produce))
         .route("/api/from-expansion/gpu/lease", post(expansion_acquire_gpu))
         .route("/api/from-expansion/gpu/release", post(expansion_release_gpu))
         .route("/rpc/v1/drive/status", get(drive_status))
@@ -185,6 +198,195 @@ async fn run_infer_turn(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(Json(json!({ "response": resp })))
+}
+
+#[derive(Deserialize, Default)]
+struct DiscoverBody {
+    #[serde(default)]
+    endpoint: Option<String>,
+}
+
+async fn discover_infer_slots(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    body: Option<Json<DiscoverBody>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let endpoint = body
+        .and_then(|b| b.0.endpoint)
+        .unwrap_or_else(|| "http://127.0.0.1:11434".into());
+    let discovered = host
+        .local_infer
+        .discover_ollama_slots(&endpoint)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let all = host.local_infer.registered_configs();
+    Ok(Json(json!({
+        "discovered": discovered.len(),
+        "endpoint": endpoint,
+        "slots": all
+    })))
+}
+
+async fn list_bots(
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let bots = host
+        .chat_hub
+        .list_bots()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "bots": bots })))
+}
+
+async fn upsert_bot(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(bot): Json<BotProfile>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let saved = host
+        .chat_hub
+        .upsert_bot(bot)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "bot": saved })))
+}
+
+#[derive(Deserialize, Default)]
+struct ImportV1Body {
+    #[serde(default)]
+    v1_db_path: Option<PathBuf>,
+}
+
+async fn import_v1_bots(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    body: Option<Json<ImportV1Body>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let path = body
+        .and_then(|b| b.0.v1_db_path)
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".local/share/catbot/catbot.db")
+        });
+    let summary = host
+        .chat_hub
+        .import_v1_bots(&path)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "summary": summary })))
+}
+
+async fn list_bot_threads(
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let _ = host
+        .chat_hub
+        .ensure_default_thread(&id)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let threads = host
+        .chat_hub
+        .list_threads(&id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "threads": threads })))
+}
+
+#[derive(Deserialize)]
+struct CreateThreadBody {
+    title: String,
+}
+
+async fn create_bot_thread(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<CreateThreadBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let thread = host
+        .chat_hub
+        .create_thread(&id, body.title)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "thread": thread })))
+}
+
+async fn list_thread_messages(
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let messages = host
+        .chat_hub
+        .list_messages(id, 100)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "messages": messages })))
+}
+
+#[derive(Deserialize)]
+struct SendChatBody {
+    bot_id: String,
+    #[serde(default)]
+    thread_id: Option<Uuid>,
+    #[serde(default)]
+    slot_id: Option<String>,
+    text: String,
+}
+
+async fn send_chat_turn(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<SendChatBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let infer: Arc<dyn InferencePort> = host.local_infer.clone();
+    let outcome = host
+        .chat_hub
+        .run_bot_turn(
+            &body.bot_id,
+            body.thread_id,
+            body.slot_id,
+            &body.text,
+            &infer,
+            &host.memory_index,
+            &host.project_hub,
+            &host.agent_team,
+            &host.approval_gate,
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    host.foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .publish(FoundationEvent {
+            topic: "chat.reply".into(),
+            source_brick: "chat-hub".into(),
+            payload: json!({
+                "thread_id": outcome.thread_id,
+                "bot_id": outcome.bot_id,
+                "slot_id": outcome.slot_id
+            }),
+        });
+
+    Ok(Json(json!({ "outcome": outcome })))
+}
+
+#[derive(Deserialize)]
+struct GrantApprovalBody {
+    bot_id: String,
+    action_kind: String,
+}
+
+async fn grant_approval_rule(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<GrantApprovalBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.approval_gate
+        .grant_always(&body.bot_id, &body.action_kind);
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_projects(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, StatusCode> {
@@ -414,6 +616,152 @@ async fn revoke_expansion(
 
 async fn list_assets(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     Json(json!({ "assets": host.connector_host.list_assets(100) }))
+}
+
+async fn get_asset_blob(
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let (rec, bytes) = host
+        .connector_host
+        .read_asset_bytes(id)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let mime = header::HeaderValue::from_str(&rec.mime_type)
+        .unwrap_or_else(|_| header::HeaderValue::from_static("application/octet-stream"));
+    Ok(([(header::CONTENT_TYPE, mime)], bytes))
+}
+
+async fn studio_health(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let base = host.studio_endpoint.lock().unwrap().clone();
+    let key = host.studio_key.lock().unwrap().clone();
+    let url = format!("{}/health", base.trim_end_matches('/'));
+    let mut req = host.http_client.get(&url).timeout(std::time::Duration::from_secs(3));
+    if let Some(k) = key {
+        req = req.header(catbot_connector_sdk::protocol::KEY_HEADER, k);
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            Json(json!({ "online": true, "endpoint": base, "studio": body }))
+        }
+        Ok(resp) => Json(json!({
+            "online": false,
+            "endpoint": base,
+            "error": format!("HTTP {}", resp.status())
+        })),
+        Err(e) => Json(json!({
+            "online": false,
+            "endpoint": base,
+            "error": e.to_string()
+        })),
+    }
+}
+
+#[derive(Deserialize)]
+struct StudioProduceBody {
+    title: Option<String>,
+    prompt_goal: String,
+    #[serde(default)]
+    style_notes: Option<String>,
+    #[serde(default)]
+    max_iterations: Option<u32>,
+    #[serde(default)]
+    min_pass_score: Option<u8>,
+}
+
+async fn studio_produce(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<StudioProduceBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let base = host.studio_endpoint.lock().unwrap().clone();
+    let key = host.studio_key.lock().unwrap().clone();
+    let url = format!("{}/tools/produce_concept", base.trim_end_matches('/'));
+
+    let mut req = host
+        .http_client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(300))
+        .json(&json!({
+            "title": body.title.unwrap_or_else(|| "Concept Art Run".into()),
+            "prompt_goal": body.prompt_goal,
+            "style_notes": body.style_notes.unwrap_or_else(|| "cinematic lighting, high detail".into()),
+            "max_iterations": body.max_iterations.unwrap_or(1).clamp(1, 6),
+            "min_pass_score": body.min_pass_score.unwrap_or(82)
+        }));
+    if let Some(k) = key {
+        req = req.header(catbot_connector_sdk::protocol::KEY_HEADER, k);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Studio V2 unreachable at {url}: {e}")))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err((StatusCode::BAD_GATEWAY, format!("Studio V2 HTTP {status}: {txt}")));
+    }
+
+    let mut payload: Value = resp
+        .json()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    // Store returned finalist PNGs into Catbot V2's SHA-256 verified Asset Bus so UI can display them.
+    let mut stored_assets = Vec::new();
+    if let Some(images) = payload["finalist_images_b64"].as_array() {
+        for (idx, item) in images.iter().enumerate() {
+            if let Some(b64) = item["png_base64"].as_str()
+                && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+            {
+                let fname = item["filename"]
+                    .as_str()
+                    .unwrap_or("studio_concept.png")
+                    .to_string();
+                let safe_name = if fname.ends_with(".png") {
+                    fname
+                } else {
+                    format!("studio_concept_{}.png", idx + 1)
+                };
+                if let Ok(rec) = host.connector_host.store_asset_bytes(
+                    "studio".into(),
+                    AssetKind::Image,
+                    safe_name,
+                    "image/png".into(),
+                    &bytes,
+                    None,
+                ) {
+                    stored_assets.push(json!({
+                        "asset_id": rec.asset_id,
+                        "filename": rec.filename,
+                        "size_bytes": rec.size_bytes,
+                        "sha256_hex": rec.sha256_hex,
+                        "url": format!("/rpc/v1/assets/{}/blob", rec.asset_id),
+                        "score": item["score"]
+                    }));
+                }
+            }
+        }
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        obj.remove("finalist_images_b64");
+        obj.insert("stored_assets".into(), Value::Array(stored_assets));
+    }
+
+    host.foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .publish(FoundationEvent {
+            topic: "studio.produced".into(),
+            source_brick: "connector-host".into(),
+            payload: json!({ "ok": true }),
+        });
+
+    Ok(Json(payload))
 }
 
 #[derive(Deserialize)]
@@ -697,7 +1045,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 14);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 15);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.
