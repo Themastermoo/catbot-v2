@@ -9,6 +9,8 @@ use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
+use infer_port::InferencePort;
+use local_infer::LocalInferEngine;
 use memory_index::{BankScope, SqliteMemoryIndex};
 use project_hub::SqliteProjectHub;
 use project_port::ProjectWorkspacePort;
@@ -55,6 +57,22 @@ impl Brick for GpuLeaseBrick {
             required: true,
             provides: vec![gpu_lease::CONTRACT.into()],
             requires: vec![],
+        }
+    }
+}
+
+struct LocalInferBrick;
+impl Brick for LocalInferBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "local-infer".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![
+                infer_port::CONTRACT.into(),
+                local_infer::UTILITY_CONTRACT.into(),
+            ],
+            requires: vec![sql_ledger::CONTRACT.into(), gpu_lease::CONTRACT.into()],
         }
     }
 }
@@ -137,6 +155,7 @@ pub struct AssembledHost {
     pub ledger: Arc<Mutex<SqlLedger>>,
     pub approval_gate: Arc<SqliteApprovalGate>,
     pub gpu_broker: Arc<dyn GpuLeasePort>,
+    pub local_infer: Arc<LocalInferEngine>,
     pub memory_index: Arc<SqliteMemoryIndex>,
     pub project_hub: Arc<SqliteProjectHub>,
     pub layout: Mutex<WorkspaceLayout>,
@@ -176,9 +195,13 @@ impl AssembledHost {
             let _ = memory_index.register_bank("catbot-memory", &BankScope::GlobalReadOnly, mem);
         }
 
-        // 3. Build GPU lease broker (hardware discovery unless overridden in tests).
+        // 3. Build GPU lease broker and dual-GPU local inference engine.
         let gpus = gpus_override.unwrap_or_else(discover_local_gpus);
         let gpu_broker: Arc<dyn GpuLeasePort> = Arc::new(InMemoryGpuBroker::new(gpus));
+        let local_infer = Arc::new(LocalInferEngine::new(
+            Arc::clone(&ledger),
+            Arc::clone(&gpu_broker),
+        )?);
 
         // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
         let layout = ledger
@@ -193,14 +216,17 @@ impl AssembledHost {
         // 5. Register services into the Foundation's typed container.
         let approval_port: Arc<dyn ApprovalPort> = approval_gate.clone();
         let project_port: Arc<dyn ProjectWorkspacePort> = project_hub.clone();
+        let infer_port: Arc<dyn InferencePort> = local_infer.clone();
         foundation.services.insert(approval_port);
         foundation.services.insert(project_port);
+        foundation.services.insert(infer_port);
         foundation.services.insert(Arc::clone(&gpu_broker));
 
         // 6. Register bricks and verify topological dependency graph.
         foundation.registry.register(Arc::new(LedgerBrick))?;
         foundation.registry.register(Arc::new(ApprovalGateBrick))?;
         foundation.registry.register(Arc::new(GpuLeaseBrick))?;
+        foundation.registry.register(Arc::new(LocalInferBrick))?;
         foundation.registry.register(Arc::new(MemoryIndexBrick))?;
         foundation.registry.register(Arc::new(ProjectHubBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
@@ -212,6 +238,7 @@ impl AssembledHost {
             ledger,
             approval_gate,
             gpu_broker,
+            local_infer,
             memory_index,
             project_hub,
             layout: Mutex::new(layout),

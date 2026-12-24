@@ -13,6 +13,8 @@ catbot-connector-sdk = { workspace = true }
 catbot-foundation = { workspace = true }
 futures-util = { workspace = true }
 gpu-lease = { workspace = true }
+infer-port = { workspace = true }
+local-infer = { workspace = true }
 memory-index = { workspace = true }
 project-hub = { workspace = true }
 project-port = { workspace = true }

@@ -18,6 +18,8 @@ use axum::{
 };
 use catbot_foundation::{FoundationEvent, HostConfig};
 use futures_util::stream::{self, Stream};
+use infer_port::{InferencePort, TurnRequest};
+use local_infer::LocalSlotConfig;
 use project_port::{DocStandardProfile, OwnerRef, ProjectWorkspacePort};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +33,8 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/api/health", get(health))
         .route("/api/bricks", get(bricks))
         .route("/rpc/v1/gpus", get(list_gpus))
+        .route("/rpc/v1/infer/slots", get(list_infer_slots).post(register_infer_slot))
+        .route("/rpc/v1/infer/turn", post(run_infer_turn))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
         .route(
@@ -107,6 +111,37 @@ async fn list_gpus(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let devices = host.gpu_broker.devices();
     let leases = host.gpu_broker.active_leases();
     Json(json!({ "devices": devices, "leases": leases }))
+}
+
+async fn list_infer_slots(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let slots = host.local_infer.registered_configs();
+    Json(json!({ "slots": slots }))
+}
+
+async fn register_infer_slot(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(cfg): Json<LocalSlotConfig>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.local_infer
+        .register_slot(cfg.clone())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "slot": cfg })))
+}
+
+async fn run_infer_turn(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(req): Json<TurnRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let resp = host
+        .local_infer
+        .run_turn(req)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(json!({ "response": resp })))
 }
 
 async fn list_projects(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, StatusCode> {
@@ -332,7 +367,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 7);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 8);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

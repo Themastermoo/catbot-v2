@@ -4,6 +4,7 @@ members = [
     "foundation/catbot-foundation",
     "bricks/sql-ledger",
     "bricks/infer-port",
+    "bricks/local-infer",
     "bricks/gpu-lease",
     "bricks/team-port",
     "bricks/approval-port",
@@ -30,6 +31,7 @@ axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "http2", "rustls-tls"] }
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -44,6 +46,8 @@ walkdir = "2"
 
 catbot-foundation = { path = "foundation/catbot-foundation" }
 sql-ledger = { path = "bricks/sql-ledger" }
+infer-port = { path = "bricks/infer-port" }
+local-infer = { path = "bricks/local-infer" }
 gpu-lease = { path = "bricks/gpu-lease" }
 approval-port = { path = "bricks/approval-port" }
 approval-gate = { path = "bricks/approval-gate" }
