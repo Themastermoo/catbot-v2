@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+agent-team = { workspace = true }
 approval-gate = { workspace = true }
 approval-port = { workspace = true }
 axum = { workspace = true }
@@ -20,10 +21,13 @@ project-hub = { workspace = true }
 project-port = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+skills-runner = { workspace = true }
 sql-ledger = { workspace = true }
 stage-port = { workspace = true }
+team-port = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
+workspace-tools = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

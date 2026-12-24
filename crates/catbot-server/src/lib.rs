@@ -24,6 +24,7 @@ use project_port::{DocStandardProfile, OwnerRef, ProjectWorkspacePort};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stage_port::WorkspaceLayout;
+use team_port::{AgentEnvelope, TeamBusPort};
 use uuid::Uuid;
 
 pub use assembly::AssembledHost;
@@ -43,6 +44,12 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         )
         .route("/rpc/v1/memory/search", get(search_memory))
         .route("/rpc/v1/memory/map", get(memory_map))
+        .route("/rpc/v1/team/dispatch", post(dispatch_team_envelope))
+        .route("/rpc/v1/team/branches", get(list_team_branches))
+        .route("/rpc/v1/team/branches/{id}/stop", post(stop_team_branch))
+        .route("/rpc/v1/team/inbox", get(team_inbox))
+        .route("/rpc/v1/team/blackboard/{scope}", get(read_team_blackboard))
+        .route("/rpc/v1/skills", get(list_skills))
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/stream/v1/events", get(event_stream))
@@ -290,6 +297,53 @@ async fn recent_audit(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     Json(json!({ "entries": entries }))
 }
 
+async fn dispatch_team_envelope(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(envelope): Json<AgentEnvelope>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.agent_team
+        .dispatch(envelope)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_team_branches(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "branches": host.agent_team.list_branches() }))
+}
+
+async fn stop_team_branch(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let stopped = host.agent_team.stop_branch(id);
+    Ok(Json(json!({ "stopped": stopped })))
+}
+
+async fn team_inbox(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "items": host.agent_team.inbox_items(50) }))
+}
+
+async fn read_team_blackboard(
+    Path(scope): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Json<Value> {
+    Json(json!({ "entries": host.agent_team.read_blackboard(&scope) }))
+}
+
+async fn list_skills(
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let skills = host
+        .skills_runner
+        .list_skills()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "skills": skills })))
+}
+
 async fn get_layout(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let layout = host.layout.lock().unwrap().clone();
     Json(json!({ "layout": layout }))
@@ -367,7 +421,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 8);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 11);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

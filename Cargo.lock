@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "agent-team"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "team-port",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -247,6 +261,7 @@ dependencies = [
 name = "catbot-server"
 version = "0.1.0-alpha.0"
 dependencies = [
+ "agent-team",
  "approval-gate",
  "approval-port",
  "axum",
@@ -261,11 +276,14 @@ dependencies = [
  "project-port",
  "serde",
  "serde_json",
+ "skills-runner",
  "sql-ledger",
  "stage-port",
+ "team-port",
  "tempfile",
  "tokio",
  "uuid",
+ "workspace-tools",
 ]
 
 [[package]]
@@ -1509,6 +1527,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "skills-runner"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "approval-port",
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2195,6 +2227,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f593a95398737aeed53e489c785df13f3618e41dbcd6718c6addbf1395aa6876"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "workspace-tools"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "approval-port",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

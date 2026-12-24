@@ -1,0 +1,15 @@
+[package]
+name = "workspace-tools"
+description = "Confined file tools, zero-nag thread attachment reads, shell runner with wrapper policy checks, and git checkpoints with undo (tools.exec/v1, tools.checkpoint/v1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+approval-port = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

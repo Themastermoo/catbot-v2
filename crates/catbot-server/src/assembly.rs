@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use agent_team::SqliteAgentTeam;
 use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
@@ -14,8 +15,10 @@ use local_infer::LocalInferEngine;
 use memory_index::{BankScope, SqliteMemoryIndex};
 use project_hub::SqliteProjectHub;
 use project_port::ProjectWorkspacePort;
+use skills_runner::SqliteSkillsRunner;
 use sql_ledger::SqlLedger;
 use stage_port::WorkspaceLayout;
+use team_port::TeamBusPort;
 
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
 
@@ -149,6 +152,59 @@ impl Brick for ArtifactStageBrick {
     }
 }
 
+struct WorkspaceToolsBrick;
+impl Brick for WorkspaceToolsBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "workspace-tools".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![
+                workspace_tools::EXEC_CONTRACT.into(),
+                workspace_tools::CHECKPOINT_CONTRACT.into(),
+            ],
+            requires: vec![approval_port::CONTRACT.into()],
+        }
+    }
+}
+
+struct AgentTeamBrick;
+impl Brick for AgentTeamBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "agent-team".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![
+                team_port::ENVELOPE_CONTRACT.into(),
+                team_port::BLACKBOARD_CONTRACT.into(),
+                agent_team::INBOX_CONTRACT.into(),
+            ],
+            requires: vec![sql_ledger::CONTRACT.into(), infer_port::CONTRACT.into()],
+        }
+    }
+}
+
+struct SkillsRunnerBrick;
+impl Brick for SkillsRunnerBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "skills-runner".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![
+                skills_runner::RUN_CONTRACT.into(),
+                skills_runner::CATALOG_CONTRACT.into(),
+            ],
+            requires: vec![
+                sql_ledger::CONTRACT.into(),
+                approval_port::CONTRACT.into(),
+                workspace_tools::EXEC_CONTRACT.into(),
+            ],
+        }
+    }
+}
+
 /// Fully assembled headless Catbot V2 runtime.
 pub struct AssembledHost {
     pub foundation: Mutex<Foundation>,
@@ -158,6 +214,8 @@ pub struct AssembledHost {
     pub local_infer: Arc<LocalInferEngine>,
     pub memory_index: Arc<SqliteMemoryIndex>,
     pub project_hub: Arc<SqliteProjectHub>,
+    pub agent_team: Arc<SqliteAgentTeam>,
+    pub skills_runner: Arc<SqliteSkillsRunner>,
     pub layout: Mutex<WorkspaceLayout>,
 }
 
@@ -182,6 +240,12 @@ impl AssembledHost {
         let approval_gate = Arc::new(SqliteApprovalGate::new(Arc::clone(&ledger))?);
         let memory_index = Arc::new(SqliteMemoryIndex::new(Arc::clone(&ledger))?);
         let project_hub = Arc::new(SqliteProjectHub::new(Arc::clone(&ledger))?);
+        let agent_team = Arc::new(SqliteAgentTeam::new(Arc::clone(&ledger), 2)?);
+        let approval_port: Arc<dyn ApprovalPort> = approval_gate.clone();
+        let skills_runner = Arc::new(SqliteSkillsRunner::new(
+            Arc::clone(&ledger),
+            Arc::clone(&approval_port),
+        )?);
 
         // Register read-only Markdown vaults if configured and present on disk.
         if let Some(ref codex) = config.codex_vault
@@ -214,12 +278,13 @@ impl AssembledHost {
             .unwrap_or_default();
 
         // 5. Register services into the Foundation's typed container.
-        let approval_port: Arc<dyn ApprovalPort> = approval_gate.clone();
         let project_port: Arc<dyn ProjectWorkspacePort> = project_hub.clone();
         let infer_port: Arc<dyn InferencePort> = local_infer.clone();
+        let team_port: Arc<dyn TeamBusPort> = agent_team.clone();
         foundation.services.insert(approval_port);
         foundation.services.insert(project_port);
         foundation.services.insert(infer_port);
+        foundation.services.insert(team_port);
         foundation.services.insert(Arc::clone(&gpu_broker));
 
         // 6. Register bricks and verify topological dependency graph.
@@ -229,6 +294,9 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(LocalInferBrick))?;
         foundation.registry.register(Arc::new(MemoryIndexBrick))?;
         foundation.registry.register(Arc::new(ProjectHubBrick))?;
+        foundation.registry.register(Arc::new(WorkspaceToolsBrick))?;
+        foundation.registry.register(Arc::new(AgentTeamBrick))?;
+        foundation.registry.register(Arc::new(SkillsRunnerBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
         foundation.boot()?;
@@ -241,6 +309,8 @@ impl AssembledHost {
             local_infer,
             memory_index,
             project_hub,
+            agent_team,
+            skills_runner,
             layout: Mutex::new(layout),
         }))
     }

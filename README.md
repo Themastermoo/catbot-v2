@@ -19,9 +19,13 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | | `bricks/catbot-connector-sdk` | `expansion.v2` out-of-process expansion manifest (`expansion.toml`), loopback headers, and tool contracts. |
 | | `bricks/project-port` | `project.workspace/v1` and `project.tasks/v1` native Save/Open Projects, checkbox multi-bot/team ownership, in-project tasks, and user-standard Markdown doc profiles. |
 | | `bricks/stage-port` | `stage.embed/v1` and `ui.layout/v1` active right-hand Artifact/Simulator/Game Stage, sandbox guards, and swappable/resizable 3-panel workspace layout. |
-| **Core Bricks (`Apache-2.0`)** | `bricks/project-hub` | Persistent SQLite `project` block: Save/Open Projects, `.catbot-project.toml` + user-standard Markdown docs, checkbox ownership, and tasks. |
+| **Core Bricks (`Apache-2.0`)** | `bricks/local-infer` | Managed `llama-server`/Ollama/LM Studio adapters, dual-GPU VRAM leasing, deterministic KV-cache cuts, grammar tool calls, and local utility tier. |
+| | `bricks/project-hub` | Persistent SQLite `project` block: Save/Open Projects, `.catbot-project.toml` + user-standard Markdown docs, checkbox ownership, and tasks. |
 | | `bricks/approval-gate` | Persistent SQLite `approval` block: fail-closed rules, turn-scoped and budgeted-run grants, and trigger-protected append-only audit log. |
 | | `bricks/memory-index` | Pure-Rust Markdown indexer + SQLite FTS5 `memory` block with private-bot and shared-team bank ACLs and compact folder maps. |
+| | `bricks/workspace-tools` | Path-confined file ops, zero-nag thread attachment reads, shell-wrapper unwrapping, and git checkpoints with Undo. |
+| | `bricks/agent-team` | Persistent SQLite `team` block: typed envelopes, scoped blackboard, versioned room plans, concurrent hand-offs, steering, `/btw`, and unified Inbox. |
+| | `bricks/skills-runner` | Persistent SQLite `skills` block: resumable Script Skill Burgers, `wrap-api` HTTP-to-MCP generator, and Skill Finder with batched approval. |
 | **Binaries** | `crates/catbot-server` | Loopback host server (`127.0.0.1:8788`) with `assembly.rs`, typed `/rpc/v1/*` routes, and live `/stream/v1/events` SSE. |
 | | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot project`, `catbot serve`). |
 

@@ -7,8 +7,11 @@ members = [
     "bricks/local-infer",
     "bricks/gpu-lease",
     "bricks/team-port",
+    "bricks/agent-team",
     "bricks/approval-port",
     "bricks/approval-gate",
+    "bricks/workspace-tools",
+    "bricks/skills-runner",
     "bricks/asset-bus",
     "bricks/comfy-graph",
     "bricks/catbot-connector-sdk",
@@ -49,8 +52,12 @@ sql-ledger = { path = "bricks/sql-ledger" }
 infer-port = { path = "bricks/infer-port" }
 local-infer = { path = "bricks/local-infer" }
 gpu-lease = { path = "bricks/gpu-lease" }
+team-port = { path = "bricks/team-port" }
+agent-team = { path = "bricks/agent-team" }
 approval-port = { path = "bricks/approval-port" }
 approval-gate = { path = "bricks/approval-gate" }
+workspace-tools = { path = "bricks/workspace-tools" }
+skills-runner = { path = "bricks/skills-runner" }
 catbot-connector-sdk = { path = "bricks/catbot-connector-sdk" }
 project-port = { path = "bricks/project-port" }
 project-hub = { path = "bricks/project-hub" }

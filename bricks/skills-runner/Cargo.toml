@@ -1,0 +1,16 @@
+[package]
+name = "skills-runner"
+description = "Resumable Script Skill Burgers (skills.run/v1), wrap-api HTTP-to-MCP skill generator, and unified Skill Finder (skills.catalog/v1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+approval-port = { workspace = true }
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
