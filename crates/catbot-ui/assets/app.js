@@ -330,7 +330,8 @@ const state = {
   inbox: [],
   audit: [],
   drive: { hud: { active: false, halted: false, intent: "" }, blocked_apps: [], environment: null },
-  stageTab: "studio",
+  stageTab: "artifacts",
+  artifactFilter: "",
   activeStagePageSlug: null,
   stageFrameNonce: 0,
   stageConsole: ["[stage] Sandboxed Artifact & Simulator Stage ready (opaque origin)."],
@@ -1081,24 +1082,71 @@ function renderChatPanelBody() {
   `;
 }
 
+function isStudioAsset(a) {
+  return String((a && a.producer_id) || "").toLowerCase().includes("studio");
+}
+
+function renderArtifactsListHtml() {
+  const q = (state.artifactFilter || "").trim().toLowerCase();
+  const list = (state.assets || []).filter((a) => {
+    if (!q) return true;
+    return (
+      String(a.filename || "").toLowerCase().includes(q) ||
+      String(a.producer_id || "").toLowerCase().includes(q) ||
+      String(a.kind || "").toLowerCase().includes(q)
+    );
+  });
+  if (!list.length) {
+    return `<div class="mono">${q ? `No artifacts match "${escapeHtml(state.artifactFilter)}".` : "No artifacts saved yet. Images, documents, and renders produced by your bots appear here."}</div>`;
+  }
+  return list
+    .slice(0, 24)
+    .map((a) => {
+      const kb = Math.max(1, Math.round((a.size_bytes || 0) / 1024));
+      const url = `/rpc/v1/assets/${encodeURIComponent(a.asset_id)}/blob`;
+      const preview = a.kind === "image"
+        ? `<img class="studio-img" src="${url}" alt="${escapeHtml(a.filename)}" loading="lazy" />`
+        : `<a class="btn btn-sm" href="${url}" target="_blank" style="align-self:flex-start;text-decoration:none">↗ Open ${escapeHtml(a.kind || "file")}</a>`;
+      return `
+        <div class="card">
+          <div class="card-row">
+            <strong style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(a.filename)}">${escapeHtml(a.filename)}</strong>
+            <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+              <span class="pill pill-muted">${escapeHtml(a.producer_id || "asset")}</span>
+              <span class="mono">${kb} KB</span>
+            </div>
+          </div>
+          ${preview}
+        </div>`;
+    })
+    .join("");
+}
+
 function renderStagePanelBody() {
   const studioBadge = state.studioHealth.online ? "ONLINE" : "OFFLINE";
   const tabs = `
     <div class="stage-tabs">
+      <button class="btn btn-sm ${state.stageTab === "artifacts" ? "active" : ""}" data-stage-tab="artifacts">Artifacts (${state.assets.length})</button>
       <button class="btn btn-sm ${state.stageTab === "studio" ? "active" : ""}" data-stage-tab="studio">Studio V2 (${studioBadge})</button>
       <button class="btn btn-sm ${state.stageTab === "simulator" ? "active" : ""}" data-stage-tab="simulator">Apps &amp; Games (${state.pages.length})</button>
       <button class="btn btn-sm ${state.stageTab === "skydive" ? "active" : ""}" data-stage-tab="skydive">Skydive View</button>
       <button class="btn btn-sm ${state.stageTab === "channels" ? "active" : ""}" data-stage-tab="channels">Channels (${state.channels.length})</button>
-      <button class="btn btn-sm ${state.stageTab === "bricks" ? "active" : ""}" data-stage-tab="bricks">Bricks (${state.bricks.length})</button>
       <button class="btn btn-sm ${state.stageTab === "audit" ? "active" : ""}" data-stage-tab="audit">Audit</button>
       <button class="btn btn-sm" id="btn-focus-stage" title="Swap Artifact Stage into the Center slot">⇄ Center</button>
     </div>`;
+
+  if (state.stageTab === "artifacts") {
+    return `
+      ${tabs}
+      <input id="artifact-filter-input" class="filter-input" type="text" placeholder="Filter artifacts by filename or source..." value="${escapeHtml(state.artifactFilter)}" />
+      <div id="artifacts-list-container" style="display:flex;flex-direction:column;gap:8px">${renderArtifactsListHtml()}</div>`;
+  }
 
   if (state.stageTab === "studio") {
     const sh = state.studioHealth;
     const ckpts = (sh.studio && sh.studio.checkpoints) ? sh.studio.checkpoints.join(", ") : "none";
     const critic = (sh.studio && sh.studio.critic_model) ? sh.studio.critic_model : "qwen3-vl:4b-instruct";
-    const imgAssets = state.assets.filter((a) => a.kind === "image").slice(0, 4);
+    const imgAssets = state.assets.filter((a) => a.kind === "image" && isStudioAsset(a)).slice(0, 6);
     const verdictHtml = state.studioResult && state.studioResult.outcome && state.studioResult.outcome.verdicts
       ? state.studioResult.outcome.verdicts
           .map((v) => `
@@ -1124,7 +1172,7 @@ function renderStagePanelBody() {
               <img class="studio-img" src="/rpc/v1/assets/${a.asset_id}/blob" alt="${escapeHtml(a.filename)}" />
             </div>`)
           .join("")
-      : `<div class="mono">No Studio V2 concept renders on the Asset Bus yet. Run a concept brief below!</div>`;
+      : `<div class="mono">No Studio V2 renders yet. Run a concept brief above to generate one!</div>`;
 
     return `
       ${tabs}
@@ -1278,20 +1326,6 @@ function renderStagePanelBody() {
         </div>
         <div class="mono">Background scheduler ticks every 15s and listens to FoundationEvent topics automatically.</div>
       </div>`;
-  }
-
-  if (state.stageTab === "bricks") {
-    const rows = state.bricks
-      .map(
-        (b) => `
-        <div class="card">
-          <div class="card-row"><strong>${escapeHtml(b.id)}</strong><span class="pill pill-ok">${escapeHtml(b.state)}</span></div>
-          <div class="mono">provides: ${escapeHtml(b.provides.join(", "))}</div>
-          <div class="mono">requires: ${escapeHtml(b.requires.join(", ") || "none")}</div>
-        </div>`
-      )
-      .join("");
-    return `${tabs}<div style="display:flex;flex-direction:column;gap:7px">${rows}</div>`;
   }
 
   const auditRows = state.audit.length
@@ -1829,6 +1863,14 @@ function bindWorkspaceEvents() {
   document.querySelectorAll("[data-stage-tab]").forEach((b) => {
     b.addEventListener("click", () => { state.stageTab = b.dataset.stageTab; renderWorkspace(); });
   });
+  const artFilterInput = document.getElementById("artifact-filter-input");
+  if (artFilterInput) {
+    artFilterInput.addEventListener("input", () => {
+      state.artifactFilter = artFilterInput.value;
+      const box = document.getElementById("artifacts-list-container");
+      if (box) box.innerHTML = renderArtifactsListHtml();
+    });
+  }
   const focusBtn = document.getElementById("btn-focus-stage");
   if (focusBtn) focusBtn.addEventListener("click", () => swapRoles("chat", "artifact_stage"));
   const reloadSim = document.getElementById("btn-reload-sim");
