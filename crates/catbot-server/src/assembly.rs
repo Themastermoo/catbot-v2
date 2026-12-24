@@ -40,6 +40,7 @@ use voice_engine::{
 
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
 const CLOUD_SLOTS_SETTING_KEY: &str = "cloud.provider_slots";
+const CHIEF_BOT_SETTING_KEY: &str = "ui.chief_bot_id";
 
 struct LedgerBrick;
 impl Brick for LedgerBrick {
@@ -401,6 +402,7 @@ pub struct AssembledHost {
     pub studio_key: Mutex<Option<String>>,
     pub projects_dir: PathBuf,
     pub layout: Mutex<WorkspaceLayout>,
+    pub chief_bot_id: Mutex<Option<String>>,
 }
 
 impl AssembledHost {
@@ -531,7 +533,7 @@ impl AssembledHost {
                 PathBuf::from(home).join("Projects")
             });
 
-        // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
+        // 4. Restore persisted 3-panel WorkspaceLayout and Chief of Staff slot from ledger_settings.
         let layout = ledger
             .lock()
             .unwrap()
@@ -540,6 +542,39 @@ impl AssembledHost {
             .flatten()
             .and_then(|s| serde_json::from_str::<WorkspaceLayout>(&s).ok())
             .unwrap_or_default();
+
+        let saved_chief = ledger
+            .lock()
+            .unwrap()
+            .get_setting(CHIEF_BOT_SETTING_KEY)
+            .ok()
+            .flatten();
+        let chief_bot_id = match saved_chief {
+            // Explicitly saved as empty string -> user cleared Chief of Staff slot.
+            Some(s) if s.trim().is_empty() => None,
+            Some(s) => Some(s),
+            // Never configured yet -> auto-detect from V1 Chief setting, "Chief of Staff" title, or "moxie".
+            None => {
+                let bots = chat_hub.list_bots().unwrap_or_default();
+                let v1_chief = if !in_memory {
+                    std::env::var("HOME")
+                        .ok()
+                        .map(|h| PathBuf::from(h).join(".local/share/catbot/catbot.db"))
+                        .and_then(|p| SqliteChatHub::read_v1_chief_slug(&p))
+                        .filter(|slug| bots.iter().any(|b| b.bot_id == *slug))
+                } else {
+                    None
+                };
+                v1_chief.or_else(|| {
+                    bots.iter()
+                        .find(|b| {
+                            b.title.eq_ignore_ascii_case("chief of staff")
+                                || b.bot_id.eq_ignore_ascii_case("moxie")
+                        })
+                        .map(|b| b.bot_id.clone())
+                })
+            }
+        };
 
         let engine_hub = Arc::new(EngineHub::new(config.home_dir.clone()));
         let os_bridge = Arc::new(OsBridge::new(Arc::clone(&approval_port)));
@@ -610,6 +645,7 @@ impl AssembledHost {
             studio_key: Mutex::new(studio_key),
             projects_dir,
             layout: Mutex::new(layout),
+            chief_bot_id: Mutex::new(chief_bot_id),
         }))
     }
 
@@ -638,6 +674,29 @@ impl AssembledHost {
             .set_setting(CLOUD_SLOTS_SETTING_KEY, &json)
             .map_err(|e| e.to_string())?;
         Ok(list)
+    }
+
+    pub fn get_chief_bot_id(&self) -> Option<String> {
+        self.chief_bot_id.lock().unwrap().clone()
+    }
+
+    pub fn set_chief_bot_id(&self, bot_id: Option<String>) -> Result<Option<String>, String> {
+        let cleaned = bot_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref bid) = cleaned {
+            self.chat_hub
+                .get_bot(bid)
+                .map_err(|_| format!("unknown bot '{bid}'"))?;
+        }
+        let stored = cleaned.as_deref().unwrap_or("");
+        self.ledger
+            .lock()
+            .unwrap()
+            .set_setting(CHIEF_BOT_SETTING_KEY, stored)
+            .map_err(|e| e.to_string())?;
+        *self.chief_bot_id.lock().unwrap() = cleaned.clone();
+        Ok(cleaned)
     }
 
     pub fn shutdown(&self) -> Result<(), FoundationError> {

@@ -1020,6 +1020,48 @@ impl SqliteChatHub {
         })
     }
 
+    /// Reads Catbot V1's Chief of Staff setting (`settings['chief']` -> `botId`) strictly
+    /// read-only and resolves it to the normalized V2 bot slug.
+    pub fn read_v1_chief_slug(v1_db_path: &Path) -> Option<String> {
+        if !v1_db_path.is_file() {
+            return None;
+        }
+        let conn = Connection::open_with_flags(
+            v1_db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        if !table_exists(&conn, "settings") || !table_exists(&conn, "bots") {
+            return None;
+        }
+        let raw_chief: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'chief'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()??;
+        let parsed = serde_json::from_str::<Value>(&raw_chief).ok()?;
+        let raw_bot_id = parsed
+            .get("botId")
+            .or_else(|| parsed.get("bot_id"))
+            .and_then(|v| v.as_str())?
+            .trim();
+        if raw_bot_id.is_empty() {
+            return None;
+        }
+        let name: String = conn
+            .query_row(
+                "SELECT name FROM bots WHERE id = ?1",
+                params![raw_bot_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()??;
+        Some(normalize_bot_id(&name, raw_bot_id))
+    }
+
     /// Idempotently imports non-archived Catbot V1 bots, conversations, messages, and attachment
     /// files strictly in `SQLITE_OPEN_READ_ONLY` mode (never modifies V1's database or files).
     pub fn import_v1_history<F>(

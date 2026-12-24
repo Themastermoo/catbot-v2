@@ -312,6 +312,8 @@ const state = {
   gpus: { devices: [], leases: [] },
   slots: [],
   bots: [],
+  chiefBotId: null,
+  editingChief: false,
   activeBot: "codemonkey",
   justRepliedBot: null,
   activeSlot: "",
@@ -463,7 +465,8 @@ function renderFence(id, title, badge, innerHtml) {
 
 function renderBotRowHtml(b, chiefBotId = null) {
   const active = b.bot_id === state.activeBot ? "active" : "";
-  const role = b.title || `@${b.bot_id}`;
+  const hasTitle = Boolean(b.title && b.title.trim());
+  const role = hasTitle ? b.title : `@${b.bot_id}`;
   const isChief = chiefBotId && b.bot_id === chiefBotId;
   const botState = b.bot_id === state.activeBot && state.sendingChat ? "working" : "idle";
   const hop = b.bot_id === state.justRepliedBot;
@@ -474,8 +477,70 @@ function renderBotRowHtml(b, chiefBotId = null) {
         <span class="bot-name">${escapeHtml(b.name || b.bot_id)}${isChief ? `<span class="chief-star" title="Team Chief">★</span>` : ""}</span>
         <span class="bot-role">${escapeHtml(role)}</span>
       </span>
-      <span class="mono">@${escapeHtml(b.bot_id)}</span>
+      ${hasTitle ? `<span class="bot-handle" title="@${escapeHtml(b.bot_id)}">@${escapeHtml(b.bot_id)}</span>` : ""}
     </button>`;
+}
+
+function renderChiefOfStaffCard() {
+  const collapsed = state.collapsedFences.has("chief") ? "collapsed" : "";
+  const chiefBot = state.chiefBotId
+    ? state.bots.find((b) => b.bot_id === state.chiefBotId) || null
+    : null;
+
+  const botOpts = [
+    `<option value="">— No Chief of Staff —</option>`,
+    ...state.bots.map(
+      (b) =>
+        `<option value="${escapeHtml(b.bot_id)}" ${b.bot_id === state.chiefBotId ? "selected" : ""}>${escapeHtml(b.name || b.bot_id)}${b.title ? ` — ${escapeHtml(b.title)}` : ""}</option>`
+    ),
+  ].join("");
+
+  let innerHtml = "";
+  if (chiefBot) {
+    const active = chiefBot.bot_id === state.activeBot ? "active" : "";
+    const botState = chiefBot.bot_id === state.activeBot && state.sendingChat ? "working" : "idle";
+    const hop = chiefBot.bot_id === state.justRepliedBot;
+    const engMeta = state.engines.find((e) => e.id === (chiefBot.engine_id || "ollama"));
+    const modelLine = `${engMeta ? engMeta.name : chiefBot.engine_id || "ollama"}${chiefBot.model ? ` · ${chiefBot.model}` : ""}`;
+    innerHtml = `
+      <button type="button" class="chief-spotlight ${active}" data-select-bot="${escapeHtml(chiefBot.bot_id)}" data-cat-follow="1" title="Chat with Chief of Staff ${escapeHtml(chiefBot.name || chiefBot.bot_id)}">
+        <span class="catbot-mark-wrap">${renderBotMark(chiefBot, 40, botState, hop)}</span>
+        <span class="chief-meta">
+          <span class="chief-name-row">
+            <span class="chief-name">${escapeHtml(chiefBot.name || chiefBot.bot_id)}</span>
+            <span class="chief-pill">★ Chief</span>
+          </span>
+          <span class="chief-sub">${escapeHtml(chiefBot.title || "Chief of Staff")}</span>
+          <span class="mono" style="font-size:10.5px">${escapeHtml(modelLine)}</span>
+        </span>
+      </button>`;
+  } else {
+    innerHtml = `
+      <div class="chief-empty">
+        <div class="mono">No Chief of Staff pinned up top yet.</div>
+        <div class="chief-picker-row">
+          <select id="chief-bot-select" aria-label="Choose Chief of Staff">${botOpts}</select>
+        </div>
+      </div>`;
+  }
+
+  if (chiefBot && state.editingChief) {
+    innerHtml += `
+      <div class="chief-picker-row">
+        <select id="chief-bot-select" aria-label="Change Chief of Staff">${botOpts}</select>
+        <button type="button" class="btn btn-sm" id="btn-close-chief-picker">Done</button>
+      </div>`;
+  }
+
+  return `
+    <section class="fence fence-chief ${collapsed}" data-fence="chief">
+      <div class="fence-header" data-toggle-fence="chief">
+        <span class="fence-title">${collapsed ? "▸" : "▾"} <span class="chief-star">★</span> Chief of Staff</span>
+        <button type="button" class="btn btn-sm" id="btn-toggle-chief-picker" title="Assign or swap Chief of Staff">${state.editingChief ? "Close" : "⇄ Change"}</button>
+      </div>
+      <div class="fence-content">${innerHtml}</div>
+    </section>
+  `;
 }
 
 function renderBotsListHtml() {
@@ -519,6 +584,14 @@ function renderBotsListHtml() {
         members.push(b);
         placed.add(b.bot_id);
       }
+    }
+    // Sort each team's own Team Chief first so leadership stands out at the top of each team.
+    if (team.chief_bot_id && members.length > 1) {
+      members.sort((a, b) => {
+        if (a.bot_id === team.chief_bot_id) return -1;
+        if (b.bot_id === team.chief_bot_id) return 1;
+        return 0;
+      });
     }
     if (q && !members.length && !(team.name || "").toLowerCase().includes(q)) continue;
     const collapsed = !q && state.collapsedTeams.has(team.team_id) ? "collapsed" : "";
@@ -828,6 +901,7 @@ function renderLeftPanelBody() {
     ? `${state.teams.length} teams · ${state.bots.length || 1}`
     : `${state.bots.length || 1}`;
   const cardsHtml = [
+    renderChiefOfStaffCard(),
     renderFence("bots", "Teams & Bots", botsBadge, botsBody),
     renderFence("projects", "Projects", `${state.projectEntries.length}`, projectsBody),
     renderFence("gpus", "Dual-GPU VRAM Deck", `${state.gpus.devices.length} GPUs`, gpuHtml),
@@ -1349,6 +1423,8 @@ function bindBotRowEvents() {
   });
 
   document.querySelectorAll("[data-select-bot]").forEach((btn) => {
+    if (btn.dataset.boundSelect) return;
+    btn.dataset.boundSelect = "1";
     btn.addEventListener("click", async () => {
       state.activeBot = btn.dataset.selectBot;
       state.activeThreadId = null;
@@ -1543,6 +1619,42 @@ function bindWorkspaceEvents() {
         .map((c) => `<option value="${c}">${c}</option>`)
         .join("");
       document.getElementById("team-modal").classList.remove("hidden");
+    });
+  }
+
+  const toggleChiefBtn = document.getElementById("btn-toggle-chief-picker");
+  if (toggleChiefBtn) {
+    toggleChiefBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      state.collapsedFences.delete("chief");
+      state.editingChief = !state.editingChief;
+      renderWorkspace();
+    });
+  }
+
+  const closeChiefBtn = document.getElementById("btn-close-chief-picker");
+  if (closeChiefBtn) {
+    closeChiefBtn.addEventListener("click", () => {
+      state.editingChief = false;
+      renderWorkspace();
+    });
+  }
+
+  const chiefSelect = document.getElementById("chief-bot-select");
+  if (chiefSelect) {
+    chiefSelect.addEventListener("change", async () => {
+      const nextId = chiefSelect.value || null;
+      try {
+        const res = await api("/rpc/v1/chief", {
+          method: "PUT",
+          body: JSON.stringify({ bot_id: nextId }),
+        });
+        state.chiefBotId = res.chief_bot_id || null;
+        state.editingChief = false;
+        renderWorkspace();
+      } catch (e) {
+        alert("Could not update Chief of Staff: " + e.message);
+      }
     });
   }
 
@@ -2018,13 +2130,14 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, slotsRes, botsRes, teamsRes, enginesRes, osCapRes, toolsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
+    const [health, bricks, gpus, slotsRes, botsRes, chiefRes, teamsRes, enginesRes, osCapRes, toolsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
       await Promise.all([
         api("/api/health"),
         api("/api/bricks"),
         api("/rpc/v1/gpus"),
         api("/rpc/v1/infer/slots"),
         api("/rpc/v1/bots"),
+        api("/rpc/v1/chief"),
         api("/rpc/v1/teams"),
         api("/rpc/v1/engines"),
         api("/rpc/v1/os/capabilities"),
@@ -2055,6 +2168,7 @@ async function refreshAll() {
       state.activeSlot = pref.slot.id;
     }
     state.bots = botsRes.bots || [];
+    state.chiefBotId = chiefRes.chief_bot_id || null;
     state.teams = teamsRes.teams || [];
     state.engines = enginesRes.engines || [];
     state.osCapabilities = osCapRes.capabilities || null;

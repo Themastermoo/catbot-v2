@@ -64,6 +64,7 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/tools", get(list_bot_tools))
         .route("/rpc/v1/cloud/slots", get(list_cloud_slots).post(register_cloud_slot))
         .route("/rpc/v1/bots", get(list_bots).post(upsert_bot))
+        .route("/rpc/v1/chief", get(get_chief_bot).put(put_chief_bot))
         .route("/rpc/v1/teams", get(list_bot_teams).post(upsert_bot_team))
         .route("/rpc/v1/teams/{id}/members", post(assign_bot_team_member))
         .route("/rpc/v1/bots/import-v1", post(import_v1_bots))
@@ -155,6 +156,7 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/engines", get(list_engines))
         .route("/rpc/v1/tools", get(list_bot_tools))
         .route("/rpc/v1/bots", get(list_bots))
+        .route("/rpc/v1/chief", get(get_chief_bot).put(put_chief_bot))
         .route("/rpc/v1/teams", get(list_bot_teams))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
@@ -2346,6 +2348,28 @@ async fn unpair_device(
     Ok(Json(json!({ "unpaired": unpaired })))
 }
 
+async fn get_chief_bot(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "chief_bot_id": host.get_chief_bot_id() }))
+}
+
+#[derive(Deserialize)]
+struct SetChiefBotBody {
+    #[serde(default)]
+    bot_id: Option<String>,
+}
+
+async fn put_chief_bot(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<SetChiefBotBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let chief = host
+        .set_chief_bot_id(body.bot_id)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "chief_bot_id": chief })))
+}
+
 async fn get_layout(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let layout = host.layout.lock().unwrap().clone();
     Json(json!({ "layout": layout }))
@@ -2912,5 +2936,25 @@ mod tests {
             .expect("server hung waiting on open SSE stream during shutdown")
             .unwrap();
         assert!(done.is_ok());
+    }
+
+    #[tokio::test]
+    async fn chief_of_staff_slot_persists_updates_and_clears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
+
+        // Assign codemonkey as Chief of Staff
+        let set_res = host.set_chief_bot_id(Some("codemonkey".into())).unwrap();
+        assert_eq!(set_res.as_deref(), Some("codemonkey"));
+        assert_eq!(host.get_chief_bot_id().as_deref(), Some("codemonkey"));
+
+        // Reject unknown bot IDs cleanly
+        assert!(host.set_chief_bot_id(Some("does-not-exist".into())).is_err());
+
+        // Clear Chief of Staff slot cleanly
+        let cleared = host.set_chief_bot_id(None).unwrap();
+        assert_eq!(cleared, None);
+        assert_eq!(host.get_chief_bot_id(), None);
     }
 }
