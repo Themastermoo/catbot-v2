@@ -8,7 +8,7 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -20,6 +20,7 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
+use uuid::Uuid;
 use wry::{NewWindowResponse, WebViewBuilder};
 
 const APP_ID: &str = "dev.catbot.v2";
@@ -123,6 +124,7 @@ fn parse_optional_remote_listen()
 fn start_embedded_server(
     cfg: HostConfig,
     remote_listen: Option<SocketAddr>,
+    studio_override: Option<(String, String)>,
 ) -> Result<EmbeddedServerGuard, Box<dyn std::error::Error + Send + Sync>> {
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<SocketAddr, String>>(1);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
@@ -142,8 +144,14 @@ fn start_embedded_server(
             };
 
             rt.block_on(async move {
-                match catbot_server::prepare_embedded_server(cfg, remote_listen, true, shutdown_rx)
-                    .await
+                match catbot_server::prepare_embedded_server(
+                    cfg,
+                    remote_listen,
+                    true,
+                    studio_override,
+                    shutdown_rx,
+                )
+                .await
                 {
                     Ok((addr, serve_fut)) => {
                         let _ = ready_tx.send(Ok(addr));
@@ -198,18 +206,35 @@ fn studio_binary_candidates(exe_path: Option<&Path>, home_env: Option<&str>) -> 
     out
 }
 
-fn maybe_spawn_studio(home_dir: &Path, catbot_url: &str) -> StudioProcessGuard {
+fn generate_studio_key() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn pick_studio_listen_addr() -> SocketAddr {
+    let preferred: SocketAddr = DEFAULT_STUDIO_ADDR
+        .parse()
+        .expect("static studio loopback addr");
+    if let Ok(listener) = TcpListener::bind(preferred) {
+        let addr = listener.local_addr().unwrap_or(preferred);
+        drop(listener);
+        return addr;
+    }
+    // Never trust an already-running unkeyed Studio V2 on :8799; claim a fresh loopback port.
+    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .and_then(|l| l.local_addr())
+        .unwrap_or(preferred)
+}
+
+fn maybe_spawn_studio(
+    home_dir: &Path,
+    catbot_url: &str,
+    studio_addr: SocketAddr,
+    studio_key: &str,
+) -> StudioProcessGuard {
     if std::env::var("CATBOT_V2_NO_STUDIO")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
     {
-        return StudioProcessGuard { child: None };
-    }
-
-    let studio_addr: SocketAddr = DEFAULT_STUDIO_ADDR
-        .parse()
-        .expect("static studio loopback addr");
-    if TcpStream::connect_timeout(&studio_addr, Duration::from_millis(120)).is_ok() {
         return StudioProcessGuard { child: None };
     }
 
@@ -226,8 +251,9 @@ fn maybe_spawn_studio(home_dir: &Path, catbot_url: &str) -> StudioProcessGuard {
     let _ = std::fs::create_dir_all(&studio_data);
 
     let child = Command::new(bin)
-        .env("CATBOT_EXPANSION_LISTEN", DEFAULT_STUDIO_ADDR)
+        .env("CATBOT_EXPANSION_LISTEN", studio_addr.to_string())
         .env("CATBOT_EXPANSION_DATA", &studio_data)
+        .env("CATBOT_EXPANSION_KEY", studio_key)
         .env("CATBOT_URL", catbot_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -259,19 +285,32 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cfg = load_desktop_config()?;
     install_panic_log(&cfg.home_dir);
 
+    let studio_addr = pick_studio_listen_addr();
+    let studio_key = generate_studio_key();
+    let studio_url = format!("http://{studio_addr}");
+
     let mut server_guard: Option<EmbeddedServerGuard> = None;
     let target_url = match std::env::var("CATBOT_V2_URL") {
         Ok(raw) if !raw.trim().is_empty() => parse_loopback_override_url(&raw)?,
         _ => {
             let remote_listen = parse_optional_remote_listen()?;
-            let guard = start_embedded_server(cfg.clone(), remote_listen)?;
+            let guard = start_embedded_server(
+                cfg.clone(),
+                remote_listen,
+                Some((studio_url, studio_key.clone())),
+            )?;
             let url = guard.url.clone();
             server_guard = Some(guard);
             url
         }
     };
 
-    let mut studio_guard = Some(maybe_spawn_studio(&cfg.home_dir, &target_url));
+    let mut studio_guard = Some(maybe_spawn_studio(
+        &cfg.home_dir,
+        &target_url,
+        studio_addr,
+        &studio_key,
+    ));
 
     #[cfg(any(
         target_os = "linux",

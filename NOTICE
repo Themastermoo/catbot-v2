@@ -1,13 +1,19 @@
 Catbot V2
-Copyright 2026 David Morrison (Themastermoo)
+Copyright 2026 David Morrison
 
-This product is licensed under the Apache License, Version 2.0 (`LICENSE`).
+Licensed under the Apache License, Version 2.0 (see LICENSE). The notices
+below must stay with every copy.
 
-Architectural patterns and selected concepts draw from:
-- Catbot V1 (Apache-2.0)
-- OpenMausBot (Apache-2.0; excluding enterprise/ code and branding)
-- dominikbraun/antitype (Apache-2.0; OS-thread kill switch and blocked-app safety patterns)
+This product includes material adapted from Catbot V1 (Copyright 2026 David
+Morrison, Apache-2.0) and OpenMausBot (https://github.com/milind-soni/OpenMausBot,
+Copyright 2026 Milind Soni and OpenMausBot contributors, licensed under the
+Apache License, Version 2.0):
 
-Out-of-process Studio expansions (such as Catbot Studio V2 under AGPL-3.0, or future
-3D/CAD Studios under GPL/LGPL) run as separate programs over loopback 127.0.0.1 and are
-never compiled into Catbot V2's Apache-2.0 binaries.
+- Mascot motion choreography (`crates/catbot-ui/assets/mascots.css` and mascot
+  animation/gaze logic in `crates/catbot-ui/assets/app.js`) is adapted from
+  OpenMausBot's mascot-motion, CursorAvatar, and Avatar patterns; the cat, dog,
+  and robot sprite art is Catbot's own.
+- Built-in AI engine catalog and ACP/CLI/API driver definitions follow
+  Catbot V1 and OpenMausBot's driver conventions (Apache-2.0).
+- Home Door loopback Host/Origin defense (`crates/catbot-server/src/home_door.rs`)
+  follows Catbot V1's REQ-107 (stage 44.1) security guard.

@@ -3,6 +3,7 @@
 //! Exposes typed `/rpc/v1/*` routes and live `/stream/v1/events` SSE backed by `AssembledHost`.
 
 pub mod assembly;
+pub mod home_door;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -125,6 +126,7 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/stream/v1/events", get(event_stream))
         .with_state(host)
+        .layer(middleware::from_fn(home_door::guard))
 }
 
 /// Builds the paired-device Remote Door router (designed for `127.0.0.1:8789` behind Tailscale Funnel).
@@ -1129,11 +1131,19 @@ async fn get_asset_blob(
 async fn studio_health(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let base = host.studio_endpoint.lock().unwrap().clone();
     let key = host.studio_key.lock().unwrap().clone();
+    let Some(key) = key else {
+        return Json(json!({
+            "online": false,
+            "endpoint": base,
+            "error": "Studio V2 expansion key not configured (fail-closed)"
+        }));
+    };
     let url = format!("{}/health", base.trim_end_matches('/'));
-    let mut req = host.http_client.get(&url).timeout(std::time::Duration::from_secs(3));
-    if let Some(k) = key {
-        req = req.header(catbot_connector_sdk::protocol::KEY_HEADER, k);
-    }
+    let req = host
+        .http_client
+        .get(&url)
+        .header(catbot_connector_sdk::protocol::KEY_HEADER, key)
+        .timeout(std::time::Duration::from_secs(3));
     match req.send().await {
         Ok(resp) if resp.status().is_success() => {
             let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -1171,12 +1181,18 @@ async fn studio_produce(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
     let base = host.studio_endpoint.lock().unwrap().clone();
-    let key = host.studio_key.lock().unwrap().clone();
+    let Some(key) = host.studio_key.lock().unwrap().clone() else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Studio V2 expansion key not configured (refusing unkeyed Studio V2)".into(),
+        ));
+    };
     let url = format!("{}/tools/produce_concept", base.trim_end_matches('/'));
 
-    let mut req = host
+    let req = host
         .http_client
         .post(&url)
+        .header(catbot_connector_sdk::protocol::KEY_HEADER, key)
         .timeout(std::time::Duration::from_secs(300))
         .json(&json!({
             "title": body.title.unwrap_or_else(|| "Concept Art Run".into()),
@@ -1185,9 +1201,6 @@ async fn studio_produce(
             "max_iterations": body.max_iterations.unwrap_or(1).clamp(1, 6),
             "min_pass_score": body.min_pass_score.unwrap_or(82)
         }));
-    if let Some(k) = key {
-        req = req.header(catbot_connector_sdk::protocol::KEY_HEADER, k);
-    }
 
     let resp = req
         .send()
@@ -2192,6 +2205,7 @@ pub async fn prepare_embedded_server(
     mut config: HostConfig,
     remote_listen: Option<SocketAddr>,
     allow_ephemeral_fallback: bool,
+    studio_override: Option<(String, String)>,
     shutdown_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<
     (
@@ -2226,6 +2240,10 @@ pub async fn prepare_embedded_server(
     };
 
     let host = AssembledHost::boot(config, false, None)?;
+    if let Some((studio_url, studio_key)) = studio_override {
+        *host.studio_endpoint.lock().unwrap() = studio_url;
+        *host.studio_key.lock().unwrap() = Some(studio_key);
+    }
     spawn_automation_runner(Arc::clone(&host));
     let home_app = build_router(Arc::clone(&host));
 
@@ -2517,5 +2535,96 @@ mod tests {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn a_website_cannot_use_the_home_door() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn raw_http(addr: SocketAddr, req_text: &str) -> String {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(req_text.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).await.unwrap();
+            buf
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let host = AssembledHost::boot(cfg, true, Some(Vec::new())).unwrap();
+        let app = build_router(Arc::clone(&host));
+
+        // Bind on an ephemeral spare port to also prove the guard works on non-8798 ports.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // 1. DNS rebinding: website Host on reads, SSE stream, and unknown 404 path -> 403!
+        for path in ["/rpc/v1/bots", "/stream/v1/events", "/does-not-exist-404"] {
+            let resp = raw_http(
+                addr,
+                &format!("GET {path} HTTP/1.1\r\nHost: evil.example:{}\r\nConnection: close\r\n\r\n", addr.port()),
+            )
+            .await;
+            assert!(
+                resp.starts_with("HTTP/1.1 403"),
+                "DNS rebinding on {path} should return 403, got: {resp}"
+            );
+            assert!(!resp.contains("codemonkey"), "403 must leak no bot data");
+        }
+
+        // 2. Write from a website Origin -> 403 and nothing saved.
+        let proj_dir = tmp.path().join("EvilProj");
+        let payload = serde_json::to_string(&json!({
+            "name": "EvilProj",
+            "root_path": proj_dir,
+            "doc_standard": DocStandardProfile::default()
+        }))
+        .unwrap();
+        let evil_write = raw_http(
+            addr,
+            &format!(
+                "POST /rpc/v1/projects HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+        )
+        .await;
+        assert!(evil_write.starts_with("HTTP/1.1 403"), "got: {evil_write}");
+        assert!(host.project_hub.list_projects().unwrap().is_empty());
+
+        // 3. Write from another local web app on a different port -> 403 and nothing saved.
+        let other_port = raw_http(
+            addr,
+            &format!(
+                "POST /rpc/v1/projects HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+        )
+        .await;
+        assert!(other_port.starts_with("HTTP/1.1 403"), "got: {other_port}");
+        assert!(host.project_hub.list_projects().unwrap().is_empty());
+
+        // 4. Catbot's own page (matching exact Origin == Host on spare port) -> 200 OK.
+        let own_page = raw_http(
+            addr,
+            &format!(
+                "POST /rpc/v1/projects HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+        )
+        .await;
+        assert!(own_page.starts_with("HTTP/1.1 200"), "got: {own_page}");
+        assert_eq!(host.project_hub.list_projects().unwrap().len(), 1);
+
+        // 5. Local program (CLI / desktop shell / Studio V2) with no Origin -> 200 OK.
+        let no_origin = raw_http(
+            addr,
+            &format!("GET /rpc/v1/bots HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(no_origin.starts_with("HTTP/1.1 200"), "got: {no_origin}");
     }
 }

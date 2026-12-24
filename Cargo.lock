@@ -332,6 +332,7 @@ dependencies = [
  "catbot-server",
  "tao",
  "tokio",
+ "uuid",
  "wry",
 ]
 
