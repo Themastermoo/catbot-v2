@@ -646,8 +646,10 @@ function renderProjectsListHtml() {
     : state.projectEntries;
 
   if (!filtered.length) {
-    return `<div class="mono">${q ? `No projects match "${escapeHtml(state.projectFilter)}".` : `No folders found in ${escapeHtml(state.projectsDir)}.`}</div>`;
+    return `<div class="mono" style="grid-column:1/-1">${q ? `No projects match "${escapeHtml(state.projectFilter)}".` : `No folders found in ${escapeHtml(state.projectsDir)}.`}</div>`;
   }
+
+  const folderSvg = `<svg class="proj-tile-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4.1l2 2.2H18.5A2.5 2.5 0 0 1 21 8.7v8.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
 
   return filtered
     .map((entry) => {
@@ -658,45 +660,55 @@ function renderProjectsListHtml() {
         ? `<span class="pill pill-ok">open</span>`
         : `<span class="pill pill-muted">folder</span>`;
 
-      let bodyHtml = "";
-      if (expanded) {
-        const teamIds = state.teams.length ? state.teams.map((t) => t.team_id) : DEFAULT_TEAMS;
-        const checks = [
-          ...botIds.map((b) => ({ kind: "bot", id: b, label: `@${b}` })),
-          ...teamIds.map((t) => ({ kind: "team", id: t, label: `#${t}` })),
-        ]
-          .map((o) => {
-            const checked = ownerSet.has(`${o.kind}:${o.id}`) ? "checked" : "";
-            const pidAttr = proj ? proj.project_id : "";
-            return `<label class="check-chip"><input type="checkbox" data-owner-proj="${escapeHtml(pidAttr)}" data-owner-path="${escapeHtml(entry.root_path)}" data-owner-name="${escapeHtml(entry.name)}" data-owner-kind="${o.kind}" data-owner-id="${escapeHtml(o.id)}" ${checked} />${escapeHtml(o.label)}</label>`;
-          })
-          .join("");
+      if (!expanded) {
+        const ownerBadge = ownerSet.size > 0
+          ? `<span class="proj-tile-dot" title="${ownerSet.size} assigned owner(s)">${ownerSet.size}</span>`
+          : entry.saved
+            ? `<span class="proj-tile-dot" title="Open project">●</span>`
+            : "";
+        return `
+          <div class="proj-tile ${entry.saved ? "saved" : ""}">
+            <button type="button" class="proj-tile-btn" data-toggle-project="${escapeHtml(entry.root_path)}" title="${escapeHtml(entry.name)} — ${escapeHtml(entry.root_path)}">
+              ${ownerBadge}
+              ${folderSvg}
+              <span class="proj-tile-name">${escapeHtml(entry.name)}</span>
+            </button>
+          </div>`;
+      }
 
-        const actionRow = proj
-          ? `<div class="card-row">
-               <input class="btn-sm filter-input" style="flex:1" placeholder="Quick task inside project..." data-task-input="${escapeHtml(proj.project_id)}" />
-               <button type="button" class="btn btn-sm" data-add-task="${escapeHtml(proj.project_id)}">+ Task</button>
-             </div>`
-          : `<div class="card-row">
-               <span class="mono">Not registered yet (toggle any owner or open).</span>
-               <button type="button" class="btn btn-sm btn-accent" data-open-folder-path="${escapeHtml(entry.root_path)}" data-open-folder-name="${escapeHtml(entry.name)}">Open</button>
-             </div>`;
+      const teamIds = state.teams.length ? state.teams.map((t) => t.team_id) : DEFAULT_TEAMS;
+      const checks = [
+        ...botIds.map((b) => ({ kind: "bot", id: b, label: `@${b}` })),
+        ...teamIds.map((t) => ({ kind: "team", id: t, label: `#${t}` })),
+      ]
+        .map((o) => {
+          const checked = ownerSet.has(`${o.kind}:${o.id}`) ? "checked" : "";
+          const pidAttr = proj ? proj.project_id : "";
+          return `<label class="check-chip"><input type="checkbox" data-owner-proj="${escapeHtml(pidAttr)}" data-owner-path="${escapeHtml(entry.root_path)}" data-owner-name="${escapeHtml(entry.name)}" data-owner-kind="${o.kind}" data-owner-id="${escapeHtml(o.id)}" ${checked} />${escapeHtml(o.label)}</label>`;
+        })
+        .join("");
 
-        bodyHtml = `
+      const actionRow = proj
+        ? `<div class="card-row">
+             <input class="btn-sm filter-input" style="flex:1" placeholder="Quick task inside project..." data-task-input="${escapeHtml(proj.project_id)}" />
+             <button type="button" class="btn btn-sm" data-add-task="${escapeHtml(proj.project_id)}">+ Task</button>
+           </div>`
+        : `<div class="card-row">
+             <span class="mono">Not registered yet (toggle any owner or open).</span>
+             <button type="button" class="btn btn-sm btn-accent" data-open-folder-path="${escapeHtml(entry.root_path)}" data-open-folder-name="${escapeHtml(entry.name)}">Open</button>
+           </div>`;
+
+      return `
+        <div class="proj-tile expanded ${entry.saved ? "saved" : ""}">
+          <div class="proj-row-head" data-toggle-project="${escapeHtml(entry.root_path)}">
+            <span class="proj-row-name">▾ ${escapeHtml(entry.name)}</span>
+            <div style="display:flex;align-items:center;gap:5px">${statusPill}<span class="mono">✕</span></div>
+          </div>
           <div class="proj-row-body">
             <div class="mono" style="word-break:break-all">${escapeHtml(entry.root_path)}</div>
             <div class="checks-grid">${checks}</div>
             ${actionRow}
-          </div>`;
-      }
-
-      return `
-        <div class="proj-row ${expanded ? "expanded" : ""}">
-          <div class="proj-row-head" data-toggle-project="${escapeHtml(entry.root_path)}">
-            <span class="proj-row-name">${expanded ? "▾" : "▸"} ${escapeHtml(entry.name)}</span>
-            ${statusPill}
           </div>
-          ${bodyHtml}
         </div>`;
     })
     .join("");
@@ -845,7 +857,7 @@ function renderLeftPanelBody() {
   const projectsBody = `
     <div class="mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(state.projectsDir)}">${escapeHtml(state.projectsDir)}</div>
     <input id="project-filter-input" class="filter-input" type="text" placeholder="Filter projects..." value="${escapeHtml(state.projectFilter)}" />
-    <div id="projects-list-container" class="sidebar-scroll-list projects-list">${renderProjectsListHtml()}</div>
+    <div id="projects-list-container" class="sidebar-scroll-list projects-list projects-grid">${renderProjectsListHtml()}</div>
   `;
 
   // 3. Standalone Dual-GPU VRAM Deck card
@@ -1325,6 +1337,8 @@ function renderWorkspace() {
         <div class="panel-head" draggable="true" data-drag-role="${role}" title="${minimized ? "Click to restore panel" : "Drag header onto another panel to swap positions"}">
           <span class="panel-title"><span>${meta.icon}</span> ${meta.title}</span>
           <div class="panel-head-actions">
+            <button type="button" class="icon-btn panel-move-btn" data-move-panel-left="${idx}" ${idx === 0 ? "disabled" : ""} title="Move panel left">←</button>
+            <button type="button" class="icon-btn panel-move-btn" data-move-panel-right="${idx}" ${idx === order.length - 1 ? "disabled" : ""} title="Move panel right">→</button>
             <span class="mono panel-head-meta">${Math.round(widths[idx] * 100)}%</span>
             <button type="button" class="icon-btn" data-minimize-panel="${role}" title="${minimized ? "Restore panel" : "Minimize panel to give others more room"}">${minimized ? "⊞" : "⊟"}</button>
           </div>
@@ -1513,6 +1527,22 @@ function bindWorkspaceEvents() {
         swapRoles(state.dragPanelRole, target);
       }
       state.dragPanelRole = null;
+    });
+  });
+
+  document.querySelectorAll("[data-move-panel-left]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const idx = Number(btn.dataset.movePanelLeft);
+      if (idx > 0) swapSlots(idx - 1, idx);
+    });
+  });
+
+  document.querySelectorAll("[data-move-panel-right]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const idx = Number(btn.dataset.movePanelRight);
+      if (idx < state.layout.order.length - 1) swapSlots(idx, idx + 1);
     });
   });
 
@@ -2257,9 +2287,6 @@ document.getElementById("btn-preset-stage").addEventListener("click", () => {
   applyWidthPreset(w);
 });
 
-document.getElementById("btn-swap-lc").addEventListener("click", () => swapSlots(0, 1));
-document.getElementById("btn-swap-cr").addEventListener("click", () => swapSlots(1, 2));
-document.getElementById("btn-swap-lr").addEventListener("click", () => swapSlots(0, 2));
 document.getElementById("btn-reset-layout").addEventListener("click", () => {
   state.minimizedPanels.clear();
   state.layout = { order: ["left_sidebar", "chat", "artifact_stage"], widths: [0.26, 0.39, 0.35] };
