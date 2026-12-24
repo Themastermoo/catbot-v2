@@ -35,9 +35,10 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | | `bricks/cloud-drivers` | Concrete Anthropic, OpenAI, Gemini, and Grok HTTP adapters (`HttpCloudDriver`, redacted keys, `Retry-After` hints) behind `EscalatingInferRouter` with automatic return to local models. |
 | | `bricks/chat-hub` | Persistent SQLite `chat` block (`chat.hub/v1`): bot profiles, chat threads/messages, live agentic tool-calling loop (`memory_search`, `project_*`, `team_delegate`), and read-only Catbot V1 bot importer. |
 | | `bricks/automation-hub` | Persistent SQLite `automation` block (`automation.hub/v1`, `team.channels/v1`): Team Chat channels with bounded anti-loop Burst Mode fan-out, cooldown-protected event triggers, and transactional scheduled jobs. |
-| **Binaries & UI** | `crates/catbot-ui` | Zero-CDN interactive UI shell: Stardock Fences glass card/widget workspace, swappable/drag-resizable 3-panel layout, live Local Models & Dual-GPU Deck, native Projects, live local chat, Studio V2 Concept Art Stage, and sandboxed Simulator/Game Stage. |
-| | `crates/catbot-server` | Loopback host server (`127.0.0.1:8788`) serving `catbot-ui`, typed `/rpc/v1/*`, `/api/from-expansion/*`, and live `/stream/v1/events` SSE. |
-| | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot discover-models`, `catbot import-v1`, `catbot project`, `catbot drive-probe`, `catbot serve`). |
+| | `bricks/app-connectors` | Persistent SQLite `apps` block (`apps.mcp/v1`, `apps.pages/v1`, `apps.email/v1`): MCP server registry with JSON-RPC `tools/list` probe, sandboxed Published Pages at `/pages/{slug}`, and approval-gated Email drafts/outbox (env-var secrets only). |
+| **Binaries & UI** | `crates/catbot-ui` | Zero-CDN interactive UI shell: Stardock Fences glass card/widget workspace (`Bots` default sidebar, `~/Projects` card, standalone Dual-GPU Deck, pinned pop-out dock for Local Skydive, Models, and Remote Door), swappable/drag-resizable 3-panel layout, live local chat, Studio V2 Concept Art Stage, and sandboxed Simulator/Game Stage. |
+| | `crates/catbot-server` | Loopback Home Door (`127.0.0.1:8788`) + optional paired-device Remote Door (`127.0.0.1:8789` behind Tailscale Funnel, bearer-auth middleware & `x-catbot-operation-id` dedup), serving `catbot-ui`, `/rpc/v1/*`, `/pages/{slug}`, `/api/from-expansion/*`, and `/stream/v1/events` SSE. |
+| | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot discover-models`, `catbot import-v1 [--with-history]`, `catbot pair-code`, `catbot devices`, `catbot project`, `catbot drive-probe`, `catbot serve [--remote-listen]`). |
 
 ## Build and Test
 
@@ -48,8 +49,9 @@ cargo run -p catbot-cli -- doctor
 cargo run -p catbot-cli -- bricks
 cargo run -p catbot-cli -- gpus
 cargo run -p catbot-cli -- discover-models
-cargo run -p catbot-cli -- import-v1
-cargo run -p catbot-cli -- serve --listen 127.0.0.1:8798
+cargo run -p catbot-cli -- import-v1 --with-history
+cargo run -p catbot-cli -- pair-code
+cargo run -p catbot-cli -- serve --listen 127.0.0.1:8798 --remote-listen 127.0.0.1:8799
 ```
 
 ## Specifications

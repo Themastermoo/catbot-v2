@@ -10,6 +10,7 @@ name = "catbot"
 path = "src/main.rs"
 
 [dependencies]
+asset-bus = { workspace = true }
 catbot-foundation = { workspace = true }
 catbot-server = { workspace = true }
 clap = { workspace = true }

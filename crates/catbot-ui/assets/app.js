@@ -5,13 +5,18 @@ const state = {
   // Collapse Team Inbox by default when empty; Bots, Projects, and Dual-GPU stay expanded.
   collapsedFences: new Set(["inbox"]),
   inboxUserToggled: false,
-  openPopover: null, // "skydive" | "models" | null
+  openPopover: null, // "skydive" | "models" | "remote" | null
   botFilter: "",
   projectFilter: "",
   expandedProjects: new Set(),
   projectsDir: "~/Projects",
   projectEntries: [],
   projects: [],
+  devices: [],
+  lastPairingCode: null,
+  pages: [],
+  mcpServers: [],
+  deviceKey: localStorage.getItem("catbot_v2_device_key") || "",
   gpus: { devices: [], leases: [] },
   slots: [],
   bots: [],
@@ -85,10 +90,30 @@ loop();
 </script></body></html>`;
 
 async function api(path, opts = {}) {
+  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  if (state.deviceKey) {
+    headers["Authorization"] = `Bearer ${state.deviceKey}`;
+  }
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...opts,
+    headers,
   });
+  if (res.status === 401 && !path.endsWith("/devices/pair")) {
+    const code = prompt("Catbot V2 Remote Door requires pairing. Enter your 8-character pairing code from home PC:");
+    if (code && code.trim()) {
+      const name = prompt("Name this device (e.g. Work PC or Phone):", "Remote Browser") || "Remote Browser";
+      const pairRes = await fetch("/rpc/v1/devices/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code.trim(), name }),
+      });
+      if (!pairRes.ok) throw new Error(await pairRes.text());
+      const paired = await pairRes.json();
+      state.deviceKey = paired.key;
+      localStorage.setItem("catbot_v2_device_key", paired.key);
+      return api(path, opts);
+    }
+  }
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
@@ -314,6 +339,61 @@ function renderPopoverHtml() {
       </div>`;
   }
 
+  if (state.openPopover === "remote") {
+    const activeDevs = state.devices.filter((d) => d.active);
+    const devsHtml = activeDevs.length
+      ? activeDevs
+          .map(
+            (d) => `
+            <div class="card">
+              <div class="card-row">
+                <strong>${escapeHtml(d.name)}</strong>
+                <button type="button" class="btn btn-sm btn-danger" data-unpair-device="${escapeHtml(d.device_id)}">Unpair</button>
+              </div>
+              <div class="mono">paired ${escapeHtml(d.paired_at || "")}</div>
+            </div>`
+          )
+          .join("")
+      : `<div class="mono">No active paired remote devices yet.</div>`;
+
+    const codeBox = state.lastPairingCode
+      ? `<div class="card">
+           <div class="card-row">
+             <strong>Pairing Code (10m, 1-use)</strong>
+             <span class="pill pill-ok">${escapeHtml(state.lastPairingCode.code)}</span>
+           </div>
+           <div class="mono">Enter this on your phone or work PC connected to the Remote Door (:8789).</div>
+         </div>`
+      : "";
+
+    const pagesHtml = state.pages.length
+      ? state.pages
+          .slice(0, 5)
+          .map((p) => `<a class="mono" style="color:var(--accent)" href="/pages/${encodeURIComponent(p.slug)}" target="_blank">/pages/${escapeHtml(p.slug)} — ${escapeHtml(p.title)}</a>`)
+          .join("")
+      : `<div class="mono">No published pages yet · MCP servers: ${state.mcpServers.length}</div>`;
+
+    return `
+      <div class="popout-card" role="dialog" aria-label="Remote Door and Apps">
+        <div class="popout-head">
+          <strong style="font-size:12.5px">📡 Remote Door &amp; Apps</strong>
+          <button type="button" class="icon-btn" data-close-popover="1" title="Close">✕</button>
+        </div>
+        <div class="popout-body">
+          <div class="card-row">
+            <button type="button" class="btn btn-sm btn-accent" id="btn-create-pair-code">+ Pairing Code</button>
+            <button type="button" class="btn btn-sm" id="btn-import-v1-history">⬇ Import V1 History</button>
+          </div>
+          ${codeBox}
+          ${devsHtml}
+          <div class="card">
+            <strong style="font-size:11.5px">Published Pages &amp; MCP (${state.mcpServers.length})</strong>
+            ${pagesHtml}
+          </div>
+        </div>
+      </div>`;
+  }
+
   return "";
 }
 
@@ -392,11 +472,14 @@ function renderLeftPanelBody() {
     <div class="sidebar-dock">
       ${renderPopoverHtml()}
       <button type="button" class="btn btn-sm dock-btn ${state.openPopover === "skydive" ? "active" : ""}" data-toggle-popover="skydive">
-        <span>⚡ Local Skydive</span>
+        <span>⚡ Skydive</span>
         <span class="pill ${hud.active ? "pill-ok" : "pill-muted"}">${driveBadge}</span>
       </button>
       <button type="button" class="btn btn-sm dock-btn ${state.openPopover === "models" ? "active" : ""}" data-toggle-popover="models">
         <span>⚙ Models (${state.slots.length})</span>
+      </button>
+      <button type="button" class="btn btn-sm dock-btn ${state.openPopover === "remote" ? "active" : ""}" data-toggle-popover="remote">
+        <span>📡 Remote</span>
       </button>
     </div>
   `;
@@ -874,6 +957,41 @@ function bindWorkspaceEvents() {
     });
   }
 
+  const pairBtn = document.getElementById("btn-create-pair-code");
+  if (pairBtn) {
+    pairBtn.addEventListener("click", async () => {
+      try {
+        const res = await api("/rpc/v1/devices/pairing", { method: "POST" });
+        state.lastPairingCode = res.pairing;
+        renderWorkspace();
+      } catch (e) {
+        alert("Could not create pairing code (Home Door only): " + e.message);
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-unpair-device]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/rpc/v1/devices/${btn.dataset.unpairDevice}/unpair`, { method: "POST" });
+      await refreshAll();
+    });
+  });
+
+  const histBtn = document.getElementById("btn-import-v1-history");
+  if (histBtn) {
+    histBtn.addEventListener("click", async () => {
+      try {
+        const res = await api("/rpc/v1/bots/import-v1-history", { method: "POST", body: JSON.stringify({}) });
+        const s = res.summary;
+        logStage("log", `Imported V1 history: ${s.threads_imported} threads, ${s.messages_imported} messages, ${s.attachments_imported} attachments.`);
+        alert(`V1 History Import complete:\n• Threads: ${s.threads_imported} new (${s.threads_skipped_existing} existing)\n• Messages: ${s.messages_imported} new\n• Attachments: ${s.attachments_imported}/${s.attachments_found}`);
+        await refreshAll();
+      } catch (e) {
+        alert("Could not import V1 history: " + e.message);
+      }
+    });
+  }
+
   document.querySelectorAll("[data-stop-branch]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api(`/rpc/v1/team/branches/${btn.dataset.stopBranch}/stop`, { method: "POST" });
@@ -1068,7 +1186,7 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, slotsRes, botsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH] =
+    const [health, bricks, gpus, slotsRes, botsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes] =
       await Promise.all([
         api("/api/health"),
         api("/api/bricks"),
@@ -1082,6 +1200,9 @@ async function refreshAll() {
         api("/rpc/v1/drive/status"),
         api("/rpc/v1/assets"),
         api("/rpc/v1/studio/health"),
+        api("/rpc/v1/devices"),
+        api("/rpc/v1/pages"),
+        api("/rpc/v1/mcp/servers"),
       ]);
     document.getElementById("health-pill").textContent = `v${health.version} · ${health.bricks} bricks · ${health.sqlRevisions} SQL blocks`;
     document.getElementById("health-pill").className = "pill pill-ok";
@@ -1108,6 +1229,9 @@ async function refreshAll() {
     state.drive = driveRes || state.drive;
     state.assets = assetsRes.assets || [];
     state.studioHealth = studioH || { online: false };
+    state.devices = devsRes.devices || [];
+    state.pages = pagesRes.pages || [];
+    state.mcpServers = mcpRes.servers || [];
     document.body.classList.toggle("drive-active", Boolean(state.drive.hud && state.drive.hud.active));
     if (layoutRes.layout && Array.isArray(layoutRes.layout.order)) {
       state.layout = layoutRes.layout;
@@ -1188,7 +1312,10 @@ document.getElementById("project-form").addEventListener("submit", async (e) => 
   }
 });
 
-const sse = new EventSource("/stream/v1/events");
+const sseUrl = state.deviceKey
+  ? `/stream/v1/events?k=${encodeURIComponent(state.deviceKey)}`
+  : "/stream/v1/events";
+const sse = new EventSource(sseUrl);
 sse.onopen = () => {
   const el = document.getElementById("sse-pill");
   el.textContent = "SSE live";

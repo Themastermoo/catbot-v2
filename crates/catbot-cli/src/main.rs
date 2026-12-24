@@ -40,15 +40,28 @@ enum Command {
         #[arg(long, default_value = "http://127.0.0.1:11434")]
         endpoint: String,
     },
-    /// Safely import non-archived bots from Catbot V1 (~/.local/share/catbot/catbot.db) read-only.
+    /// Safely import non-archived bots (and optionally chat history & attachments) from Catbot V1 read-only.
     ImportV1 {
         #[arg(long)]
         v1_db: Option<PathBuf>,
+        /// Also import V1 conversations, messages, and valid attachments idempotently.
+        #[arg(long, default_value_t = false)]
+        with_history: bool,
+        /// Optional cap on messages imported per conversation (latest N messages).
+        #[arg(long)]
+        max_messages: Option<usize>,
     },
-    /// Start the loopback host server (127.0.0.1 only).
+    /// Generate a 10-minute single-use pairing code for the Remote Door (phone / work PC).
+    PairCode,
+    /// List paired Remote Door devices.
+    Devices,
+    /// Start the loopback host server (127.0.0.1 only) and optional Remote Door listener.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
         listen: SocketAddr,
+        /// Optional paired-device Remote Door listener (e.g. 127.0.0.1:8789 behind Tailscale Funnel).
+        #[arg(long)]
+        remote_listen: Option<SocketAddr>,
     },
 }
 
@@ -226,26 +239,111 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             host.shutdown()?;
         }
-        Command::ImportV1 { v1_db } => {
+        Command::ImportV1 {
+            v1_db,
+            with_history,
+            max_messages,
+        } => {
             let host = AssembledHost::boot(cfg, false, None)?;
-            let path = v1_db.unwrap_or_else(|| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-                PathBuf::from(home).join(".local/share/catbot/catbot.db")
-            });
-            let summary = host.chat_hub.import_v1_bots(&path)?;
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            let default_dir = PathBuf::from(home).join(".local/share/catbot");
+            let path = v1_db.unwrap_or_else(|| default_dir.join("catbot.db"));
+            if with_history {
+                let data_dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or(default_dir);
+                let summary = host.chat_hub.import_v1_history(
+                    &path,
+                    &data_dir,
+                    max_messages,
+                    |info, bytes| {
+                        let kind = if info.mime.starts_with("image/") {
+                            asset_bus::AssetKind::Image
+                        } else if info.mime.starts_with("audio/") {
+                            asset_bus::AssetKind::Audio
+                        } else if info.mime.starts_with("video/") {
+                            asset_bus::AssetKind::Video
+                        } else {
+                            asset_bus::AssetKind::Document
+                        };
+                        let name = std::path::Path::new(&info.name)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("attachment.bin")
+                            .to_string();
+                        host.connector_host
+                            .store_asset_bytes(
+                                format!("v1:{}", info.bot_id),
+                                kind,
+                                name,
+                                info.mime.clone(),
+                                bytes,
+                                None,
+                            )
+                            .ok()
+                            .map(|r| r.asset_id.to_string())
+                    },
+                )?;
+                println!(
+                    "Imported V1 history read-only from {}: bots={} threads={} (skipped={}) messages={} (skipped={}) attachments={}/{}",
+                    summary.source_db.display(),
+                    summary.bots_imported,
+                    summary.threads_imported,
+                    summary.threads_skipped_existing,
+                    summary.messages_imported,
+                    summary.messages_skipped_existing,
+                    summary.attachments_imported,
+                    summary.attachments_found,
+                );
+            } else {
+                let summary = host.chat_hub.import_v1_bots(&path)?;
+                println!(
+                    "Imported {} bot(s) read-only from {}: {:?}",
+                    summary.bots_imported,
+                    summary.source_db.display(),
+                    summary.bot_ids
+                );
+            }
+            host.shutdown()?;
+        }
+        Command::PairCode => {
+            let host = AssembledHost::boot(cfg, false, None)?;
+            let code = host.remote_door.create_pairing_code()?;
             println!(
-                "Imported {} bot(s) read-only from {}: {:?}",
-                summary.bots_imported,
-                summary.source_db.display(),
-                summary.bot_ids
+                "Remote Door pairing code: {} (expires {}, {} attempts left)",
+                code.code,
+                code.expires_at.to_rfc3339(),
+                code.attempts_left
             );
             host.shutdown()?;
         }
-        Command::Serve { listen } => {
+        Command::Devices => {
+            let host = AssembledHost::boot(cfg, false, None)?;
+            let devs = host.remote_door.list_devices();
+            if devs.is_empty() {
+                println!("No paired Remote Door devices.");
+            } else {
+                for d in devs {
+                    println!(
+                        "{}  {:<24} active={}  paired_at={}",
+                        d.device_id,
+                        d.name,
+                        d.active,
+                        d.paired_at.to_rfc3339()
+                    );
+                }
+            }
+            host.shutdown()?;
+        }
+        Command::Serve {
+            listen,
+            remote_listen,
+        } => {
             let mut serve_cfg = cfg;
             serve_cfg.listen_addr = listen;
-            println!("Catbot V2 listening on http://{listen}");
-            catbot_server::serve(serve_cfg).await?;
+            println!("Catbot V2 Home Door listening on http://{listen}");
+            if let Some(rem) = remote_listen {
+                println!("Catbot V2 Remote Door (paired bearer required) listening on http://{rem}");
+            }
+            catbot_server::serve_with_remote(serve_cfg, remote_listen).await?;
         }
     }
     Ok(())

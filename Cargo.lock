@@ -76,6 +76,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-connectors"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "approval-port",
+ "axum",
+ "chrono",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "approval-gate"
 version = "0.1.0-alpha.0"
 dependencies = [
@@ -241,6 +259,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "catbot-cli"
 version = "0.1.0-alpha.0"
 dependencies = [
+ "asset-bus",
  "catbot-foundation",
  "catbot-server",
  "clap",
@@ -278,6 +297,7 @@ name = "catbot-server"
 version = "0.1.0-alpha.0"
 dependencies = [
  "agent-team",
+ "app-connectors",
  "approval-gate",
  "approval-port",
  "asset-bus",

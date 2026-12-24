@@ -9,12 +9,14 @@ use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
+use app_connectors::McpTransport;
 use asset_bus::AssetKind;
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
-    response::{Html, IntoResponse, sse::{Event, KeepAlive, Sse}},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response, sse::{Event, KeepAlive, Sse}},
     routing::{get, post},
 };
 use base64::Engine as _;
@@ -26,6 +28,7 @@ use futures_util::stream::{self, Stream};
 use infer_port::{InferencePort, TurnRequest};
 use local_infer::LocalSlotConfig;
 use project_port::{DocStandardProfile, OwnerRef, ProjectRecord, ProjectWorkspacePort};
+use remote_door::PairedDevice;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stage_port::WorkspaceLayout;
@@ -48,6 +51,7 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/infer/turn", post(run_infer_turn))
         .route("/rpc/v1/bots", get(list_bots).post(upsert_bot))
         .route("/rpc/v1/bots/import-v1", post(import_v1_bots))
+        .route("/rpc/v1/bots/import-v1-history", post(import_v1_history))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
         .route("/rpc/v1/chat/send", post(send_chat_turn))
@@ -88,6 +92,13 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/channels", get(list_channels).post(create_channel))
         .route("/rpc/v1/triggers", get(list_triggers))
         .route("/rpc/v1/jobs", get(list_scheduled_jobs))
+        .route("/rpc/v1/mcp/servers", get(list_mcp_servers).post(upsert_mcp_server))
+        .route("/rpc/v1/mcp/servers/{id}/probe", post(probe_mcp_server))
+        .route("/rpc/v1/pages", get(list_published_pages).post(publish_page))
+        .route("/pages/{slug}", get(serve_published_page))
+        .route("/rpc/v1/email/accounts", get(list_email_accounts).post(upsert_email_account))
+        .route("/rpc/v1/email/drafts", get(list_email_drafts).post(create_email_draft))
+        .route("/rpc/v1/email/drafts/{id}/approve", post(approve_email_draft))
         .route("/rpc/v1/devices", get(list_devices))
         .route("/rpc/v1/devices/pairing", post(create_pairing_code))
         .route("/rpc/v1/devices/pair", post(exchange_pairing))
@@ -96,6 +107,144 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/stream/v1/events", get(event_stream))
         .with_state(host)
+}
+
+/// Builds the paired-device Remote Door router (designed for `127.0.0.1:8789` behind Tailscale Funnel).
+///
+/// Every `/api/*`, `/rpc/v1/*`, and `/stream/v1/events` route requires a valid active paired device
+/// bearer key (`Authorization: Bearer <key>`, `x-catbot-device-key`, or `?k=<key>` on SSE).
+/// Home-only routes (`POST /rpc/v1/devices/pairing`, expansion token registration) are NOT exposed.
+pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
+    let protected = Router::new()
+        .route("/api/health", get(health))
+        .route("/api/bricks", get(bricks))
+        .route("/rpc/v1/gpus", get(list_gpus))
+        .route("/rpc/v1/infer/slots", get(list_infer_slots))
+        .route("/rpc/v1/bots", get(list_bots))
+        .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
+        .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
+        .route("/rpc/v1/chat/send", post(send_chat_turn))
+        .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
+        .route("/rpc/v1/projects", get(list_projects).post(save_project))
+        .route("/rpc/v1/projects/folder", get(list_projects_folder))
+        .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
+        .route(
+            "/rpc/v1/projects/{id}/tasks",
+            get(list_project_tasks).post(create_project_task),
+        )
+        .route("/rpc/v1/memory/search", get(search_memory))
+        .route("/rpc/v1/memory/map", get(memory_map))
+        .route("/rpc/v1/team/dispatch", post(dispatch_team_envelope))
+        .route("/rpc/v1/team/branches", get(list_team_branches))
+        .route("/rpc/v1/team/branches/{id}/stop", post(stop_team_branch))
+        .route("/rpc/v1/team/inbox", get(team_inbox))
+        .route("/rpc/v1/team/blackboard/{scope}", get(read_team_blackboard))
+        .route("/rpc/v1/assets", get(list_assets))
+        .route("/rpc/v1/assets/{id}/blob", get(get_asset_blob))
+        .route("/rpc/v1/studio/health", get(studio_health))
+        .route("/rpc/v1/studio/produce", post(studio_produce))
+        .route("/rpc/v1/drive/status", get(drive_status))
+        .route("/rpc/v1/drive/targets", get(drive_targets))
+        .route("/rpc/v1/drive/halt", post(drive_halt))
+        .route("/rpc/v1/drive/steer", post(drive_steer))
+        .route("/rpc/v1/voice/status", get(voice_status))
+        .route("/rpc/v1/voice/interrupt", post(voice_interrupt))
+        .route("/rpc/v1/voice/chunk-preview", post(voice_chunk_preview))
+        .route("/rpc/v1/channels", get(list_channels).post(create_channel))
+        .route("/rpc/v1/triggers", get(list_triggers))
+        .route("/rpc/v1/jobs", get(list_scheduled_jobs))
+        .route("/rpc/v1/mcp/servers", get(list_mcp_servers))
+        .route("/rpc/v1/pages", get(list_published_pages))
+        .route("/rpc/v1/email/drafts", get(list_email_drafts))
+        .route("/rpc/v1/devices", get(list_devices))
+        .route("/rpc/v1/audit", get(recent_audit))
+        .route("/rpc/v1/layout", get(get_layout).put(put_layout))
+        .route("/stream/v1/events", get(event_stream))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&host),
+            require_remote_bearer,
+        ));
+
+    Router::new()
+        .route("/", get(ui_index))
+        .route("/assets/style.css", get(ui_css))
+        .route("/assets/app.js", get(ui_js))
+        .route("/remote/health", get(remote_health))
+        .route("/rpc/v1/devices/pair", post(exchange_pairing))
+        .route("/pages/{slug}", get(serve_published_page))
+        .merge(protected)
+        .with_state(host)
+}
+
+fn extract_remote_bearer(headers: &HeaderMap, query: Option<&str>, allow_query_k: bool) -> Option<String> {
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(token) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
+    {
+        let t = token.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    if let Some(tok) = headers.get("x-catbot-device-key").and_then(|v| v.to_str().ok()) {
+        let t = tok.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    if allow_query_k
+        && let Some(q) = query
+    {
+        for pair in q.split('&') {
+            if let Some(v) = pair.strip_prefix("k=")
+                && !v.trim().is_empty()
+            {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn require_remote_bearer(
+    State(host): State<Arc<AssembledHost>>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let allow_query_k = req.uri().path() == "/stream/v1/events";
+    let token = extract_remote_bearer(req.headers(), req.uri().query(), allow_query_k)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let device = host
+        .remote_door
+        .verify_bearer(&token)
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    req.extensions_mut().insert(device);
+    Ok(next.run(req).await)
+}
+
+async fn remote_health() -> Json<Value> {
+    Json(json!({ "ok": true, "door": "remote", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+fn check_origin_or_remote(
+    headers: &HeaderMap,
+    host: &AssembledHost,
+) -> Result<Option<PairedDevice>, StatusCode> {
+    if let Some(tok) = extract_remote_bearer(headers, None, false) {
+        let dev = host
+            .remote_door
+            .verify_bearer(&tok)
+            .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        return Ok(Some(dev));
+    }
+    check_loopback_origin(headers)?;
+    Ok(None)
+}
+
+fn parse_operation_id(headers: &HeaderMap) -> Option<Uuid> {
+    headers
+        .get("x-catbot-operation-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
 }
 
 fn check_loopback_origin(headers: &HeaderMap) -> Result<(), StatusCode> {
@@ -284,6 +433,78 @@ async fn import_v1_bots(
     Ok(Json(json!({ "summary": summary })))
 }
 
+#[derive(Deserialize, Default)]
+struct ImportV1HistoryBody {
+    #[serde(default)]
+    v1_db_path: Option<PathBuf>,
+    #[serde(default)]
+    max_messages_per_thread: Option<usize>,
+}
+
+async fn import_v1_history(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    body: Option<Json<ImportV1HistoryBody>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let default_dir = PathBuf::from(home).join(".local/share/catbot");
+    let v1_db = body
+        .as_ref()
+        .and_then(|b| b.0.v1_db_path.clone())
+        .unwrap_or_else(|| default_dir.join("catbot.db"));
+    let v1_data_dir = v1_db
+        .parent()
+        .map(FsPath::to_path_buf)
+        .unwrap_or(default_dir);
+    let max_msgs = body.and_then(|b| b.0.max_messages_per_thread);
+
+    let summary = host
+        .chat_hub
+        .import_v1_history(&v1_db, &v1_data_dir, max_msgs, |info, bytes| {
+            let kind = if info.mime.starts_with("image/") {
+                AssetKind::Image
+            } else if info.mime.starts_with("audio/") {
+                AssetKind::Audio
+            } else if info.mime.starts_with("video/") {
+                AssetKind::Video
+            } else {
+                AssetKind::Document
+            };
+            let safe_name = sanitize_asset_filename(&info.name);
+            host.connector_host
+                .store_asset_bytes(
+                    format!("v1:{}", info.bot_id),
+                    kind,
+                    safe_name,
+                    info.mime.clone(),
+                    bytes,
+                    None,
+                )
+                .ok()
+                .map(|rec| rec.asset_id.to_string())
+        })
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    Ok(Json(json!({ "summary": summary })))
+}
+
+fn sanitize_asset_filename(name: &str) -> String {
+    let base = FsPath::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment.bin");
+    let clean: String = base
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | '\0'))
+        .collect();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "attachment.bin".into()
+    } else {
+        clean
+    }
+}
+
 async fn list_bot_threads(
     Path(id): Path<String>,
     State(host): State<Arc<AssembledHost>>,
@@ -344,7 +565,19 @@ async fn send_chat_turn(
     State(host): State<Arc<AssembledHost>>,
     Json(body): Json<SendChatBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let remote_dev =
+        check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let op_id = parse_operation_id(&headers);
+    if let (Some(dev), Some(oid)) = (&remote_dev, op_id)
+        && let Ok(Some(cached)) = host
+            .remote_door
+            .deduplicate_operation(oid, dev.device_id, "")
+        && !cached.is_empty()
+        && let Ok(val) = serde_json::from_str::<Value>(&cached)
+    {
+        return Ok(Json(val));
+    }
+
     let infer: Arc<dyn InferencePort> = host.local_infer.clone();
     let outcome = host
         .chat_hub
@@ -377,7 +610,13 @@ async fn send_chat_turn(
             }),
         });
 
-    Ok(Json(json!({ "outcome": outcome })))
+    let payload = json!({ "outcome": outcome });
+    if let (Some(dev), Some(oid)) = (&remote_dev, op_id) {
+        let _ = host
+            .remote_door
+            .deduplicate_operation(oid, dev.device_id, &payload.to_string());
+    }
+    Ok(Json(payload))
 }
 
 #[derive(Deserialize)]
@@ -391,10 +630,23 @@ async fn grant_approval_rule(
     State(host): State<Arc<AssembledHost>>,
     Json(body): Json<GrantApprovalBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let remote_dev =
+        check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let op_id = parse_operation_id(&headers);
+    let resp_json = json!({ "ok": true, "deduplicated": false });
+    if let (Some(dev), Some(oid)) = (&remote_dev, op_id) {
+        let cached_payload = json!({ "ok": true, "deduplicated": true }).to_string();
+        if let Ok(Some(existing)) =
+            host.remote_door
+                .deduplicate_operation(oid, dev.device_id, &cached_payload)
+            && let Ok(val) = serde_json::from_str::<Value>(&existing)
+        {
+            return Ok(Json(val));
+        }
+    }
     host.approval_gate
         .grant_always(&body.bot_id, &body.action_kind);
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(resp_json))
 }
 
 async fn list_projects(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, StatusCode> {
@@ -1043,6 +1295,209 @@ async fn list_scheduled_jobs(State(host): State<Arc<AssembledHost>>) -> Result<J
     Ok(Json(json!({ "jobs": jobs })))
 }
 
+async fn list_mcp_servers(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let servers = host
+        .app_connectors
+        .list_mcp_servers()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "servers": servers })))
+}
+
+#[derive(Deserialize)]
+struct UpsertMcpBody {
+    server_id: String,
+    #[serde(default)]
+    name: String,
+    transport: McpTransport,
+    target: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env_vars: Vec<String>,
+}
+
+async fn upsert_mcp_server(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<UpsertMcpBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let srv = host
+        .app_connectors
+        .upsert_mcp_server(
+            body.server_id,
+            body.name,
+            body.transport,
+            body.target,
+            body.args,
+            body.env_vars,
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "server": srv })))
+}
+
+async fn probe_mcp_server(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let tools = host
+        .app_connectors
+        .probe_http_mcp_tools(&id)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(json!({ "tools": tools })))
+}
+
+async fn list_published_pages(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let pages = host
+        .app_connectors
+        .list_published_pages()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "pages": pages })))
+}
+
+#[derive(Deserialize)]
+struct PublishPageBody {
+    slug: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default = "default_page_bot")]
+    bot_id: String,
+    body: String,
+}
+
+fn default_page_bot() -> String {
+    "codemonkey".into()
+}
+
+async fn publish_page(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<PublishPageBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let page = host
+        .app_connectors
+        .publish_page(body.slug, body.title, body.bot_id, body.body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "page": page, "url": format!("/pages/{}", page.slug) })))
+}
+
+async fn serve_published_page(
+    Path(slug): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let page = host
+        .app_connectors
+        .get_published_page(&slug)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data:",
+            ),
+        ],
+        page.body,
+    ))
+}
+
+async fn list_email_accounts(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let accounts = host
+        .app_connectors
+        .list_email_accounts()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "accounts": accounts })))
+}
+
+#[derive(Deserialize)]
+struct UpsertEmailAccountBody {
+    account_id: String,
+    #[serde(default)]
+    label: String,
+    from_address: String,
+    smtp_host: String,
+    #[serde(default = "default_smtp_port")]
+    smtp_port: u16,
+    secret_env_var: String,
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+async fn upsert_email_account(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<UpsertEmailAccountBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let acct = host
+        .app_connectors
+        .upsert_email_account(
+            body.account_id,
+            body.label,
+            body.from_address,
+            body.smtp_host,
+            body.smtp_port,
+            body.secret_env_var,
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "account": acct })))
+}
+
+async fn list_email_drafts(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
+    let drafts = host
+        .app_connectors
+        .list_email_drafts()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "drafts": drafts })))
+}
+
+#[derive(Deserialize)]
+struct CreateEmailDraftBody {
+    account_id: String,
+    bot_id: String,
+    to_address: String,
+    subject: String,
+    body: String,
+}
+
+async fn create_email_draft(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<CreateEmailDraftBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let draft = host
+        .app_connectors
+        .create_email_draft(
+            body.account_id,
+            body.bot_id,
+            body.to_address,
+            body.subject,
+            body.body,
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "draft": draft })))
+}
+
+async fn approve_email_draft(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    let draft = host
+        .app_connectors
+        .approve_and_queue_send(id)
+        .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
+    Ok(Json(json!({ "draft": draft })))
+}
+
 #[derive(Deserialize)]
 struct DriveStartBody {
     bot_id: String,
@@ -1231,16 +1686,38 @@ async fn event_stream(
     Sse::new(s).keep_alive(KeepAlive::default())
 }
 
-/// Serves Catbot V2 strictly on loopback (`127.0.0.1`).
+/// Serves Catbot V2 strictly on loopback (`127.0.0.1`), with an optional paired-device Remote Door
+/// listener (e.g. `127.0.0.1:8789` behind Tailscale Funnel).
 pub async fn serve(
     config: HostConfig,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_with_remote(config, None).await
+}
+
+pub async fn serve_with_remote(
+    config: HostConfig,
+    remote_listen: Option<SocketAddr>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     config.validate()?;
+    if let Some(remote_addr) = remote_listen
+        && !remote_addr.ip().is_loopback()
+    {
+        return Err(format!("refusing non-loopback remote door address {remote_addr}").into());
+    }
     let listen: SocketAddr = config.listen_addr;
     let host = AssembledHost::boot(config, false, None)?;
-    let app = build_router(Arc::clone(&host));
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    axum::serve(listener, app).await?;
+    let home_app = build_router(Arc::clone(&host));
+    let home_listener = tokio::net::TcpListener::bind(listen).await?;
+
+    if let Some(remote_addr) = remote_listen {
+        let remote_app = build_remote_router(Arc::clone(&host));
+        let remote_listener = tokio::net::TcpListener::bind(remote_addr).await?;
+        let home_fut = async move { axum::serve(home_listener, home_app).await };
+        let remote_fut = async move { axum::serve(remote_listener, remote_app).await };
+        tokio::try_join!(home_fut, remote_fut)?;
+    } else {
+        axum::serve(home_listener, home_app).await?;
+    }
     host.shutdown()?;
     Ok(())
 }
@@ -1264,7 +1741,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 17);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 18);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.
@@ -1349,5 +1826,106 @@ mod tests {
 
         // Ensure scan did not create any files inside unsaved folder.
         assert_eq!(std::fs::read_dir(&unsaved_dir).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn remote_door_requires_paired_bearer_deduplicates_writes_and_revokes_immediately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
+
+        let remote_app = build_remote_router(Arc::clone(&host));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, remote_app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Public remote health works; protected /api/health returns 401 without a key.
+        assert_eq!(
+            client.get(format!("{base}/remote/health")).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client.get(format!("{base}/api/health")).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 2. Home-only pairing-code creation is NOT mounted on the remote door (404).
+        assert_eq!(
+            client
+                .post(format!("{base}/rpc/v1/devices/pairing"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // 3. Issue a pairing code on the home host, exchange it once over the remote door.
+        let code = host.remote_door.create_pairing_code().unwrap();
+        let pair_resp = client
+            .post(format!("{base}/rpc/v1/devices/pair"))
+            .json(&json!({ "code": code.code, "name": "Moo Phone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_resp.status(), StatusCode::OK);
+        let pair_body: Value = pair_resp.json().await.unwrap();
+        let key = pair_body["key"].as_str().unwrap().to_string();
+        let dev_id = Uuid::parse_str(pair_body["device"]["device_id"].as_str().unwrap()).unwrap();
+
+        // 4. Bearer key unlocks remote /api/health and deduplicates mutating writes.
+        let ok_health = client
+            .get(format!("{base}/api/health"))
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_health.status(), StatusCode::OK);
+
+        let op_id = Uuid::new_v4().to_string();
+        let first_grant: Value = client
+            .post(format!("{base}/rpc/v1/approvals/grant"))
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header("x-catbot-operation-id", &op_id)
+            .header("origin", "https://pc.example.ts.net")
+            .json(&json!({ "bot_id": "codemonkey", "action_kind": "fs.read" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(first_grant["deduplicated"], json!(false));
+
+        let dup_grant: Value = client
+            .post(format!("{base}/rpc/v1/approvals/grant"))
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header("x-catbot-operation-id", &op_id)
+            .json(&json!({ "bot_id": "codemonkey", "action_kind": "fs.read" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dup_grant["deduplicated"], json!(true));
+
+        // 5. Unpairing revokes remote access immediately.
+        assert!(host.remote_door.unpair_device(dev_id));
+        assert_eq!(
+            client
+                .get(format!("{base}/api/health"))
+                .header(header::AUTHORIZATION, format!("Bearer {key}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

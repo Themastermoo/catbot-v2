@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_team::SqliteAgentTeam;
+use app_connectors::SqliteAppConnectors;
 use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use asset_bus::AssetBusPort;
@@ -265,6 +266,23 @@ impl Brick for AutomationHubBrick {
     }
 }
 
+struct AppConnectorsBrick;
+impl Brick for AppConnectorsBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "app-connectors".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![
+                app_connectors::MCP_CONTRACT.into(),
+                app_connectors::PAGES_CONTRACT.into(),
+                app_connectors::EMAIL_CONTRACT.into(),
+            ],
+            requires: vec![sql_ledger::CONTRACT.into(), approval_port::CONTRACT.into()],
+        }
+    }
+}
+
 struct ComputerDriveBrick;
 impl Brick for ComputerDriveBrick {
     fn manifest(&self) -> BrickManifest {
@@ -337,6 +355,7 @@ pub struct AssembledHost {
     pub voice_paths: VoicePaths,
     pub voice_engine: Arc<VoiceEngineCoordinator>,
     pub automation_hub: Arc<AutomationHub>,
+    pub app_connectors: Arc<SqliteAppConnectors>,
     pub http_client: reqwest::Client,
     pub studio_endpoint: Mutex<String>,
     pub studio_key: Mutex<Option<String>>,
@@ -401,6 +420,11 @@ impl AssembledHost {
         let remote_door = Arc::new(SqliteRemoteDoor::new(Arc::clone(&ledger))?);
         let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
         let automation_hub = Arc::new(AutomationHub::new(Arc::clone(&ledger))?);
+        let app_connectors = Arc::new(SqliteAppConnectors::new(
+            Arc::clone(&ledger),
+            Arc::clone(&approval_port),
+            config.home_dir.join("pages"),
+        )?);
         let voice_paths = VoicePaths::default_user_dir();
         {
             let mut guard = ledger.lock().unwrap();
@@ -476,6 +500,7 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(RemoteDoorBrick))?;
         foundation.registry.register(Arc::new(ChatHubBrick))?;
         foundation.registry.register(Arc::new(AutomationHubBrick))?;
+        foundation.registry.register(Arc::new(AppConnectorsBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
         foundation.boot()?;
@@ -497,6 +522,7 @@ impl AssembledHost {
             voice_paths,
             voice_engine,
             automation_hub,
+            app_connectors,
             http_client,
             studio_endpoint: Mutex::new(studio_endpoint),
             studio_key: Mutex::new(studio_key),

@@ -65,6 +65,20 @@ pub fn migrations() -> Vec<SqlMigration> {
               CREATE INDEX IF NOT EXISTS idx_chat_messages_thread
                   ON chat_messages(thread_id, id);"
             .into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 2,
+        description: "create chat_v1_import_map for idempotent V1 conversation/message/attachment import"
+            .into(),
+        sql: "CREATE TABLE IF NOT EXISTS chat_v1_import_map (
+                  v1_kind TEXT NOT NULL,
+                  v1_id TEXT NOT NULL,
+                  v2_id TEXT NOT NULL,
+                  imported_at TEXT NOT NULL,
+                  PRIMARY KEY (v1_kind, v1_id)
+              );"
+            .into(),
     }]
 }
 
@@ -132,6 +146,28 @@ pub struct V1ImportSummary {
     pub source_db: PathBuf,
     pub bots_imported: usize,
     pub bot_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct V1AttachmentInfo {
+    pub v1_id: String,
+    pub bot_id: String,
+    pub name: String,
+    pub resolved_path: PathBuf,
+    pub mime: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct V1HistoryImportSummary {
+    pub source_db: PathBuf,
+    pub bots_imported: usize,
+    pub threads_imported: usize,
+    pub threads_skipped_existing: usize,
+    pub messages_imported: usize,
+    pub messages_skipped_existing: usize,
+    pub attachments_found: usize,
+    pub attachments_imported: usize,
 }
 
 #[derive(Debug, Error)]
@@ -500,6 +536,283 @@ impl SqliteChatHub {
         })
     }
 
+    /// Idempotently imports non-archived Catbot V1 bots, conversations, messages, and attachment
+    /// files strictly in `SQLITE_OPEN_READ_ONLY` mode (never modifies V1's database or files).
+    pub fn import_v1_history<F>(
+        &self,
+        v1_db_path: &Path,
+        v1_data_dir: &Path,
+        max_messages_per_thread: Option<usize>,
+        mut on_attachment: F,
+    ) -> Result<V1HistoryImportSummary, ChatHubError>
+    where
+        F: FnMut(&V1AttachmentInfo, &[u8]) -> Option<String>,
+    {
+        if !v1_db_path.exists() {
+            return Err(ChatHubError::V1NotFound(v1_db_path.display().to_string()));
+        }
+        let bots_summary = self.import_v1_bots(v1_db_path)?;
+
+        let v1 = Connection::open_with_flags(
+            v1_db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+
+        // Map V1 raw bot IDs to normalized V2 bot slugs.
+        let mut raw_to_slug = std::collections::HashMap::<String, String>::new();
+        {
+            let mut stmt = v1.prepare(
+                "SELECT b.id, b.name
+                 FROM bots b
+                 LEFT JOIN bot_profiles p ON p.bot_id = b.id
+                 WHERE p.archived_at IS NULL",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows.flatten() {
+                raw_to_slug.insert(r.0.clone(), normalize_bot_id(&r.1, &r.0));
+            }
+        }
+
+        let mut threads_imported = 0usize;
+        let mut threads_skipped_existing = 0usize;
+        let mut messages_imported = 0usize;
+        let mut messages_skipped_existing = 0usize;
+        let mut attachments_found = 0usize;
+        let mut attachments_imported = 0usize;
+
+        // 1. Import conversations -> chat_threads (tracked in chat_v1_import_map for idempotency).
+        let mut conv_map = std::collections::HashMap::<String, (Uuid, String)>::new();
+        if table_exists(&v1, "conversations") {
+            let mut stmt = v1.prepare(
+                "SELECT id, bot_id, COALESCE(title, ''), COALESCE(created_at, ''), COALESCE(updated_at, '')
+                 FROM conversations
+                 WHERE archived_at IS NULL
+                 ORDER BY updated_at DESC",
+            )?;
+            let convs: Vec<(String, String, String, String, String)> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                })?
+                .flatten()
+                .collect();
+
+            for (v1_conv_id, raw_bot_id, title, created_at, updated_at) in convs {
+                let Some(bot_slug) = raw_to_slug.get(&raw_bot_id).cloned() else {
+                    continue;
+                };
+                let existing_v2: Option<String> = {
+                    let guard = self.ledger.lock().unwrap();
+                    guard
+                        .connection()
+                        .query_row(
+                            "SELECT v2_id FROM chat_v1_import_map WHERE v1_kind = 'conversation' AND v1_id = ?1",
+                            params![v1_conv_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                };
+
+                if let Some(tid_s) = existing_v2
+                    && let Ok(tid) = Uuid::parse_str(&tid_s)
+                {
+                    threads_skipped_existing += 1;
+                    conv_map.insert(v1_conv_id, (tid, bot_slug));
+                    continue;
+                }
+
+                let tid = Uuid::new_v4();
+                let clean_title = if title.trim().is_empty() {
+                    format!("V1 Chat ({})", v1_conv_id.chars().take(8).collect::<String>())
+                } else {
+                    title.trim().to_string()
+                };
+                let now_s = Utc::now().to_rfc3339();
+                let c_ts = if created_at.trim().is_empty() { &now_s } else { &created_at };
+                let u_ts = if updated_at.trim().is_empty() { c_ts } else { &updated_at };
+
+                {
+                    let guard = self.ledger.lock().unwrap();
+                    let conn = guard.connection();
+                    conn.execute(
+                        "INSERT INTO chat_threads (thread_id, bot_id, title, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![tid.to_string(), bot_slug, clean_title, c_ts, u_ts],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO chat_v1_import_map (v1_kind, v1_id, v2_id, imported_at)
+                         VALUES ('conversation', ?1, ?2, ?3)",
+                        params![v1_conv_id, tid.to_string(), now_s],
+                    )?;
+                }
+                threads_imported += 1;
+                conv_map.insert(v1_conv_id, (tid, bot_slug));
+            }
+        }
+
+        // 2. Import messages chronologically for each mapped conversation.
+        if table_exists(&v1, "messages") {
+            for (v1_conv_id, (v2_tid, bot_slug)) in &conv_map {
+                let mut stmt = v1.prepare(
+                    "SELECT id, COALESCE(role, 'user'), COALESCE(body, ''), COALESCE(at, '')
+                     FROM messages
+                     WHERE conversation_id = ?1
+                     ORDER BY id ASC",
+                )?;
+                let mut rows: Vec<(i64, String, String, String)> = stmt
+                    .query_map(params![v1_conv_id], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })?
+                    .flatten()
+                    .collect();
+
+                if let Some(cap) = max_messages_per_thread
+                    && rows.len() > cap
+                {
+                    let start = rows.len() - cap;
+                    rows = rows.split_off(start);
+                }
+
+                let mut guard = self.ledger.lock().unwrap();
+                let tx = guard.connection_mut().transaction()?;
+                let now_s = Utc::now().to_rfc3339();
+                for (v1_msg_id, raw_role, body, at) in rows {
+                    let key = v1_msg_id.to_string();
+                    let already: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM chat_v1_import_map WHERE v1_kind = 'message' AND v1_id = ?1)",
+                            params![key],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(false);
+                    if already {
+                        messages_skipped_existing += 1;
+                        continue;
+                    }
+                    let (role, sender) = match raw_role.to_ascii_lowercase().as_str() {
+                        "user" | "person" | "human" => ("user", "You".to_string()),
+                        "system" => ("system", "System".to_string()),
+                        _ => ("assistant", format!("@{bot_slug}")),
+                    };
+                    let ts = if at.trim().is_empty() { &now_s } else { &at };
+                    tx.execute(
+                        "INSERT INTO chat_messages
+                         (thread_id, role, sender, content, slot_id, prompt_tokens, cached_tokens, completion_tokens, tool_trace_json, created_at)
+                         VALUES (?1, ?2, ?3, ?4, 'v1-import', 0, 0, 0, NULL, ?5)",
+                        params![v2_tid.to_string(), role, sender, body, ts],
+                    )?;
+                    let inserted_id = tx.last_insert_rowid();
+                    tx.execute(
+                        "INSERT INTO chat_v1_import_map (v1_kind, v1_id, v2_id, imported_at)
+                         VALUES ('message', ?1, ?2, ?3)",
+                        params![key, inserted_id.to_string(), now_s],
+                    )?;
+                    messages_imported += 1;
+                }
+                tx.commit()?;
+            }
+        }
+
+        // 3. Import attachments (read-only copy via callback into V2 Asset Bus).
+        if table_exists(&v1, "attachments") {
+            let mut stmt = v1.prepare(
+                "SELECT id, COALESCE(bot_id, ''), COALESCE(name, 'attachment.bin'), COALESCE(path, ''), COALESCE(mime, 'application/octet-stream'), COALESCE(size, 0)
+                 FROM attachments
+                 ORDER BY created_at ASC",
+            )?;
+            let atts: Vec<(String, String, String, String, String, i64)> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                })?
+                .flatten()
+                .collect();
+
+            let now_s = Utc::now().to_rfc3339();
+            for (v1_att_id, raw_bot_id, name, rel_or_abs, mime, size) in atts {
+                attachments_found += 1;
+                let already: bool = {
+                    let guard = self.ledger.lock().unwrap();
+                    guard
+                        .connection()
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM chat_v1_import_map WHERE v1_kind = 'attachment' AND v1_id = ?1)",
+                            params![v1_att_id],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(false)
+                };
+                if already || rel_or_abs.trim().is_empty() {
+                    continue;
+                }
+                let p = PathBuf::from(&rel_or_abs);
+                let resolved = if p.is_absolute() {
+                    p
+                } else {
+                    v1_data_dir.join(p)
+                };
+                // Skip oversized (> 25 MiB) or missing files safely.
+                let Ok(meta) = std::fs::metadata(&resolved) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.len() > 25 * 1024 * 1024 {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&resolved) else {
+                    continue;
+                };
+                let bot_slug = raw_to_slug
+                    .get(&raw_bot_id)
+                    .cloned()
+                    .unwrap_or_else(|| "v1-import".into());
+                let info = V1AttachmentInfo {
+                    v1_id: v1_att_id.clone(),
+                    bot_id: bot_slug,
+                    name,
+                    resolved_path: resolved,
+                    mime,
+                    size_bytes: size.max(0) as u64,
+                };
+                if let Some(v2_asset_id) = on_attachment(&info, &bytes) {
+                    let guard = self.ledger.lock().unwrap();
+                    let _ = guard.connection().execute(
+                        "INSERT OR IGNORE INTO chat_v1_import_map (v1_kind, v1_id, v2_id, imported_at)
+                         VALUES ('attachment', ?1, ?2, ?3)",
+                        params![v1_att_id, v2_asset_id, now_s],
+                    );
+                    attachments_imported += 1;
+                }
+            }
+        }
+
+        Ok(V1HistoryImportSummary {
+            source_db: v1_db_path.to_path_buf(),
+            bots_imported: bots_summary.bots_imported,
+            threads_imported,
+            threads_skipped_existing,
+            messages_imported,
+            messages_skipped_existing,
+            attachments_found,
+            attachments_imported,
+        })
+    }
+
     /// Executes a live local-model turn with bounded multi-step tool execution (`memory_search`,
     /// `project_list`, `project_read_file`, `project_add_task`, `team_delegate`).
     #[allow(clippy::too_many_arguments)]
@@ -855,6 +1168,16 @@ fn normalize_bot_id(name: &str, fallback_id: &str) -> String {
     }
 }
 
+fn table_exists(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        params![name],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|v| v != 0)
+    .unwrap_or(false)
+}
+
 fn parse_dt(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&Utc))
@@ -965,5 +1288,44 @@ mod tests {
         assert_eq!(summary.bots_imported, 1);
         assert_eq!(summary.bot_ids, vec!["kiwi"]);
         assert_eq!(hub.get_bot("kiwi").unwrap().source, "v1-import");
+
+        // Verify idempotent V1 chat history & attachment import.
+        let att_file = tmp.path().join("attachments/note.txt");
+        std::fs::create_dir_all(att_file.parent().unwrap()).unwrap();
+        std::fs::write(&att_file, b"hello v1 attachment").unwrap();
+        {
+            let c = Connection::open(&v1_path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE conversations (id TEXT, bot_id TEXT, title TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT);
+                 CREATE TABLE messages (id INTEGER, conversation_id TEXT, role TEXT, body TEXT, detail TEXT, at TEXT);
+                 CREATE TABLE attachments (id TEXT, bot_id TEXT, name TEXT, path TEXT, mime TEXT, size INTEGER, created_at TEXT);
+                 INSERT INTO conversations VALUES ('c1', 'b1', 'Haiku Session', '2026-12-20T00:00:00Z', '2026-12-20T00:05:00Z', NULL);
+                 INSERT INTO messages VALUES (1, 'c1', 'person', 'Write a poem', '', '2026-12-20T00:00:01Z');
+                 INSERT INTO messages VALUES (2, 'c1', 'bot', 'Silent rust compiles', '', '2026-12-20T00:00:02Z');
+                 INSERT INTO attachments VALUES ('a1', 'b1', 'note.txt', 'attachments/note.txt', 'text/plain', 19, '2026-12-20T00:01:00Z');",
+            )
+            .unwrap();
+        }
+        let h1 = hub
+            .import_v1_history(&v1_path, tmp.path(), None, |_info, bytes| {
+                assert_eq!(bytes, b"hello v1 attachment");
+                Some(Uuid::new_v4().to_string())
+            })
+            .unwrap();
+        assert_eq!(h1.threads_imported, 1);
+        assert_eq!(h1.messages_imported, 2);
+        assert_eq!(h1.attachments_imported, 1);
+
+        // Running a second time must import 0 duplicates!
+        let h2 = hub
+            .import_v1_history(&v1_path, tmp.path(), None, |_info, _bytes| {
+                panic!("duplicate attachment should be skipped");
+            })
+            .unwrap();
+        assert_eq!(h2.threads_imported, 0);
+        assert_eq!(h2.threads_skipped_existing, 1);
+        assert_eq!(h2.messages_imported, 0);
+        assert_eq!(h2.messages_skipped_existing, 2);
+        assert_eq!(h2.attachments_imported, 0);
     }
 }

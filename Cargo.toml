@@ -28,6 +28,7 @@ members = [
     "bricks/cloud-drivers",
     "bricks/chat-hub",
     "bricks/automation-hub",
+    "bricks/app-connectors",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -83,5 +84,6 @@ drive-targets = { path = "bricks/drive-targets" }
 remote-door = { path = "bricks/remote-door" }
 chat-hub = { path = "bricks/chat-hub" }
 automation-hub = { path = "bricks/automation-hub" }
+app-connectors = { path = "bricks/app-connectors" }
 catbot-ui = { path = "crates/catbot-ui" }
 catbot-server = { path = "crates/catbot-server" }

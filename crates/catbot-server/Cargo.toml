@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 agent-team = { workspace = true }
+app-connectors = { workspace = true }
 approval-gate = { workspace = true }
 approval-port = { workspace = true }
 asset-bus = { workspace = true }
