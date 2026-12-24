@@ -1886,6 +1886,10 @@ function bindWorkspaceEvents() {
   document.querySelectorAll("[data-drag-widget]").forEach((head) => {
     head.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0 || ev.target.closest("button,select,input,a")) return;
+      ev.preventDefault();
+      if (window.getSelection) {
+        try { window.getSelection().removeAllRanges(); } catch (_) {}
+      }
       const widgetId = head.dataset.dragWidget;
       const meta = WIDGET_META[widgetId];
       const startX = ev.clientX;
