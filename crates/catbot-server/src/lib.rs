@@ -6,7 +6,7 @@ pub mod assembly;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use asset_bus::AssetKind;
@@ -25,7 +25,7 @@ use computer_drive::{DriveScope, DriveTargetKind, probe_desktop_environment};
 use futures_util::stream::{self, Stream};
 use infer_port::{InferencePort, TurnRequest};
 use local_infer::LocalSlotConfig;
-use project_port::{DocStandardProfile, OwnerRef, ProjectWorkspacePort};
+use project_port::{DocStandardProfile, OwnerRef, ProjectRecord, ProjectWorkspacePort};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stage_port::WorkspaceLayout;
@@ -53,6 +53,7 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/chat/send", post(send_chat_turn))
         .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
+        .route("/rpc/v1/projects/folder", get(list_projects_folder))
         .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
         .route(
             "/rpc/v1/projects/{id}/tasks",
@@ -402,6 +403,103 @@ async fn list_projects(State(host): State<Arc<AssembledHost>>) -> Result<Json<Va
         .list_projects()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({ "projects": projects })))
+}
+
+fn is_excluded_project_dir_name(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with("-key")
+        || lower.ends_with("-keys")
+        || lower.contains("android-key")
+        || lower.contains("signing-key")
+}
+
+/// Purely read-only scan of immediate subdirectories in `projects_dir`, merged with saved
+/// `ProjectRecord`s. Never creates or modifies any file on disk, and strictly excludes hidden
+/// folders and signing-key directories.
+pub fn scan_projects_folder(projects_dir: &FsPath, saved: &[ProjectRecord]) -> Vec<Value> {
+    use std::collections::{HashMap, HashSet};
+
+    let saved_by_path: HashMap<PathBuf, &ProjectRecord> = saved
+        .iter()
+        .map(|p| (p.root_path.clone(), p))
+        .collect();
+    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+    let mut entries: Vec<(bool, String, Value)> = Vec::new();
+
+    if let Ok(read_dir) = std::fs::read_dir(projects_dir) {
+        for dir_entry in read_dir.flatten() {
+            let path = dir_entry.path();
+            if !dir_entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Some(raw_name) = dir_entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if is_excluded_project_dir_name(&raw_name) {
+                continue;
+            }
+            seen_paths.insert(path.clone());
+            if let Some(rec) = saved_by_path.get(&path) {
+                entries.push((
+                    true,
+                    rec.name.to_ascii_lowercase(),
+                    json!({
+                        "name": rec.name,
+                        "root_path": rec.root_path,
+                        "saved": true,
+                        "project": rec,
+                    }),
+                ));
+            } else {
+                entries.push((
+                    false,
+                    raw_name.to_ascii_lowercase(),
+                    json!({
+                        "name": raw_name,
+                        "root_path": path,
+                        "saved": false,
+                        "project": Value::Null,
+                    }),
+                ));
+            }
+        }
+    }
+
+    // Also include saved projects whose root_path lives outside `projects_dir`.
+    for rec in saved {
+        if !seen_paths.contains(&rec.root_path) {
+            entries.push((
+                true,
+                rec.name.to_ascii_lowercase(),
+                json!({
+                    "name": rec.name,
+                    "root_path": rec.root_path,
+                    "saved": true,
+                    "project": rec,
+                }),
+            ));
+        }
+    }
+
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    entries.into_iter().map(|(_, _, v)| v).collect()
+}
+
+async fn list_projects_folder(
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, StatusCode> {
+    let saved = host
+        .project_hub
+        .list_projects()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let entries = scan_projects_folder(&host.projects_dir, &saved);
+    Ok(Json(json!({
+        "projects_dir": host.projects_dir,
+        "entries": entries,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1191,5 +1289,65 @@ mod tests {
         assert!(projects[0].has_bot_access("codemonkey", &[]));
         assert_eq!(rebooted.layout.lock().unwrap().order, layout.order);
         rebooted.shutdown().unwrap();
+    }
+
+    #[test]
+    fn scan_projects_folder_merges_saved_and_excludes_hidden_and_key_dirs_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects_root = tmp.path().join("Projects");
+        let saved_dir = projects_root.join("Alpha");
+        let unsaved_dir = projects_root.join("Beta");
+        let hidden_dir = projects_root.join(".git");
+        let android_key = projects_root.join("Catbot-android-key");
+        let helio_key = projects_root.join("HelioWake-android-key");
+        let generic_key = projects_root.join("my-signing-keys");
+        for d in [
+            &saved_dir,
+            &unsaved_dir,
+            &hidden_dir,
+            &android_key,
+            &helio_key,
+            &generic_key,
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(projects_root.join("stray.txt"), "ignore file").unwrap();
+
+        let outside_dir = tmp.path().join("Outside");
+        let saved = vec![
+            ProjectRecord {
+                project_id: Uuid::new_v4(),
+                name: "Alpha".into(),
+                root_path: saved_dir.clone(),
+                owners: std::collections::BTreeSet::from([OwnerRef::Bot("codemonkey".into())]),
+                doc_standard: DocStandardProfile::default(),
+                is_open: true,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+            ProjectRecord {
+                project_id: Uuid::new_v4(),
+                name: "Zeta Outside".into(),
+                root_path: outside_dir,
+                owners: std::collections::BTreeSet::new(),
+                doc_standard: DocStandardProfile::default(),
+                is_open: true,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+        ];
+
+        let entries = scan_projects_folder(&projects_root, &saved);
+        let names: Vec<&str> = entries
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["Alpha", "Zeta Outside", "Beta"]);
+        assert_eq!(entries[0]["saved"], json!(true));
+        assert_eq!(entries[1]["saved"], json!(true));
+        assert_eq!(entries[2]["saved"], json!(false));
+
+        // Ensure scan did not create any files inside unsaved folder.
+        assert_eq!(std::fs::read_dir(&unsaved_dir).unwrap().count(), 0);
     }
 }

@@ -2,7 +2,15 @@ const DEFAULT_TEAMS = ["studio", "headquarters"];
 
 const state = {
   layout: { order: ["left_sidebar", "chat", "artifact_stage"], widths: [0.26, 0.39, 0.35] },
-  collapsedFences: new Set(),
+  // Collapse Team Inbox by default when empty; Bots, Projects, and Dual-GPU stay expanded.
+  collapsedFences: new Set(["inbox"]),
+  inboxUserToggled: false,
+  openPopover: null, // "skydive" | "models" | null
+  botFilter: "",
+  projectFilter: "",
+  expandedProjects: new Set(),
+  projectsDir: "~/Projects",
+  projectEntries: [],
   projects: [],
   gpus: { devices: [], leases: [] },
   slots: [],
@@ -135,55 +143,195 @@ function renderFence(id, title, badge, innerHtml) {
   `;
 }
 
-function renderLeftPanelBody() {
-  const botIds = state.bots.length ? state.bots.slice(0, 8).map((b) => b.bot_id) : ["codemonkey", "palette", "gamewright", "moxie"];
+function renderBotsListHtml() {
+  const q = state.botFilter.trim().toLowerCase();
+  const bots = state.bots.length
+    ? state.bots
+    : [{ bot_id: "codemonkey", name: "Codemonkey", title: "Systems & Rust Engineer", color: "#2dd4bf" }];
+  const filtered = q
+    ? bots.filter((b) =>
+        (b.name || "").toLowerCase().includes(q) ||
+        (b.bot_id || "").toLowerCase().includes(q) ||
+        (b.title || "").toLowerCase().includes(q)
+      )
+    : bots;
+  if (!filtered.length) {
+    return `<div class="mono">No bots match "${escapeHtml(state.botFilter)}".</div>`;
+  }
+  return filtered
+    .map((b) => {
+      const color = b.color && b.color.startsWith("#") ? b.color : "#2dd4bf";
+      const active = b.bot_id === state.activeBot ? "active" : "";
+      const role = b.title || `@${b.bot_id}`;
+      return `
+        <button type="button" class="bot-row ${active}" data-select-bot="${escapeHtml(b.bot_id)}">
+          <span class="bot-dot" style="background:${escapeHtml(color)};color:${escapeHtml(color)}"></span>
+          <span class="bot-info">
+            <span class="bot-name">${escapeHtml(b.name || b.bot_id)}</span>
+            <span class="bot-role">${escapeHtml(role)}</span>
+          </span>
+          <span class="mono">@${escapeHtml(b.bot_id)}</span>
+        </button>`;
+    })
+    .join("");
+}
 
-  // Fence 1: Native Projects with checkbox bot/team ownership & tasks
-  const projHtml = state.projects.length
-    ? state.projects
-        .map((p) => {
-          const ownerSet = new Set(p.owners.map((o) => `${o.kind}:${o.id}`));
-          const checks = [
-            ...botIds.map((b) => ({ kind: "bot", id: b, label: `@${b}` })),
-            ...DEFAULT_TEAMS.map((t) => ({ kind: "team", id: t, label: `#${t}` })),
-          ]
-            .map((o) => {
-              const checked = ownerSet.has(`${o.kind}:${o.id}`) ? "checked" : "";
-              return `<label class="check-chip"><input type="checkbox" data-owner-proj="${p.project_id}" data-owner-kind="${o.kind}" data-owner-id="${o.id}" ${checked} />${escapeHtml(o.label)}</label>`;
-            })
-            .join("");
-          return `
+function renderProjectsListHtml() {
+  const q = state.projectFilter.trim().toLowerCase();
+  const botIds = state.bots.length
+    ? state.bots.slice(0, 8).map((b) => b.bot_id)
+    : ["codemonkey", "palette", "gamewright", "moxie"];
+  const filtered = q
+    ? state.projectEntries.filter((e) =>
+        (e.name || "").toLowerCase().includes(q) ||
+        (e.root_path || "").toLowerCase().includes(q)
+      )
+    : state.projectEntries;
+
+  if (!filtered.length) {
+    return `<div class="mono">${q ? `No projects match "${escapeHtml(state.projectFilter)}".` : `No folders found in ${escapeHtml(state.projectsDir)}.`}</div>`;
+  }
+
+  return filtered
+    .map((entry) => {
+      const expanded = state.expandedProjects.has(entry.root_path);
+      const proj = entry.project;
+      const ownerSet = new Set(proj ? proj.owners.map((o) => `${o.kind}:${o.id}`) : []);
+      const statusPill = entry.saved
+        ? `<span class="pill pill-ok">open</span>`
+        : `<span class="pill pill-muted">folder</span>`;
+
+      let bodyHtml = "";
+      if (expanded) {
+        const checks = [
+          ...botIds.map((b) => ({ kind: "bot", id: b, label: `@${b}` })),
+          ...DEFAULT_TEAMS.map((t) => ({ kind: "team", id: t, label: `#${t}` })),
+        ]
+          .map((o) => {
+            const checked = ownerSet.has(`${o.kind}:${o.id}`) ? "checked" : "";
+            const pidAttr = proj ? proj.project_id : "";
+            return `<label class="check-chip"><input type="checkbox" data-owner-proj="${escapeHtml(pidAttr)}" data-owner-path="${escapeHtml(entry.root_path)}" data-owner-name="${escapeHtml(entry.name)}" data-owner-kind="${o.kind}" data-owner-id="${escapeHtml(o.id)}" ${checked} />${escapeHtml(o.label)}</label>`;
+          })
+          .join("");
+
+        const actionRow = proj
+          ? `<div class="card-row">
+               <input class="btn-sm filter-input" style="flex:1" placeholder="Quick task inside project..." data-task-input="${escapeHtml(proj.project_id)}" />
+               <button type="button" class="btn btn-sm" data-add-task="${escapeHtml(proj.project_id)}">+ Task</button>
+             </div>`
+          : `<div class="card-row">
+               <span class="mono">Not registered yet (toggle any owner or open).</span>
+               <button type="button" class="btn btn-sm btn-accent" data-open-folder-path="${escapeHtml(entry.root_path)}" data-open-folder-name="${escapeHtml(entry.name)}">Open</button>
+             </div>`;
+
+        bodyHtml = `
+          <div class="proj-row-body">
+            <div class="mono" style="word-break:break-all">${escapeHtml(entry.root_path)}</div>
+            <div class="checks-grid">${checks}</div>
+            ${actionRow}
+          </div>`;
+      }
+
+      return `
+        <div class="proj-row ${expanded ? "expanded" : ""}">
+          <div class="proj-row-head" data-toggle-project="${escapeHtml(entry.root_path)}">
+            <span class="proj-row-name">${expanded ? "▾" : "▸"} ${escapeHtml(entry.name)}</span>
+            ${statusPill}
+          </div>
+          ${bodyHtml}
+        </div>`;
+    })
+    .join("");
+}
+
+function renderPopoverHtml() {
+  if (!state.openPopover) return "";
+
+  if (state.openPopover === "skydive") {
+    const hud = state.drive.hud || { active: false, halted: false, intent: "" };
+    const env = state.drive.environment;
+    const envLine = env
+      ? `${env.os} · ${env.session_type} · ${env.desktop} · pipewire=${env.has_pipewire} · docker=${env.has_docker}`
+      : "probing desktop...";
+    return `
+      <div class="popout-card" role="dialog" aria-label="Local Skydive controls">
+        <div class="popout-head">
+          <strong style="font-size:12.5px">⚡ Local Skydive (Drive)</strong>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="pill ${hud.active ? "pill-ok" : "pill-muted"}">${hud.active ? "HUD ON" : hud.halted ? "HALTED" : "SAFE"}</span>
+            <button type="button" class="icon-btn" data-close-popover="1" title="Close">✕</button>
+          </div>
+        </div>
+        <div class="popout-body">
+          <div class="card-row">
+            <strong>${hud.active ? "Driving Active" : hud.halted ? "Halted (Kill Switch)" : "Standby (Safe)"}</strong>
+          </div>
+          <div class="mono">${escapeHtml(envLine)}</div>
+          ${hud.intent ? `<div class="mono">Intent: ${escapeHtml(hud.intent)}</div>` : ""}
+          <div class="card-row">
+            <button type="button" class="btn btn-sm btn-accent" id="btn-drive-start">▶ Start Virtual Drive</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btn-drive-halt">■ Kill Switch (Esc×2)</button>
+          </div>
+          ${
+            hud.active
+              ? `<div class="card-row">
+                   <input id="drive-steer-input" class="filter-input" style="flex:1" placeholder="Steer mid-flight..." />
+                   <button type="button" class="btn btn-sm" id="btn-drive-steer">Steer</button>
+                 </div>`
+              : ""
+          }
+          <div class="mono">Blocked apps (${(state.drive.blocked_apps || []).length}): ${escapeHtml((state.drive.blocked_apps || []).slice(0, 6).join(", "))}</div>
+        </div>
+      </div>`;
+  }
+
+  if (state.openPopover === "models") {
+    const modelsList = state.slots.length
+      ? state.slots
+          .map(
+            (s) => `
             <div class="card">
               <div class="card-row">
-                <strong>${escapeHtml(p.name)}</strong>
-                <span class="pill pill-ok">${escapeHtml(p.doc_standard.standard_name)}</span>
+                <strong>${escapeHtml(s.slot.model_name)}</strong>
+                <span class="pill ${s.slot.supports_vision ? "pill-ok" : "pill-muted"}">${escapeHtml(s.slot.tier)}</span>
               </div>
-              <div class="mono">${escapeHtml(p.root_path)}</div>
-              <div class="checks-grid">${checks}</div>
-              <div class="card-row">
-                <input class="btn-sm" style="flex:1;background:rgba(15,23,42,.9);color:var(--text);border:1px solid var(--border);border-radius:6px" placeholder="Quick task inside project..." data-task-input="${p.project_id}" />
-                <button class="btn btn-sm" data-add-task="${p.project_id}">+ Task</button>
-              </div>
-            </div>`;
-        })
-        .join("")
-    : `<div class="mono">No native projects saved yet. Click "+ Save / Open Project" above.</div>`;
+              <div class="mono">gpu=${escapeHtml(s.preferred_gpu_id || "auto")} · ${s.slot.vram_mb} MiB · ctx=${s.slot.context_tokens}</div>
+            </div>`
+          )
+          .join("")
+      : `<div class="mono">No local models registered yet. Click "↻ Discover Models" below.</div>`;
 
-  // Fence 2: Local Models
-  const modelsHtml = state.slots.length
-    ? state.slots
-        .map((s) => `
-          <div class="card">
-            <div class="card-row">
-              <strong>${escapeHtml(s.slot.model_name)}</strong>
-              <span class="pill ${s.slot.supports_vision ? "pill-ok" : "pill-muted"}">${escapeHtml(s.slot.tier)}</span>
-            </div>
-            <div class="mono">gpu=${escapeHtml(s.preferred_gpu_id || "auto")} · ${s.slot.vram_mb} MiB · ctx=${s.slot.context_tokens}</div>
-          </div>`)
-        .join("")
-    : `<div class="mono">No local models registered yet. Click "↻ Discover Models" in the top bar.</div>`;
+    return `
+      <div class="popout-card" role="dialog" aria-label="Local Models">
+        <div class="popout-head">
+          <strong style="font-size:12.5px">⚙ Local Models (${state.slots.length})</strong>
+          <button type="button" class="icon-btn" data-close-popover="1" title="Close">✕</button>
+        </div>
+        <div class="popout-body">
+          <button type="button" class="btn btn-sm btn-accent" id="btn-discover-models" title="Probe local Ollama models (no cloning)">↻ Discover Models</button>
+          ${modelsList}
+        </div>
+      </div>`;
+  }
 
-  // Fence 3: Dual-GPU VRAM Deck
+  return "";
+}
+
+function renderLeftPanelBody() {
+  // 1. Bots card (default V1-style Bots sidebar)
+  const botsBody = `
+    <input id="bot-filter-input" class="filter-input" type="text" placeholder="Filter bots..." value="${escapeHtml(state.botFilter)}" />
+    <div id="bots-list-container" class="sidebar-scroll-list bots-list">${renderBotsListHtml()}</div>
+  `;
+
+  // 2. Projects card (reads ~/Projects folder read-only)
+  const projectsBody = `
+    <div class="mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(state.projectsDir)}">${escapeHtml(state.projectsDir)}</div>
+    <input id="project-filter-input" class="filter-input" type="text" placeholder="Filter projects..." value="${escapeHtml(state.projectFilter)}" />
+    <div id="projects-list-container" class="sidebar-scroll-list projects-list">${renderProjectsListHtml()}</div>
+  `;
+
+  // 3. Standalone Dual-GPU VRAM Deck card
   const gpuHtml = state.gpus.devices.length
     ? state.gpus.devices
         .map((d) => {
@@ -208,36 +356,7 @@ function renderLeftPanelBody() {
         .join("")
     : `<div class="mono">No GPUs detected.</div>`;
 
-  // Fence 4: Local Skydive
-  const hud = state.drive.hud || { active: false, halted: false, intent: "" };
-  const env = state.drive.environment;
-  const envLine = env
-    ? `${env.os} · ${env.session_type} · ${env.desktop} · pipewire=${env.has_pipewire} · docker=${env.has_docker}`
-    : "probing desktop...";
-  const driveHtml = `
-    <div class="card">
-      <div class="card-row">
-        <strong>${hud.active ? "Driving Active" : hud.halted ? "Halted (Kill Switch)" : "Standby (Safe)"}</strong>
-        <span class="pill ${hud.active ? "pill-ok" : "pill-muted"}">${hud.active ? "HUD ON" : "OFF"}</span>
-      </div>
-      <div class="mono">${escapeHtml(envLine)}</div>
-      ${hud.intent ? `<div class="mono">Intent: ${escapeHtml(hud.intent)}</div>` : ""}
-      <div class="card-row">
-        <button class="btn btn-sm btn-accent" id="btn-drive-start">▶ Start Virtual Drive</button>
-        <button class="btn btn-sm btn-danger" id="btn-drive-halt">■ Kill Switch (Esc×2)</button>
-      </div>
-      ${
-        hud.active
-          ? `<div class="card-row">
-               <input id="drive-steer-input" class="btn-sm" style="flex:1;background:rgba(15,23,42,.9);color:var(--text);border:1px solid var(--border);border-radius:6px" placeholder="Steer mid-flight..." />
-               <button class="btn btn-sm" id="btn-drive-steer">Steer</button>
-             </div>`
-          : ""
-      }
-      <div class="mono">Blocked apps (${(state.drive.blocked_apps || []).length}): ${escapeHtml((state.drive.blocked_apps || []).slice(0, 6).join(", "))}</div>
-    </div>`;
-
-  // Fence 5: Team Inbox
+  // 4. Team Inbox & Branches card (collapsed by default when empty)
   const inboxHtml = state.inbox.length
     ? state.inbox
         .slice(0, 6)
@@ -250,7 +369,7 @@ function renderLeftPanelBody() {
             </div>
             ${
               i.status === "running"
-                ? `<button class="btn btn-sm btn-danger" data-stop-branch="${i.ref_id}">Stop Branch</button>`
+                ? `<button type="button" class="btn btn-sm btn-danger" data-stop-branch="${i.ref_id}">Stop Branch</button>`
                 : ""
             }
           </div>`
@@ -258,13 +377,29 @@ function renderLeftPanelBody() {
         .join("")
     : `<div class="mono">No active team hand-offs. Use "/delegate &lt;goal&gt;" in Chat.</div>`;
 
-  return [
-    renderFence("models", "Local Models (Ollama / llama)", `${state.slots.length}`, modelsHtml),
-    renderFence("projects", "Native Projects", `${state.projects.length}`, projHtml),
+  const hud = state.drive.hud || { active: false, halted: false };
+  const driveBadge = hud.active ? "HUD ON" : hud.halted ? "HALTED" : "SAFE";
+
+  const cardsHtml = [
+    renderFence("bots", "Bots", `${state.bots.length || 1}`, botsBody),
+    renderFence("projects", "Projects", `${state.projectEntries.length}`, projectsBody),
     renderFence("gpus", "Dual-GPU VRAM Deck", `${state.gpus.devices.length} GPUs`, gpuHtml),
-    renderFence("skydive", "Local Skydive (Drive)", hud.active ? "ACTIVE" : "SAFE", driveHtml),
     renderFence("inbox", "Team Inbox & Branches", `${state.inbox.length}`, inboxHtml),
   ].join("");
+
+  return `
+    <div class="sidebar-cards">${cardsHtml}</div>
+    <div class="sidebar-dock">
+      ${renderPopoverHtml()}
+      <button type="button" class="btn btn-sm dock-btn ${state.openPopover === "skydive" ? "active" : ""}" data-toggle-popover="skydive">
+        <span>⚡ Local Skydive</span>
+        <span class="pill ${hud.active ? "pill-ok" : "pill-muted"}">${driveBadge}</span>
+      </button>
+      <button type="button" class="btn btn-sm dock-btn ${state.openPopover === "models" ? "active" : ""}" data-toggle-popover="models">
+        <span>⚙ Models (${state.slots.length})</span>
+      </button>
+    </div>
+  `;
 }
 
 function renderChatPanelBody() {
@@ -311,7 +446,7 @@ function renderChatPanelBody() {
     ? state.slots
         .map((s) => `<option value="${escapeHtml(s.slot.id)}" ${s.slot.id === state.activeSlot ? "selected" : ""}>${escapeHtml(s.slot.model_name)}</option>`)
         .join("")
-    : `<option value="">(click Discover Models)</option>`;
+    : `<option value="">(open Models dock)</option>`;
 
   const approvalBanner = state.pendingApproval
     ? `<div class="approval-bar">
@@ -395,9 +530,9 @@ function renderStagePanelBody() {
         </div>
         <div class="mono">Checkpoints: ${escapeHtml(ckpts)} · Critic: ${escapeHtml(critic)}</div>
         <form id="studio-form" style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
-          <input id="studio-prompt" class="btn-sm" style="background:rgba(15,23,42,.9);color:var(--text);border:1px solid var(--border);border-radius:6px" placeholder="Concept art brief (e.g. bioluminescent cybernetic cat workshop)..." required />
+          <input id="studio-prompt" class="filter-input" placeholder="Concept art brief (e.g. bioluminescent cybernetic cat workshop)..." required />
           <div class="card-row">
-            <input id="studio-style" class="btn-sm" style="flex:1;background:rgba(15,23,42,.9);color:var(--text);border:1px solid var(--border);border-radius:6px" value="painterly concept art, dramatic volumetric lighting" />
+            <input id="studio-style" class="filter-input" style="flex:1" value="painterly concept art, dramatic volumetric lighting" />
             <select id="studio-rounds" class="btn btn-sm">
               <option value="1" selected>1 round</option>
               <option value="2">2 rounds</option>
@@ -453,9 +588,9 @@ function renderStagePanelBody() {
 }
 
 const PANEL_META = {
-  left_sidebar: { title: "Fences Workspace", icon: "⊞", render: renderLeftPanelBody },
-  chat: { title: "Team Chat Stream", icon: "◈", render: renderChatPanelBody },
-  artifact_stage: { title: "Artifact & Simulator Stage", icon: "◧", render: renderStagePanelBody },
+  left_sidebar: { title: "Workspace", icon: "⊞", bodyClass: "sidebar-layout", render: renderLeftPanelBody },
+  chat: { title: "Team Chat Stream", icon: "◈", bodyClass: "", render: renderChatPanelBody },
+  artifact_stage: { title: "Artifact & Simulator Stage", icon: "◧", bodyClass: "", render: renderStagePanelBody },
 };
 
 function renderWorkspace() {
@@ -472,7 +607,7 @@ function renderWorkspace() {
           <span class="panel-title"><span>${meta.icon}</span> ${meta.title}</span>
           <span class="mono">slot ${idx + 1} · drag to swap</span>
         </div>
-        <div class="panel-body">${meta.render()}</div>
+        <div class="panel-body ${meta.bodyClass}">${meta.render()}</div>
       </section>
     `;
     if (idx < 2) {
@@ -484,6 +619,23 @@ function renderWorkspace() {
   const chatStream = document.getElementById("chat-stream");
   if (chatStream) chatStream.scrollTop = chatStream.scrollHeight;
   bindWorkspaceEvents();
+}
+
+async function openProjectFolder(name, rootPath) {
+  const res = await api("/rpc/v1/projects", {
+    method: "POST",
+    body: JSON.stringify({
+      name,
+      root_path: rootPath,
+      doc_standard: {
+        standard_name: "VaultCodex-STE",
+        spec_rel_path: "docs/SPEC.md",
+        index_rel_path: "docs/INDEX.md",
+        enforce_ste: true,
+      },
+    }),
+  });
+  return res.project;
 }
 
 async function loadActiveBotThread() {
@@ -529,6 +681,81 @@ async function runStudioConcept(promptGoal, styleNotes, maxIterations) {
     state.producingStudio = false;
     renderWorkspace();
   }
+}
+
+function bindBotRowEvents() {
+  document.querySelectorAll("[data-select-bot]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      state.activeBot = btn.dataset.selectBot;
+      state.activeThreadId = null;
+      await loadActiveBotThread();
+      renderWorkspace();
+    });
+  });
+}
+
+function bindProjectRowEvents() {
+  document.querySelectorAll("[data-toggle-project]").forEach((head) => {
+    head.addEventListener("click", () => {
+      const path = head.dataset.toggleProject;
+      if (state.expandedProjects.has(path)) state.expandedProjects.delete(path);
+      else state.expandedProjects.add(path);
+      const box = document.getElementById("projects-list-container");
+      if (box) {
+        box.innerHTML = renderProjectsListHtml();
+        bindProjectRowEvents();
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-open-folder-path]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await openProjectFolder(btn.dataset.openFolderName, btn.dataset.openFolderPath);
+        await refreshAll();
+      } catch (e) {
+        logStage("err", "Open project failed: " + e.message);
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-owner-proj]").forEach((cb) => {
+    cb.addEventListener("change", async () => {
+      let pid = cb.dataset.ownerProj;
+      const owner = { kind: cb.dataset.ownerKind, id: cb.dataset.ownerId };
+      try {
+        if (!pid) {
+          const opened = await openProjectFolder(cb.dataset.ownerName, cb.dataset.ownerPath);
+          pid = opened.project_id;
+        }
+        await api(`/rpc/v1/projects/${pid}/owners`, {
+          method: "POST",
+          body: JSON.stringify({ owner, assigned: cb.checked }),
+        });
+        await refreshAll();
+      } catch (e) {
+        logStage("err", e.message);
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-add-task]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const pid = btn.dataset.addTask;
+      const input = document.querySelector(`[data-task-input="${pid}"]`);
+      if (!input || !input.value.trim()) return;
+      try {
+        await api(`/rpc/v1/projects/${pid}/tasks`, {
+          method: "POST",
+          body: JSON.stringify({ title: input.value.trim(), assigned_bot: state.activeBot }),
+        });
+        input.value = "";
+        await refreshAll();
+      } catch (e) {
+        logStage("err", e.message);
+      }
+    });
+  });
 }
 
 function bindWorkspaceEvents() {
@@ -584,45 +811,68 @@ function bindWorkspaceEvents() {
   document.querySelectorAll("[data-toggle-fence]").forEach((el) => {
     el.addEventListener("click", () => {
       const id = el.dataset.toggleFence;
+      if (id === "inbox") state.inboxUserToggled = true;
       if (state.collapsedFences.has(id)) state.collapsedFences.delete(id);
       else state.collapsedFences.add(id);
       renderWorkspace();
     });
   });
 
-  document.querySelectorAll("[data-owner-proj]").forEach((cb) => {
-    cb.addEventListener("change", async () => {
-      const pid = cb.dataset.ownerProj;
-      const owner = { kind: cb.dataset.ownerKind, id: cb.dataset.ownerId };
-      try {
-        await api(`/rpc/v1/projects/${pid}/owners`, {
-          method: "POST",
-          body: JSON.stringify({ owner, assigned: cb.checked }),
-        });
-        await refreshAll();
-      } catch (e) {
-        logStage("err", e.message);
+  // Search filters update only the inner list DOM so typing keeps focus seamlessly.
+  const botFilterInput = document.getElementById("bot-filter-input");
+  if (botFilterInput) {
+    botFilterInput.addEventListener("input", () => {
+      state.botFilter = botFilterInput.value;
+      const box = document.getElementById("bots-list-container");
+      if (box) {
+        box.innerHTML = renderBotsListHtml();
+        bindBotRowEvents();
       }
+    });
+  }
+
+  const projFilterInput = document.getElementById("project-filter-input");
+  if (projFilterInput) {
+    projFilterInput.addEventListener("input", () => {
+      state.projectFilter = projFilterInput.value;
+      const box = document.getElementById("projects-list-container");
+      if (box) {
+        box.innerHTML = renderProjectsListHtml();
+        bindProjectRowEvents();
+      }
+    });
+  }
+
+  bindBotRowEvents();
+  bindProjectRowEvents();
+
+  // Pinned bottom dock pop-out toggles
+  document.querySelectorAll("[data-toggle-popover]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.togglePopover;
+      state.openPopover = state.openPopover === target ? null : target;
+      renderWorkspace();
+    });
+  });
+  document.querySelectorAll("[data-close-popover]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.openPopover = null;
+      renderWorkspace();
     });
   });
 
-  document.querySelectorAll("[data-add-task]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const pid = btn.dataset.addTask;
-      const input = document.querySelector(`[data-task-input="${pid}"]`);
-      if (!input || !input.value.trim()) return;
+  const discoverBtn = document.getElementById("btn-discover-models");
+  if (discoverBtn) {
+    discoverBtn.addEventListener("click", async () => {
       try {
-        await api(`/rpc/v1/projects/${pid}/tasks`, {
-          method: "POST",
-          body: JSON.stringify({ title: input.value.trim(), assigned_bot: state.activeBot }),
-        });
-        input.value = "";
+        const res = await api("/rpc/v1/infer/discover", { method: "POST", body: JSON.stringify({}) });
+        logStage("log", `Discovered ${res.discovered} local Ollama models from ${res.endpoint}.`);
         await refreshAll();
       } catch (e) {
-        logStage("err", e.message);
+        alert("Could not discover Ollama models: " + e.message);
       }
     });
-  });
+  }
 
   document.querySelectorAll("[data-stop-branch]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -818,14 +1068,14 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, slotsRes, botsRes, projects, inbox, audit, layoutRes, driveRes, assetsRes, studioH] =
+    const [health, bricks, gpus, slotsRes, botsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH] =
       await Promise.all([
         api("/api/health"),
         api("/api/bricks"),
         api("/rpc/v1/gpus"),
         api("/rpc/v1/infer/slots"),
         api("/rpc/v1/bots"),
-        api("/rpc/v1/projects"),
+        api("/rpc/v1/projects/folder"),
         api("/rpc/v1/team/inbox"),
         api("/rpc/v1/audit"),
         api("/rpc/v1/layout"),
@@ -846,8 +1096,14 @@ async function refreshAll() {
     if (state.bots.length && !state.bots.some((b) => b.bot_id === state.activeBot)) {
       state.activeBot = state.bots[0].bot_id;
     }
-    state.projects = projects.projects || [];
+    state.projectsDir = folderRes.projects_dir || "~/Projects";
+    state.projectEntries = folderRes.entries || [];
+    state.projects = state.projectEntries.filter((e) => e.saved && e.project).map((e) => e.project);
     state.inbox = inbox.items || [];
+    if (!state.inboxUserToggled) {
+      if (state.inbox.length > 0) state.collapsedFences.delete("inbox");
+      else state.collapsedFences.add("inbox");
+    }
     state.audit = audit.entries || [];
     state.drive = driveRes || state.drive;
     state.assets = assetsRes.assets || [];
@@ -879,16 +1135,6 @@ window.addEventListener("keydown", (e) => {
         .catch(() => {});
     }
     lastEscMs = now;
-  }
-});
-
-document.getElementById("btn-discover-models").addEventListener("click", async () => {
-  try {
-    const res = await api("/rpc/v1/infer/discover", { method: "POST", body: JSON.stringify({}) });
-    logStage("log", `Discovered ${res.discovered} local Ollama models from ${res.endpoint}.`);
-    await refreshAll();
-  } catch (e) {
-    alert("Could not discover Ollama models: " + e.message);
   }
 });
 
@@ -938,7 +1184,7 @@ document.getElementById("project-form").addEventListener("submit", async (e) => 
     e.target.reset();
     await refreshAll();
   } catch (err) {
-    alert("Could not save project: " + err.message);
+    alert("Could not open project: " + err.message);
   }
 });
 

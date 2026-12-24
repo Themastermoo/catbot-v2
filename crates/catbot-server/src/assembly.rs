@@ -3,6 +3,7 @@
 //! Binds every concrete brick implementation to its port trait, applies per-block SQLite
 //! migrations in dependency order, and starts bricks cleanly before any network door opens.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_team::SqliteAgentTeam;
@@ -339,6 +340,7 @@ pub struct AssembledHost {
     pub http_client: reqwest::Client,
     pub studio_endpoint: Mutex<String>,
     pub studio_key: Mutex<Option<String>>,
+    pub projects_dir: PathBuf,
     pub layout: Mutex<WorkspaceLayout>,
 }
 
@@ -427,6 +429,14 @@ impl AssembledHost {
         let studio_key = std::env::var("CATBOT_STUDIO_V2_KEY")
             .ok()
             .filter(|s| !s.is_empty());
+        let projects_dir = std::env::var("CATBOT_PROJECTS_DIR")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                PathBuf::from(home).join("Projects")
+            });
 
         // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
         let layout = ledger
@@ -490,6 +500,7 @@ impl AssembledHost {
             http_client,
             studio_endpoint: Mutex::new(studio_endpoint),
             studio_key: Mutex::new(studio_key),
+            projects_dir,
             layout: Mutex::new(layout),
         }))
     }
