@@ -39,6 +39,7 @@ use voice_engine::{
 };
 
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
+const BOARD_LAYOUT_SETTING_KEY: &str = "ui.board_layout_2d";
 const CLOUD_SLOTS_SETTING_KEY: &str = "cloud.provider_slots";
 const CHIEF_BOT_SETTING_KEY: &str = "ui.chief_bot_id";
 
@@ -658,6 +659,25 @@ impl AssembledHost {
             .map_err(|e| e.to_string())?;
         *self.layout.lock().unwrap() = layout;
         Ok(())
+    }
+
+    pub fn get_board_layout(&self) -> Option<serde_json::Value> {
+        self.ledger
+            .lock()
+            .unwrap()
+            .get_setting(BOARD_LAYOUT_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    }
+
+    pub fn save_board_layout(&self, board: &serde_json::Value) -> Result<(), String> {
+        let json = serde_json::to_string(board).map_err(|e| e.to_string())?;
+        self.ledger
+            .lock()
+            .unwrap()
+            .set_setting(BOARD_LAYOUT_SETTING_KEY, &json)
+            .map_err(|e| e.to_string())
     }
 
     pub fn save_cloud_slot(&self, cfg: CloudProviderConfig) -> Result<Vec<CloudProviderConfig>, String> {

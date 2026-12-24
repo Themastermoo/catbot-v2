@@ -58,7 +58,7 @@ mod tests {
         assert!(INDEX_HTML.contains("Catbot V2"));
         assert!(STYLE_CSS.contains(".fence"));
         assert!(MASCOTS_CSS.contains(".catbot-mark"));
-        assert!(APP_JS.contains("/rpc/v1/layout"));
+        assert!(APP_JS.contains("/rpc/v1/board"));
         assert!(APP_JS.contains("sandbox=\"allow-scripts\""));
         assert!(mark_asset("marklife_head_base_64.png").is_some());
         assert!(mark_asset("dog/marklife_full_gloss_256.png").is_some());

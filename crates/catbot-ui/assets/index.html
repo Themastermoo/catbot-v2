@@ -28,11 +28,14 @@
     </div>
   </header>
 
-  <main id="workspace-grid" class="workspace-grid" aria-label="Swappable 3-panel workspace">
-    <!-- Panels are dynamically ordered and sized from /rpc/v1/layout -->
+  <main id="workspace-grid" class="workspace-grid" aria-label="2D configurable dockable workspace">
+    <!-- 2D columns and dockable Fences boxes rendered dynamically from /rpc/v1/board -->
   </main>
 
+  <footer id="app-dockbar" class="app-dockbar" aria-label="Quick tools dock"></footer>
+
   <div id="resize-hud" class="resize-hud hidden" aria-hidden="true"></div>
+  <div id="drag-ghost" class="drag-ghost hidden" aria-hidden="true"></div>
 
   <!-- Open Project Modal -->
   <div id="project-modal" class="modal hidden" role="dialog" aria-modal="true">

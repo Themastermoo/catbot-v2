@@ -271,16 +271,79 @@ function initMascotEngines() {
 }
 
 const DEFAULT_TEAMS = ["studio", "headquarters"];
+const ALL_WIDGET_IDS = ["chief", "bots", "projects", "gpus", "inbox", "chat", "stage"];
+
+function createDefaultBoard() {
+  return {
+    columns: [
+      {
+        width: 0.27,
+        widgets: [
+          { id: "chief", weight: 0.16, collapsed: false },
+          { id: "bots", weight: 0.48, collapsed: false },
+          { id: "projects", weight: 0.36, collapsed: false },
+          { id: "gpus", weight: 0.16, collapsed: true },
+          { id: "inbox", weight: 0.14, collapsed: true },
+        ],
+      },
+      { width: 0.39, widgets: [{ id: "chat", weight: 1, collapsed: false }] },
+      { width: 0.34, widgets: [{ id: "stage", weight: 1, collapsed: false }] },
+    ],
+  };
+}
+
+function normalizeBoard(raw) {
+  const seen = new Set();
+  const cols = [];
+  if (raw && Array.isArray(raw.columns)) {
+    for (const c of raw.columns) {
+      if (!c || !Array.isArray(c.widgets)) continue;
+      const widgets = [];
+      for (const w of c.widgets) {
+        const id = typeof w === "string" ? w : w && w.id;
+        if (!id || !ALL_WIDGET_IDS.includes(id) || seen.has(id)) continue;
+        seen.add(id);
+        widgets.push({
+          id,
+          weight: Math.max(0.08, Number(w && w.weight) || 0.3),
+          collapsed: Boolean(w && w.collapsed),
+        });
+      }
+      if (widgets.length) {
+        cols.push({ width: Math.max(0.12, Number(c.width) || 0.25), widgets });
+      }
+    }
+  }
+  if (!cols.length) return createDefaultBoard();
+  for (const id of ALL_WIDGET_IDS) {
+    if (!seen.has(id)) {
+      cols[0].widgets.push({ id, weight: 0.22, collapsed: id === "inbox" || id === "gpus" });
+    }
+  }
+  const sum = cols.reduce((acc, c) => acc + c.width, 0) || 1;
+  cols.forEach((c) => { c.width = c.width / sum; });
+  return { columns: cols };
+}
+
+function loadLocalBoard() {
+  try {
+    const s = localStorage.getItem("catbot_v2_board_2d");
+    if (s) return normalizeBoard(JSON.parse(s));
+  } catch (_) {}
+  return createDefaultBoard();
+}
 
 const state = {
   layout: { order: ["left_sidebar", "chat", "artifact_stage"], widths: [0.26, 0.39, 0.35] },
-  minimizedPanels: new Set(),
-  // Collapse Team Inbox by default when empty; Teams & Bots, Projects, and Dual-GPU stay expanded.
-  collapsedFences: new Set(["inbox"]),
+  board: loadLocalBoard(),
+  boardLoadedFromServer: false,
   collapsedTeams: new Set(),
   botViewMode: "teams", // "teams" | "all"
-  inboxUserToggled: false,
   openPopover: null, // "skydive" | "models" | "remote" | null
+  chatMode: "bot", // "bot" | "team"
+  activeTeamId: null,
+  activeTeamChannelId: null,
+  teamMessages: [],
   botFilter: "",
   projectFilter: "",
   expandedProjects: new Set(),
@@ -367,11 +430,139 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
-async function persistLayout() {
+async function persistBoard() {
   try {
-    await api("/rpc/v1/layout", { method: "PUT", body: JSON.stringify(state.layout) });
+    localStorage.setItem("catbot_v2_board_2d", JSON.stringify(state.board));
+  } catch (_) {}
+  try {
+    await api("/rpc/v1/board", { method: "PUT", body: JSON.stringify(state.board) });
   } catch (e) {
-    logStage("err", "Failed to save layout: " + e.message);
+    logStage("err", "Failed to save 2D board layout: " + e.message);
+  }
+}
+
+function findWidgetLocation(widgetId) {
+  for (let ci = 0; ci < state.board.columns.length; ci++) {
+    const col = state.board.columns[ci];
+    const wi = col.widgets.findIndex((w) => w.id === widgetId);
+    if (wi >= 0) return { colIdx: ci, widgetIdx: wi, widget: col.widgets[wi], col };
+  }
+  return null;
+}
+
+function ensureWidgetExpanded(widgetId) {
+  const loc = findWidgetLocation(widgetId);
+  if (loc && loc.widget.collapsed) {
+    loc.widget.collapsed = false;
+    persistBoard();
+  }
+}
+
+function moveWidgetToTarget(widgetId, target) {
+  const src = findWidgetLocation(widgetId);
+  if (!src || !target) return;
+
+  if (target.mode === "new-col") {
+    const [item] = src.col.widgets.splice(src.widgetIdx, 1);
+    item.collapsed = false;
+    item.weight = 1;
+    let insertAt = target.colIdx;
+    if (src.col.widgets.length === 0) {
+      state.board.columns.splice(src.colIdx, 1);
+      if (src.colIdx < insertAt) insertAt -= 1;
+    }
+    const n = state.board.columns.length + 1;
+    const newW = Math.max(0.18, Math.min(0.32, 1 / n));
+    state.board.columns.forEach((c) => { c.width *= 1 - newW; });
+    state.board.columns.splice(Math.max(0, Math.min(state.board.columns.length, insertAt)), 0, {
+      width: newW,
+      widgets: [item],
+    });
+    state.board = normalizeBoard(state.board);
+    renderWorkspace();
+    persistBoard();
+    return;
+  }
+
+  if (target.mode === "above" || target.mode === "below") {
+    const targetCol = state.board.columns[target.colIdx];
+    if (!targetCol) return;
+    if (target.colIdx === src.colIdx && target.widgetIdx === src.widgetIdx) return;
+    const [item] = src.col.widgets.splice(src.widgetIdx, 1);
+    let destIdx = target.widgetIdx;
+    if (src.colIdx === target.colIdx && src.widgetIdx < destIdx) destIdx -= 1;
+    if (target.mode === "below") destIdx += 1;
+    if (src.colIdx !== target.colIdx) {
+      item.collapsed = false;
+      item.weight = Math.max(0.25, 1 / (targetCol.widgets.length + 1));
+    }
+    targetCol.widgets.splice(Math.max(0, Math.min(targetCol.widgets.length, destIdx)), 0, item);
+    if (src.col.widgets.length === 0) {
+      state.board.columns.splice(src.colIdx, 1);
+    }
+    state.board = normalizeBoard(state.board);
+    renderWorkspace();
+    persistBoard();
+  }
+}
+
+function popWidgetToOwnColumn(widgetId) {
+  const loc = findWidgetLocation(widgetId);
+  if (!loc || loc.col.widgets.length <= 1) return;
+  moveWidgetToTarget(widgetId, { mode: "new-col", colIdx: loc.colIdx + 1 });
+}
+
+function moveWidgetDirection(widgetId, dir) {
+  const loc = findWidgetLocation(widgetId);
+  if (!loc) return;
+  if (dir === "up" && loc.widgetIdx > 0) {
+    const arr = loc.col.widgets;
+    [arr[loc.widgetIdx - 1], arr[loc.widgetIdx]] = [arr[loc.widgetIdx], arr[loc.widgetIdx - 1]];
+    renderWorkspace();
+    persistBoard();
+    return;
+  }
+  if (dir === "down" && loc.widgetIdx < loc.col.widgets.length - 1) {
+    const arr = loc.col.widgets;
+    [arr[loc.widgetIdx], arr[loc.widgetIdx + 1]] = [arr[loc.widgetIdx + 1], arr[loc.widgetIdx]];
+    renderWorkspace();
+    persistBoard();
+    return;
+  }
+  if (dir === "left") {
+    if (loc.colIdx > 0) {
+      if (loc.col.widgets.length === 1 && state.board.columns[loc.colIdx - 1].widgets.length === 1) {
+        [state.board.columns[loc.colIdx - 1], state.board.columns[loc.colIdx]] = [
+          state.board.columns[loc.colIdx],
+          state.board.columns[loc.colIdx - 1],
+        ];
+        renderWorkspace();
+        persistBoard();
+      } else {
+        const prevCol = state.board.columns[loc.colIdx - 1];
+        moveWidgetToTarget(widgetId, { mode: "below", colIdx: loc.colIdx - 1, widgetIdx: prevCol.widgets.length - 1 });
+      }
+    } else if (loc.col.widgets.length > 1) {
+      moveWidgetToTarget(widgetId, { mode: "new-col", colIdx: 0 });
+    }
+    return;
+  }
+  if (dir === "right") {
+    if (loc.colIdx < state.board.columns.length - 1) {
+      if (loc.col.widgets.length === 1 && state.board.columns[loc.colIdx + 1].widgets.length === 1) {
+        [state.board.columns[loc.colIdx], state.board.columns[loc.colIdx + 1]] = [
+          state.board.columns[loc.colIdx + 1],
+          state.board.columns[loc.colIdx],
+        ];
+        renderWorkspace();
+        persistBoard();
+      } else {
+        const nextCol = state.board.columns[loc.colIdx + 1];
+        moveWidgetToTarget(widgetId, { mode: "below", colIdx: loc.colIdx + 1, widgetIdx: nextCol.widgets.length - 1 });
+      }
+    } else if (loc.col.widgets.length > 1) {
+      moveWidgetToTarget(widgetId, { mode: "new-col", colIdx: state.board.columns.length });
+    }
   }
 }
 
@@ -391,34 +582,21 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function swapSlots(a, b) {
-  const o = state.layout.order;
-  [o[a], o[b]] = [o[b], o[a]];
-  renderWorkspace();
-  persistLayout();
-}
-
-function swapRoles(r1, r2) {
-  const i = state.layout.order.indexOf(r1);
-  const j = state.layout.order.indexOf(r2);
-  if (i >= 0 && j >= 0 && i !== j) swapSlots(i, j);
-}
-
-function renderFence(id, title, badge, innerHtml) {
-  const collapsed = state.collapsedFences.has(id) ? "collapsed" : "";
-  return `
-    <section class="fence ${collapsed}" data-fence="${id}">
-      <div class="fence-header" data-toggle-fence="${id}">
-        <span class="fence-title">${collapsed ? "▸" : "▾"} ${title}</span>
-        <span class="pill pill-muted">${badge}</span>
-      </div>
-      <div class="fence-content">${innerHtml}</div>
-    </section>
-  `;
+function swapColumnsWithWidgets(idA, idB) {
+  const a = findWidgetLocation(idA);
+  const b = findWidgetLocation(idB);
+  if (a && b && a.colIdx !== b.colIdx) {
+    [state.board.columns[a.colIdx], state.board.columns[b.colIdx]] = [
+      state.board.columns[b.colIdx],
+      state.board.columns[a.colIdx],
+    ];
+    renderWorkspace();
+    persistBoard();
+  }
 }
 
 function renderBotRowHtml(b, chiefBotId = null) {
-  const active = b.bot_id === state.activeBot ? "active" : "";
+  const active = state.chatMode === "bot" && b.bot_id === state.activeBot ? "active" : "";
   const hasTitle = Boolean(b.title && b.title.trim());
   const role = hasTitle ? b.title : `@${b.bot_id}`;
   const isChief = chiefBotId && b.bot_id === chiefBotId;
@@ -435,8 +613,7 @@ function renderBotRowHtml(b, chiefBotId = null) {
     </button>`;
 }
 
-function renderChiefOfStaffCard() {
-  const collapsed = state.collapsedFences.has("chief") ? "collapsed" : "";
+function renderChiefWidgetBody() {
   const chiefBot = state.chiefBotId
     ? state.bots.find((b) => b.bot_id === state.chiefBotId) || null
     : null;
@@ -451,7 +628,7 @@ function renderChiefOfStaffCard() {
 
   let innerHtml = "";
   if (chiefBot) {
-    const active = chiefBot.bot_id === state.activeBot ? "active" : "";
+    const active = state.chatMode === "bot" && chiefBot.bot_id === state.activeBot ? "active" : "";
     const botState = chiefBot.bot_id === state.activeBot && state.sendingChat ? "working" : "idle";
     const hop = chiefBot.bot_id === state.justRepliedBot;
     const engMeta = state.engines.find((e) => e.id === (chiefBot.engine_id || "ollama"));
@@ -471,7 +648,7 @@ function renderChiefOfStaffCard() {
   } else {
     innerHtml = `
       <div class="chief-empty">
-        <div class="mono">No Chief of Staff pinned up top yet.</div>
+        <div class="mono">No Chief of Staff pinned yet.</div>
         <div class="chief-picker-row">
           <select id="chief-bot-select" aria-label="Choose Chief of Staff">${botOpts}</select>
         </div>
@@ -486,15 +663,7 @@ function renderChiefOfStaffCard() {
       </div>`;
   }
 
-  return `
-    <section class="fence fence-chief ${collapsed}" data-fence="chief">
-      <div class="fence-header" data-toggle-fence="chief">
-        <span class="fence-title">${collapsed ? "▸" : "▾"} <span class="chief-star">★</span> Chief of Staff</span>
-        <button type="button" class="btn btn-sm" id="btn-toggle-chief-picker" title="Assign or swap Chief of Staff">${state.editingChief ? "Close" : "⇄ Change"}</button>
-      </div>
-      <div class="fence-content">${innerHtml}</div>
-    </section>
-  `;
+  return innerHtml;
 }
 
 function renderBotsListHtml() {
@@ -549,15 +718,17 @@ function renderBotsListHtml() {
     }
     if (q && !members.length && !(team.name || "").toLowerCase().includes(q)) continue;
     const collapsed = !q && state.collapsedTeams.has(team.team_id) ? "collapsed" : "";
+    const isTeamActive = state.chatMode === "team" && state.activeTeamId === team.team_id;
     const badgeColor = resolveColorHex(team.color || "teal");
     const chiefBot = team.chief_bot_id ? byId.get(team.chief_bot_id) || state.bots.find((x) => x.bot_id === team.chief_bot_id) : null;
     sections.push(`
       <div class="team-group ${collapsed}" data-team-group="${escapeHtml(team.team_id)}">
-        <div class="team-head" data-toggle-team="${escapeHtml(team.team_id)}">
-          <div class="team-head-left">
+        <div class="team-head ${isTeamActive ? "active" : ""}">
+          <button type="button" class="team-chevron-btn" data-toggle-team="${escapeHtml(team.team_id)}" title="${collapsed ? "Expand team members" : "Collapse team members"}">${collapsed ? "▸" : "▾"}</button>
+          <button type="button" class="team-open-btn" data-open-team-chat="${escapeHtml(team.team_id)}" title="Open ${escapeHtml(team.name)} Team Chat">
             <span class="team-badge" style="background:linear-gradient(150deg,color-mix(in srgb,${badgeColor} 80%,#fff),${badgeColor})">#</span>
-            <span class="team-name">${collapsed ? "▸" : "▾"} ${escapeHtml(team.name)}</span>
-          </div>
+            <span class="team-name">${escapeHtml(team.name)}</span>
+          </button>
           <span class="pill pill-muted" title="${chiefBot ? `Chief: ${escapeHtml(chiefBot.name)}` : ""}">${members.length}</span>
         </div>
         <div class="team-members">
@@ -796,26 +967,27 @@ function renderPopoverHtml() {
   return "";
 }
 
-function renderLeftPanelBody() {
-  // 1. Teams & Bots card (default V1-style Teams + animated Bots sidebar, resizable vertically)
-  const botsBody = `
+function renderBotsWidgetBody() {
+  return `
     <div class="card-row">
       <input id="bot-filter-input" class="filter-input" style="flex:1" type="text" placeholder="Filter teams or bots..." value="${escapeHtml(state.botFilter)}" />
       <button type="button" class="btn btn-sm ${state.botViewMode === "teams" ? "btn-accent" : ""}" id="btn-toggle-bot-view" title="Toggle Grouped by Team vs All Bots">${state.botViewMode === "teams" ? "Teams" : "All"}</button>
       <button type="button" class="btn btn-sm" id="btn-new-team" title="Create a new bot team">+ Team</button>
     </div>
-    <div id="bots-list-container" class="sidebar-scroll-list bots-list" title="Drag bottom-right corner to resize taller or shorter">${renderBotsListHtml()}</div>
+    <div id="bots-list-container" class="sidebar-scroll-list bots-list">${renderBotsListHtml()}</div>
   `;
+}
 
-  // 2. Projects card (reads ~/Projects folder read-only)
-  const projectsBody = `
+function renderProjectsWidgetBody() {
+  return `
     <div class="mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(state.projectsDir)}">${escapeHtml(state.projectsDir)}</div>
     <input id="project-filter-input" class="filter-input" type="text" placeholder="Filter projects..." value="${escapeHtml(state.projectFilter)}" />
     <div id="projects-list-container" class="sidebar-scroll-list projects-list projects-grid">${renderProjectsListHtml()}</div>
   `;
+}
 
-  // 3. Standalone Dual-GPU VRAM Deck card
-  const gpuHtml = state.gpus.devices.length
+function renderGpusWidgetBody() {
+  return state.gpus.devices.length
     ? state.gpus.devices
         .map((d) => {
           const used = state.gpus.leases
@@ -838,11 +1010,12 @@ function renderLeftPanelBody() {
         })
         .join("")
     : `<div class="mono">No GPUs detected.</div>`;
+}
 
-  // 4. Team Inbox & Branches card (collapsed by default when empty)
-  const inboxHtml = state.inbox.length
+function renderInboxWidgetBody() {
+  return state.inbox.length
     ? state.inbox
-        .slice(0, 6)
+        .slice(0, 8)
         .map(
           (i) => `
           <div class="card">
@@ -859,25 +1032,16 @@ function renderLeftPanelBody() {
         )
         .join("")
     : `<div class="mono">No active team hand-offs. Use "/delegate &lt;goal&gt;" in Chat.</div>`;
+}
 
+function renderDockBar() {
+  const dock = document.getElementById("app-dockbar");
+  if (!dock) return;
   const hud = state.drive.hud || { active: false, halted: false };
   const driveBadge = hud.active ? "HUD ON" : hud.halted ? "HALTED" : "SAFE";
-
-  const botsBadge = state.teams.length
-    ? `${state.teams.length} teams · ${state.bots.length || 1}`
-    : `${state.bots.length || 1}`;
-  const cardsHtml = [
-    renderChiefOfStaffCard(),
-    renderFence("bots", "Teams & Bots", botsBadge, botsBody),
-    renderFence("projects", "Projects", `${state.projectEntries.length}`, projectsBody),
-    renderFence("gpus", "Dual-GPU VRAM Deck", `${state.gpus.devices.length} GPUs`, gpuHtml),
-    renderFence("inbox", "Team Inbox & Branches", `${state.inbox.length}`, inboxHtml),
-  ].join("");
-
-  return `
-    <div class="sidebar-cards">${cardsHtml}</div>
-    <div class="sidebar-dock">
-      ${renderPopoverHtml()}
+  dock.innerHTML = `
+    ${renderPopoverHtml()}
+    <div class="dockbar-left">
       <button type="button" class="btn btn-sm dock-btn ${state.openPopover === "skydive" ? "active" : ""}" data-toggle-popover="skydive">
         <span>⚡ Skydive</span>
         <span class="pill ${hud.active ? "pill-ok" : "pill-muted"}">${driveBadge}</span>
@@ -889,7 +1053,71 @@ function renderLeftPanelBody() {
         <span>📡 Remote</span>
       </button>
     </div>
+    <span class="mono">Drag any box title bar to stack over/under or pop into its own column · Click any Team name for Team Chat</span>
   `;
+}
+
+function getTeamMembersList(team) {
+  if (!team) return [];
+  const memberIds = new Set(team.members || []);
+  const members = state.bots.filter((b) => memberIds.has(b.bot_id) || b.team_id === team.team_id);
+  if (team.chief_bot_id) {
+    members.sort((a, b) => (a.bot_id === team.chief_bot_id ? -1 : b.bot_id === team.chief_bot_id ? 1 : 0));
+  }
+  return members;
+}
+
+async function openTeamChat(teamId) {
+  const team = state.teams.find((t) => t.team_id === teamId);
+  if (!team) return;
+  state.chatMode = "team";
+  state.activeTeamId = team.team_id;
+  ensureWidgetExpanded("chat");
+
+  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const wantSlug = norm(team.team_id || team.name);
+  let channel = (state.channels || []).find((c) => norm(c.name) === wantSlug || norm(c.name) === norm(team.name));
+  if (!channel) {
+    try {
+      const created = await api("/rpc/v1/channels", {
+        method: "POST",
+        body: JSON.stringify({
+          name: team.name,
+          topic: team.instructions ? team.instructions.slice(0, 140) : `${team.name} Team Chat`,
+          burst_mode: true,
+        }),
+      });
+      channel = created.channel;
+      state.channels.push(channel);
+      for (const m of getTeamMembersList(team)) {
+        try {
+          await api(`/rpc/v1/channels/${encodeURIComponent(channel.id)}/members`, {
+            method: "POST",
+            body: JSON.stringify({ bot_id: m.bot_id }),
+          });
+        } catch (_) {}
+      }
+    } catch (e) {
+      logStage("err", "Could not initialize team channel: " + e.message);
+    }
+  }
+
+  state.activeTeamChannelId = channel ? channel.id : null;
+  await loadActiveTeamMessages();
+  renderWorkspace();
+}
+
+async function loadActiveTeamMessages() {
+  if (!state.activeTeamChannelId) {
+    state.teamMessages = [];
+    return;
+  }
+  try {
+    const res = await api(`/rpc/v1/channels/${encodeURIComponent(state.activeTeamChannelId)}/messages`);
+    state.teamMessages = res.messages || [];
+  } catch (e) {
+    logStage("err", "Team Chat load failed: " + e.message);
+  }
 }
 
 let activeAudio = null;
@@ -948,6 +1176,66 @@ async function interruptVoice() {
 }
 
 function renderChatPanelBody() {
+  if (state.chatMode === "team" && state.activeTeamId) {
+    const team = state.teams.find((t) => t.team_id === state.activeTeamId);
+    if (team) {
+      const members = getTeamMembersList(team);
+      const badgeColor = resolveColorHex(team.color || "teal");
+      const chiefBot = team.chief_bot_id ? members.find((b) => b.bot_id === team.chief_bot_id) : members[0];
+      const memberChips = members
+        .map((m) => `
+          <button type="button" class="team-member-chip" data-select-bot="${escapeHtml(m.bot_id)}" title="Open 1-on-1 Bot Chat with ${escapeHtml(m.name || m.bot_id)}">
+            ${renderBotMark(m, 18, "idle", false)}
+            <span>${escapeHtml(m.name || m.bot_id)}${team.chief_bot_id === m.bot_id ? `<span class="chief-star"> ★</span>` : ""}</span>
+          </button>`)
+        .join("");
+
+      const teamMsgs = state.teamMessages.length
+        ? state.teamMessages
+            .map((m) => {
+              const isUser = !m.sender_is_bot;
+              const senderBot = !isUser ? state.bots.find((b) => b.bot_id === m.sender_id) : null;
+              const avatarHtml = senderBot
+                ? `<span class="catbot-mark-wrap">${renderBotMark(senderBot, 22, "idle", false)}</span>`
+                : "";
+              const senderName = isUser ? "You" : (senderBot ? senderBot.name : `@${m.sender_id}`);
+              return `
+                <div class="msg ${isUser ? "msg-user" : "msg-bot"}" ${senderBot ? `data-cat-follow="1"` : ""}>
+                  <div class="msg-meta">
+                    ${avatarHtml}
+                    <strong>${escapeHtml(senderName)}</strong>
+                    ${m.created_at ? `<span class="mono">${escapeHtml(String(m.created_at).slice(11, 16))}</span>` : ""}
+                  </div>
+                  <div style="white-space:pre-wrap">${escapeHtml(m.body || "")}</div>
+                </div>`;
+            })
+            .join("")
+        : `<div class="mono">Team Chat ready for <b>#${escapeHtml(team.name)}</b> (${members.length} members · Burst Mode enabled). Post a message for the team or @mention a specific member!</div>`;
+
+      return `
+        <div class="chat-bot-banner">
+          <span class="team-badge" style="width:36px;height:36px;font-size:17px;border-radius:10px;background:linear-gradient(150deg,color-mix(in srgb,${badgeColor} 80%,#fff),${badgeColor})">#</span>
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <strong style="font-size:13.5px">${escapeHtml(team.name)}</strong>
+              <span class="pill pill-ok">Team Chat · Burst Mode</span>
+              ${chiefBot ? `<span class="pill pill-muted">★ Lead: ${escapeHtml(chiefBot.name || chiefBot.bot_id)}</span>` : ""}
+            </div>
+            <div class="team-members-strip">${memberChips || `<span class="mono">No members assigned yet</span>`}</div>
+          </div>
+        </div>
+        ${state.liveToolStatus ? `<div class="mono" style="padding:2px 4px;color:var(--accent)">⚙ ${escapeHtml(state.liveToolStatus)}</div>` : ""}
+        <div id="chat-stream" class="chat-stream">${teamMsgs}</div>
+        <form id="team-chat-form" class="composer">
+          <div class="composer-row">
+            <input id="team-chat-input" type="text" ${state.sendingChat ? "disabled" : ""} placeholder="${state.sendingChat ? `Team ${team.name} responding...` : `Message #${team.name} team (or @mention a member)...`}" />
+            <button type="submit" class="btn btn-accent" ${state.sendingChat ? "disabled" : ""}>Send</button>
+          </div>
+        </form>
+      `;
+    }
+  }
+
   const activeBotObj =
     state.bots.find((b) => b.bot_id === state.activeBot) ||
     { bot_id: state.activeBot, name: state.activeBot, title: "", color: "teal", mark: "cat-head" };
@@ -1342,47 +1630,123 @@ function renderStagePanelBody() {
   return `${tabs}<div style="display:flex;flex-direction:column;gap:7px">${auditRows}</div>`;
 }
 
-const PANEL_META = {
-  left_sidebar: { title: "Workspace", icon: "⊞", bodyClass: "sidebar-layout", render: renderLeftPanelBody },
-  chat: { title: "Team Chat Stream", icon: "◈", bodyClass: "", render: renderChatPanelBody },
-  artifact_stage: { title: "Artifact & Simulator Stage", icon: "◧", bodyClass: "", render: renderStagePanelBody },
+const WIDGET_META = {
+  chief: {
+    icon: "★",
+    title: () => "Chief of Staff",
+    badge: () => "",
+    extraHeaderHtml: () =>
+      `<button type="button" class="btn btn-sm" id="btn-toggle-chief-picker" title="Assign or swap Chief of Staff">${state.editingChief ? "Close" : "⇄"}</button>`,
+    render: renderChiefWidgetBody,
+  },
+  bots: {
+    icon: "🐾",
+    title: () => "Teams & Bots",
+    badge: () => (state.teams.length ? `${state.teams.length} · ${state.bots.length || 1}` : `${state.bots.length || 1}`),
+    render: renderBotsWidgetBody,
+  },
+  projects: {
+    icon: "📁",
+    title: () => "Projects",
+    badge: () => `${state.projectEntries.length}`,
+    render: renderProjectsWidgetBody,
+  },
+  gpus: {
+    icon: "⚡",
+    title: () => "Dual-GPU VRAM Deck",
+    badge: () => `${state.gpus.devices.length} GPUs`,
+    render: renderGpusWidgetBody,
+  },
+  inbox: {
+    icon: "📥",
+    title: () => "Team Inbox & Branches",
+    badge: () => `${state.inbox.length}`,
+    render: renderInboxWidgetBody,
+  },
+  chat: {
+    icon: "◈",
+    title: () => (state.chatMode === "team" ? "Team Chat" : "Bot Chat"),
+    badge: () => {
+      if (state.chatMode === "team" && state.activeTeamId) {
+        const t = state.teams.find((x) => x.team_id === state.activeTeamId);
+        return t ? `#${t.name}` : "";
+      }
+      const b = state.bots.find((x) => x.bot_id === state.activeBot);
+      return b ? `@${b.bot_id}` : "";
+    },
+    render: renderChatPanelBody,
+  },
+  stage: {
+    icon: "◧",
+    title: () => "Artifact & Simulator Stage",
+    badge: () => "",
+    render: renderStagePanelBody,
+  },
 };
 
 function renderWorkspace() {
+  state.board = normalizeBoard(state.board);
   const grid = document.getElementById("workspace-grid");
-  const { order, widths } = state.layout;
-  const openIndices = order.map((r, i) => (state.minimizedPanels.has(r) ? -1 : i)).filter((i) => i >= 0);
-  const openWeightSum = openIndices.reduce((acc, i) => acc + widths[i], 0) || 1;
+  const cols = state.board.columns;
+  const resizerReserve = Math.max(0, cols.length - 1) * 12;
   let html = "";
 
-  order.forEach((role, idx) => {
-    const meta = PANEL_META[role];
-    const minimized = state.minimizedPanels.has(role);
-    const flexStyle = minimized
-      ? ""
-      : openIndices.length === 3
-        ? `flex: 0 0 calc(${(widths[idx] * 100).toFixed(2)}% - 8px)`
-        : `flex: ${(widths[idx] / openWeightSum).toFixed(4)} 1 0%`;
-    html += `
-      <section class="panel ${minimized ? "minimized" : ""}" data-panel-role="${role}" data-slot="${idx}" style="${flexStyle}">
-        <div class="panel-head" draggable="true" data-drag-role="${role}" title="${minimized ? "Click to restore panel" : "Drag header onto another panel to swap positions"}">
-          <span class="panel-title"><span>${meta.icon}</span> ${meta.title}</span>
-          <div class="panel-head-actions">
-            <button type="button" class="icon-btn panel-move-btn" data-move-panel-left="${idx}" ${idx === 0 ? "disabled" : ""} title="Move panel left">←</button>
-            <button type="button" class="icon-btn panel-move-btn" data-move-panel-right="${idx}" ${idx === order.length - 1 ? "disabled" : ""} title="Move panel right">→</button>
-            <span class="mono panel-head-meta">${Math.round(widths[idx] * 100)}%</span>
-            <button type="button" class="icon-btn" data-minimize-panel="${role}" title="${minimized ? "Restore panel" : "Minimize panel to give others more room"}">${minimized ? "⊞" : "⊟"}</button>
+  cols.forEach((col, ci) => {
+    const colFlex = `flex: 0 0 calc(${(col.width * 100).toFixed(2)}% - ${(resizerReserve / cols.length).toFixed(2)}px)`;
+    const expanded = col.widgets.filter((w) => !w.collapsed);
+    const weightSum = expanded.reduce((acc, w) => acc + (w.weight || 0.25), 0) || 1;
+    let colInner = "";
+
+    col.widgets.forEach((w, wi) => {
+      const meta = WIDGET_META[w.id];
+      if (!meta) return;
+      const badgeText = meta.badge ? meta.badge() : "";
+      const extraHdr = meta.extraHeaderHtml ? meta.extraHeaderHtml() : "";
+      const styleStr = w.collapsed ? "" : `flex: ${((w.weight || 0.25) / weightSum).toFixed(4)} 1 0%`;
+      const canPop = col.widgets.length > 1;
+      const canUp = wi > 0;
+      const canDown = wi < col.widgets.length - 1;
+      const canLeft = ci > 0 || col.widgets.length > 1;
+      const canRight = ci < cols.length - 1 || col.widgets.length > 1;
+
+      colInner += `
+        <section class="panel widget-box ${w.collapsed ? "collapsed" : ""}" data-widget="${w.id}" data-col="${ci}" data-widx="${wi}" style="${styleStr}">
+          <div class="panel-head" data-drag-widget="${w.id}" title="Drag to stack over/under any box or drop on a side edge for its own column">
+            <span class="panel-title">
+              <span class="${w.id === "chief" ? "chief-star" : ""}">${meta.icon}</span>
+              <span>${escapeHtml(meta.title())}</span>
+              ${badgeText ? `<span class="pill pill-muted">${escapeHtml(badgeText)}</span>` : ""}
+            </span>
+            <div class="panel-head-actions">
+              ${extraHdr}
+              <button type="button" class="icon-btn panel-move-btn" data-move-widget="${w.id}" data-move-dir="left" ${canLeft ? "" : "disabled"} title="Move left / pop to left column">←</button>
+              ${col.widgets.length > 1 ? `<button type="button" class="icon-btn panel-move-btn" data-move-widget="${w.id}" data-move-dir="up" ${canUp ? "" : "disabled"} title="Move up">↑</button><button type="button" class="icon-btn panel-move-btn" data-move-widget="${w.id}" data-move-dir="down" ${canDown ? "" : "disabled"} title="Move down">↓</button>` : ""}
+              <button type="button" class="icon-btn panel-move-btn" data-move-widget="${w.id}" data-move-dir="right" ${canRight ? "" : "disabled"} title="Move right / pop to right column">→</button>
+              ${canPop ? `<button type="button" class="icon-btn panel-move-btn" data-pop-widget="${w.id}" title="Pop out into its own column">⧉</button>` : ""}
+              <button type="button" class="icon-btn panel-move-btn" data-collapse-widget="${w.id}" title="${w.collapsed ? "Expand box" : "Collapse box"}">${w.collapsed ? "▸" : "▾"}</button>
+            </div>
           </div>
-        </div>
-        <div class="panel-body ${meta.bodyClass}">${meta.render()}</div>
-      </section>
-    `;
-    if (idx < 2) {
-      html += `<div class="resizer" data-resize-left="${idx}" title="Drag to resize windows · Double-click to equalize"></div>`;
+          <div class="panel-body">${meta.render()}</div>
+        </section>`;
+
+      if (wi < col.widgets.length - 1) {
+        const nextW = col.widgets[wi + 1];
+        if (!w.collapsed && !nextW.collapsed) {
+          colInner += `<div class="h-resizer" data-h-resize-col="${ci}" data-h-resize-top="${wi}" title="Drag to resize box height"></div>`;
+        } else {
+          colInner += `<div class="widget-gap"></div>`;
+        }
+      }
+    });
+
+    html += `<div class="board-col" data-col-idx="${ci}" style="${colFlex}">${colInner}</div>`;
+    if (ci < cols.length - 1) {
+      html += `<div class="resizer" data-resize-left="${ci}" title="Drag to resize column width · Double-click to equalize"></div>`;
     }
   });
 
   grid.innerHTML = html;
+  renderDockBar();
   const chatStream = document.getElementById("chat-stream");
   if (chatStream) chatStream.scrollTop = chatStream.scrollHeight;
   bindWorkspaceEvents();
@@ -1453,9 +1817,12 @@ async function runStudioConcept(promptGoal, styleNotes, maxIterations) {
 }
 
 function bindBotRowEvents() {
-  document.querySelectorAll("[data-toggle-team]").forEach((head) => {
-    head.addEventListener("click", () => {
-      const tid = head.dataset.toggleTeam;
+  document.querySelectorAll("[data-toggle-team]").forEach((btn) => {
+    if (btn.dataset.boundToggleTeam) return;
+    btn.dataset.boundToggleTeam = "1";
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const tid = btn.dataset.toggleTeam;
       if (state.collapsedTeams.has(tid)) state.collapsedTeams.delete(tid);
       else state.collapsedTeams.add(tid);
       const box = document.getElementById("bots-list-container");
@@ -1467,12 +1834,22 @@ function bindBotRowEvents() {
     });
   });
 
+  document.querySelectorAll("[data-open-team-chat]").forEach((btn) => {
+    if (btn.dataset.boundOpenTeam) return;
+    btn.dataset.boundOpenTeam = "1";
+    btn.addEventListener("click", async () => {
+      await openTeamChat(btn.dataset.openTeamChat);
+    });
+  });
+
   document.querySelectorAll("[data-select-bot]").forEach((btn) => {
     if (btn.dataset.boundSelect) return;
     btn.dataset.boundSelect = "1";
     btn.addEventListener("click", async () => {
+      state.chatMode = "bot";
       state.activeBot = btn.dataset.selectBot;
       state.activeThreadId = null;
+      ensureWidgetExpanded("chat");
       await loadActiveBotThread();
       renderWorkspace();
     });
@@ -1544,86 +1921,167 @@ function bindProjectRowEvents() {
 }
 
 function bindWorkspaceEvents() {
-  document.querySelectorAll("[data-drag-role]").forEach((head) => {
-    head.addEventListener("dragstart", () => { state.dragPanelRole = head.dataset.dragRole; });
-  });
-  document.querySelectorAll(".panel").forEach((panel) => {
-    panel.addEventListener("dragover", (e) => { e.preventDefault(); panel.classList.add("drag-over"); });
-    panel.addEventListener("dragleave", () => panel.classList.remove("drag-over"));
-    panel.addEventListener("drop", (e) => {
-      e.preventDefault();
-      panel.classList.remove("drag-over");
-      const target = panel.dataset.panelRole;
-      if (state.dragPanelRole && target && state.dragPanelRole !== target) {
-        swapRoles(state.dragPanelRole, target);
-      }
-      state.dragPanelRole = null;
+  const ghost = document.getElementById("drag-ghost");
+  const clearDropMarks = () => {
+    document.querySelectorAll(".drop-above,.drop-below,.drop-col-left,.drop-col-right,.dragging-source").forEach((el) => {
+      el.classList.remove("drop-above", "drop-below", "drop-col-left", "drop-col-right", "dragging-source");
+    });
+  };
+
+  // True 2D pointer-based drag-and-drop (reliable in WebKitGTK even over iframes)
+  document.querySelectorAll("[data-drag-widget]").forEach((head) => {
+    head.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || ev.target.closest("button,select,input,a")) return;
+      const widgetId = head.dataset.dragWidget;
+      const meta = WIDGET_META[widgetId];
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      let dragging = false;
+      let currentTarget = null;
+
+      const computeTarget = (x, y) => {
+        const colEls = Array.from(document.querySelectorAll(".board-col"));
+        if (!colEls.length) return null;
+        const firstRect = colEls[0].getBoundingClientRect();
+        const lastRect = colEls[colEls.length - 1].getBoundingClientRect();
+        if (x <= firstRect.left + 18) {
+          return { mode: "new-col", colIdx: 0, el: colEls[0], cls: "drop-col-left", label: "New Column (Left)" };
+        }
+        if (x >= lastRect.right - 18) {
+          return { mode: "new-col", colIdx: colEls.length, el: colEls[colEls.length - 1], cls: "drop-col-right", label: "New Column (Right)" };
+        }
+        for (const colEl of colEls) {
+          const cr = colEl.getBoundingClientRect();
+          const ci = Number(colEl.dataset.colIdx);
+          if (x < cr.left - 8 || x > cr.right + 8) continue;
+          const edge = Math.min(34, cr.width * 0.16);
+          if (x - cr.left < edge) {
+            return { mode: "new-col", colIdx: ci, el: colEl, cls: "drop-col-left", label: "New Column Here" };
+          }
+          if (cr.right - x < edge) {
+            return { mode: "new-col", colIdx: ci + 1, el: colEl, cls: "drop-col-right", label: "New Column Here" };
+          }
+          const boxes = Array.from(colEl.querySelectorAll(".widget-box"));
+          for (const box of boxes) {
+            const br = box.getBoundingClientRect();
+            const wi = Number(box.dataset.widx);
+            const targetId = box.dataset.widget;
+            if (y >= br.top - 10 && y <= br.bottom + 10) {
+              const targetTitle = WIDGET_META[targetId] ? WIDGET_META[targetId].title() : targetId;
+              if (y < br.top + br.height / 2) {
+                return { mode: "above", colIdx: ci, widgetIdx: wi, el: box, cls: "drop-above", label: `Above ${targetTitle}` };
+              }
+              return { mode: "below", colIdx: ci, widgetIdx: wi, el: box, cls: "drop-below", label: `Below ${targetTitle}` };
+            }
+          }
+          if (boxes.length) {
+            const lastBox = boxes[boxes.length - 1];
+            return { mode: "below", colIdx: ci, widgetIdx: boxes.length - 1, el: lastBox, cls: "drop-below", label: "Bottom of Column" };
+          }
+        }
+        return null;
+      };
+
+      const onMove = (m) => {
+        if (!dragging && Math.hypot(m.clientX - startX, m.clientY - startY) < 6) return;
+        if (!dragging) {
+          dragging = true;
+          document.body.classList.add("is-dragging");
+          const srcEl = document.querySelector(`.widget-box[data-widget="${widgetId}"]`);
+          if (srcEl) srcEl.classList.add("dragging-source");
+          if (ghost) ghost.classList.remove("hidden");
+        }
+        clearDropMarks();
+        const srcEl = document.querySelector(`.widget-box[data-widget="${widgetId}"]`);
+        if (srcEl) srcEl.classList.add("dragging-source");
+        currentTarget = computeTarget(m.clientX, m.clientY);
+        if (currentTarget && currentTarget.el) {
+          currentTarget.el.classList.add(currentTarget.cls);
+        }
+        if (ghost) {
+          ghost.style.left = `${m.clientX + 14}px`;
+          ghost.style.top = `${m.clientY + 14}px`;
+          ghost.textContent = `${meta ? meta.icon : "⊞"} ${meta ? meta.title() : widgetId}${currentTarget ? ` → ${currentTarget.label}` : ""}`;
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        if (dragging) {
+          document.body.classList.remove("is-dragging");
+          if (ghost) ghost.classList.add("hidden");
+          clearDropMarks();
+          if (currentTarget) moveWidgetToTarget(widgetId, currentTarget);
+        } else {
+          // Simple click on a collapsed box header expands it immediately.
+          const loc = findWidgetLocation(widgetId);
+          if (loc && loc.widget.collapsed) {
+            loc.widget.collapsed = false;
+            renderWorkspace();
+            persistBoard();
+          }
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     });
   });
 
-  document.querySelectorAll("[data-move-panel-left]").forEach((btn) => {
+  document.querySelectorAll("[data-move-widget]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const idx = Number(btn.dataset.movePanelLeft);
-      if (idx > 0) swapSlots(idx - 1, idx);
+      moveWidgetDirection(btn.dataset.moveWidget, btn.dataset.moveDir);
     });
   });
 
-  document.querySelectorAll("[data-move-panel-right]").forEach((btn) => {
+  document.querySelectorAll("[data-pop-widget]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const idx = Number(btn.dataset.movePanelRight);
-      if (idx < state.layout.order.length - 1) swapSlots(idx, idx + 1);
+      popWidgetToOwnColumn(btn.dataset.popWidget);
     });
   });
 
-  document.querySelectorAll("[data-minimize-panel]").forEach((btn) => {
+  document.querySelectorAll("[data-collapse-widget]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const role = btn.dataset.minimizePanel;
-      if (state.minimizedPanels.has(role)) {
-        state.minimizedPanels.delete(role);
-      } else if (state.minimizedPanels.size < 2) {
-        state.minimizedPanels.add(role);
-      }
-      renderWorkspace();
-    });
-  });
-
-  document.querySelectorAll(".panel.minimized .panel-head").forEach((head) => {
-    head.addEventListener("click", () => {
-      const role = head.dataset.dragRole;
-      if (role && state.minimizedPanels.has(role)) {
-        state.minimizedPanels.delete(role);
+      const loc = findWidgetLocation(btn.dataset.collapseWidget);
+      if (loc) {
+        loc.widget.collapsed = !loc.widget.collapsed;
         renderWorkspace();
+        persistBoard();
       }
     });
   });
 
   const resizeHud = document.getElementById("resize-hud");
-  const showResizeHud = () => {
+  const showResizeHud = (text) => {
     if (!resizeHud) return;
-    const p = state.layout.widths.map((w) => `${Math.round(w * 100)}%`).join("  |  ");
-    resizeHud.textContent = `Window widths: ${p}`;
+    resizeHud.textContent =
+      text || `Column widths: ${state.board.columns.map((c) => `${Math.round(c.width * 100)}%`).join("  |  ")}`;
     resizeHud.classList.remove("hidden");
   };
 
+  // Vertical column width resizers
   document.querySelectorAll(".resizer").forEach((bar) => {
     bar.addEventListener("dblclick", () => {
-      state.minimizedPanels.clear();
-      state.layout.widths = [0.3333, 0.3334, 0.3333];
+      const n = state.board.columns.length || 1;
+      state.board.columns.forEach((c) => { c.width = 1 / n; });
       renderWorkspace();
-      persistLayout();
+      persistBoard();
     });
 
     bar.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
-      state.minimizedPanels.clear();
       const leftIdx = Number(bar.dataset.resizeLeft);
       const rightIdx = leftIdx + 1;
       const startX = ev.clientX;
       const totalW = document.getElementById("workspace-grid").clientWidth || 1200;
-      const startWidths = [...state.layout.widths];
+      const startWidths = state.board.columns.map((c) => c.width);
+      const resizerReserve = Math.max(0, state.board.columns.length - 1) * 12;
       bar.classList.add("active");
       document.body.classList.add("is-resizing");
       try { bar.setPointerCapture(ev.pointerId); } catch (_) {}
@@ -1635,12 +2093,10 @@ function bindWorkspaceEvents() {
         let wR = startWidths[rightIdx] - dx;
         if (wL < 0.12) { wR -= 0.12 - wL; wL = 0.12; }
         if (wR < 0.12) { wL -= 0.12 - wR; wR = 0.12; }
-        state.layout.widths[leftIdx] = wL;
-        state.layout.widths[rightIdx] = wR;
-        document.querySelectorAll(".panel").forEach((p, i) => {
-          p.style.flex = `0 0 calc(${(state.layout.widths[i] * 100).toFixed(2)}% - 8px)`;
-          const badge = p.querySelector(".panel-head-meta");
-          if (badge) badge.textContent = `${Math.round(state.layout.widths[i] * 100)}%`;
+        state.board.columns[leftIdx].width = wL;
+        state.board.columns[rightIdx].width = wR;
+        document.querySelectorAll(".board-col").forEach((colEl, i) => {
+          colEl.style.flex = `0 0 calc(${(state.board.columns[i].width * 100).toFixed(2)}% - ${(resizerReserve / state.board.columns.length).toFixed(2)}px)`;
         });
         showResizeHud();
       };
@@ -1652,7 +2108,57 @@ function bindWorkspaceEvents() {
         bar.removeEventListener("pointermove", onMove);
         bar.removeEventListener("pointerup", onUp);
         bar.removeEventListener("pointercancel", onUp);
-        persistLayout();
+        persistBoard();
+      };
+      bar.addEventListener("pointermove", onMove);
+      bar.addEventListener("pointerup", onUp);
+      bar.addEventListener("pointercancel", onUp);
+    });
+  });
+
+  // Horizontal row height resizers between stacked boxes inside any column
+  document.querySelectorAll(".h-resizer").forEach((bar) => {
+    bar.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      const ci = Number(bar.dataset.hResizeCol);
+      const topIdx = Number(bar.dataset.hResizeTop);
+      const botIdx = topIdx + 1;
+      const col = state.board.columns[ci];
+      const colEl = document.querySelector(`.board-col[data-col-idx="${ci}"]`);
+      if (!col || !colEl) return;
+      const startY = ev.clientY;
+      const totalH = colEl.clientHeight || 600;
+      const expandedSum = col.widgets.filter((w) => !w.collapsed).reduce((a, w) => a + (w.weight || 0.25), 0) || 1;
+      const startTop = (col.widgets[topIdx].weight || 0.25) / expandedSum;
+      const startBot = (col.widgets[botIdx].weight || 0.25) / expandedSum;
+      bar.classList.add("active");
+      document.body.classList.add("is-resizing-row");
+      try { bar.setPointerCapture(ev.pointerId); } catch (_) {}
+      showResizeHud("Resizing stacked box heights...");
+
+      const onMove = (m) => {
+        const dy = (m.clientY - startY) / totalH;
+        let wT = startTop + dy;
+        let wB = startBot - dy;
+        if (wT < 0.1) { wB -= 0.1 - wT; wT = 0.1; }
+        if (wB < 0.1) { wT -= 0.1 - wB; wB = 0.1; }
+        col.widgets[topIdx].weight = wT * expandedSum;
+        col.widgets[botIdx].weight = wB * expandedSum;
+        const newSum = col.widgets.filter((w) => !w.collapsed).reduce((a, w) => a + (w.weight || 0.25), 0) || 1;
+        colEl.querySelectorAll(".widget-box:not(.collapsed)").forEach((box) => {
+          const wi = Number(box.dataset.widx);
+          box.style.flex = `${((col.widgets[wi].weight || 0.25) / newSum).toFixed(4)} 1 0%`;
+        });
+      };
+      const onUp = (u) => {
+        bar.classList.remove("active");
+        document.body.classList.remove("is-resizing-row");
+        if (resizeHud) resizeHud.classList.add("hidden");
+        try { bar.releasePointerCapture(u.pointerId); } catch (_) {}
+        bar.removeEventListener("pointermove", onMove);
+        bar.removeEventListener("pointerup", onUp);
+        bar.removeEventListener("pointercancel", onUp);
+        persistBoard();
       };
       bar.addEventListener("pointermove", onMove);
       bar.addEventListener("pointerup", onUp);
@@ -1687,7 +2193,7 @@ function bindWorkspaceEvents() {
   if (toggleChiefBtn) {
     toggleChiefBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      state.collapsedFences.delete("chief");
+      ensureWidgetExpanded("chief");
       state.editingChief = !state.editingChief;
       renderWorkspace();
     });
@@ -1718,16 +2224,6 @@ function bindWorkspaceEvents() {
       }
     });
   }
-
-  document.querySelectorAll("[data-toggle-fence]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const id = el.dataset.toggleFence;
-      if (id === "inbox") state.inboxUserToggled = true;
-      if (state.collapsedFences.has(id)) state.collapsedFences.delete(id);
-      else state.collapsedFences.add(id);
-      renderWorkspace();
-    });
-  });
 
   // Search filters update only the inner list DOM so typing keeps focus seamlessly.
   const botFilterInput = document.getElementById("bot-filter-input");
@@ -1872,7 +2368,7 @@ function bindWorkspaceEvents() {
     });
   }
   const focusBtn = document.getElementById("btn-focus-stage");
-  if (focusBtn) focusBtn.addEventListener("click", () => swapRoles("chat", "artifact_stage"));
+  if (focusBtn) focusBtn.addEventListener("click", () => swapColumnsWithWidgets("chat", "stage"));
   const reloadSim = document.getElementById("btn-reload-sim");
   if (reloadSim) {
     reloadSim.addEventListener("click", () => {
@@ -1892,7 +2388,7 @@ function bindWorkspaceEvents() {
       state.activeStagePageSlug = btn.dataset.openStagePage;
       state.stageTab = "simulator";
       state.stageFrameNonce += 1;
-      state.minimizedPanels.delete("artifact_stage");
+      ensureWidgetExpanded("stage");
       renderWorkspace();
     });
   });
@@ -2124,6 +2620,52 @@ function bindWorkspaceEvents() {
     });
   }
 
+  const teamChatForm = document.getElementById("team-chat-form");
+  if (teamChatForm) {
+    teamChatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("team-chat-input");
+      const text = input.value.trim();
+      if (!text || state.sendingChat || !state.activeTeamChannelId) return;
+      input.value = "";
+      state.sendingChat = true;
+      state.teamMessages.push({ sender_id: "moo", sender_is_bot: false, body: text, created_at: new Date().toISOString() });
+      renderWorkspace();
+      try {
+        await api(`/rpc/v1/channels/${encodeURIComponent(state.activeTeamChannelId)}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ sender_id: "moo", sender_is_bot: false, body: text }),
+        });
+        const team = state.teams.find((t) => t.team_id === state.activeTeamId);
+        const members = getTeamMembersList(team);
+        const mention = members.find((m) => text.toLowerCase().includes(`@${m.bot_id.toLowerCase()}`));
+        const responder = mention || members.find((m) => team && m.bot_id === team.chief_bot_id) || members[0];
+        if (responder) {
+          const teamPrompt = `[Team Chat #${team ? team.name : state.activeTeamId} — Members: ${members.map((m) => `@${m.bot_id}`).join(", ")}]\nUser: ${text}`;
+          const replyRes = await api("/rpc/v1/chat/send", {
+            method: "POST",
+            body: JSON.stringify({ bot_id: responder.bot_id, text: teamPrompt }),
+          });
+          const replyText = replyRes && replyRes.outcome && replyRes.outcome.reply && replyRes.outcome.reply.content;
+          if (replyText) {
+            await api(`/rpc/v1/channels/${encodeURIComponent(state.activeTeamChannelId)}/messages`, {
+              method: "POST",
+              body: JSON.stringify({ sender_id: responder.bot_id, sender_is_bot: true, body: replyText }),
+            });
+          }
+        }
+        await loadActiveTeamMessages();
+        await refreshAll();
+      } catch (err) {
+        state.teamMessages.push({ sender_id: "system", sender_is_bot: true, body: "Error: " + err.message });
+      } finally {
+        state.sendingChat = false;
+        state.liveToolStatus = "";
+        renderWorkspace();
+      }
+    });
+  }
+
   const chatForm = document.getElementById("chat-form");
   if (chatForm) {
     chatForm.addEventListener("submit", async (e) => {
@@ -2192,7 +2734,7 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, slotsRes, botsRes, chiefRes, teamsRes, enginesRes, osCapRes, toolsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
+    const [health, bricks, gpus, slotsRes, botsRes, chiefRes, teamsRes, enginesRes, osCapRes, toolsRes, folderRes, inbox, audit, boardRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
       await Promise.all([
         api("/api/health"),
         api("/api/bricks"),
@@ -2207,7 +2749,7 @@ async function refreshAll() {
         api("/rpc/v1/projects/folder"),
         api("/rpc/v1/team/inbox"),
         api("/rpc/v1/audit"),
-        api("/rpc/v1/layout"),
+        api("/rpc/v1/board"),
         api("/rpc/v1/drive/status"),
         api("/rpc/v1/assets"),
         api("/rpc/v1/studio/health"),
@@ -2242,10 +2784,6 @@ async function refreshAll() {
     state.projectEntries = folderRes.entries || [];
     state.projects = state.projectEntries.filter((e) => e.saved && e.project).map((e) => e.project);
     state.inbox = inbox.items || [];
-    if (!state.inboxUserToggled) {
-      if (state.inbox.length > 0) state.collapsedFences.delete("inbox");
-      else state.collapsedFences.add("inbox");
-    }
     state.audit = audit.entries || [];
     state.drive = driveRes || state.drive;
     state.assets = assetsRes.assets || [];
@@ -2259,10 +2797,15 @@ async function refreshAll() {
     state.jobs = jobRes.jobs || [];
     state.cloudSlots = cloudRes.slots || [];
     document.body.classList.toggle("drive-active", Boolean(state.drive.hud && state.drive.hud.active));
-    if (layoutRes.layout && Array.isArray(layoutRes.layout.order)) {
-      state.layout = layoutRes.layout;
+    if (!state.boardLoadedFromServer && boardRes && boardRes.board) {
+      state.board = normalizeBoard(boardRes.board);
+      state.boardLoadedFromServer = true;
     }
-    await loadActiveBotThread();
+    if (state.chatMode === "team" && state.activeTeamChannelId) {
+      await loadActiveTeamMessages();
+    } else {
+      await loadActiveBotThread();
+    }
     renderWorkspace();
   } catch (e) {
     logStage("err", "Refresh failed: " + e.message);
@@ -2298,32 +2841,39 @@ document.getElementById("btn-import-v1").addEventListener("click", async () => {
   }
 });
 
-function applyWidthPreset(widths) {
-  state.minimizedPanels.clear();
-  state.layout.widths = widths;
+document.getElementById("btn-preset-equal").addEventListener("click", () => {
+  const n = state.board.columns.length || 1;
+  state.board.columns.forEach((c) => { c.width = 1 / n; });
   renderWorkspace();
-  persistLayout();
-}
-
-document.getElementById("btn-preset-equal").addEventListener("click", () => applyWidthPreset([0.3333, 0.3334, 0.3333]));
+  persistBoard();
+});
 document.getElementById("btn-preset-chat").addEventListener("click", () => {
-  const idx = state.layout.order.indexOf("chat");
-  const w = [0.22, 0.22, 0.22];
-  w[idx >= 0 ? idx : 1] = 0.56;
-  applyWidthPreset(w);
+  const loc = findWidgetLocation("chat");
+  const n = state.board.columns.length;
+  if (loc && n > 1) {
+    const rest = (1 - 0.54) / (n - 1);
+    state.board.columns.forEach((c, i) => { c.width = i === loc.colIdx ? 0.54 : rest; });
+    loc.widget.collapsed = false;
+    renderWorkspace();
+    persistBoard();
+  }
 });
 document.getElementById("btn-preset-stage").addEventListener("click", () => {
-  const idx = state.layout.order.indexOf("artifact_stage");
-  const w = [0.22, 0.22, 0.22];
-  w[idx >= 0 ? idx : 2] = 0.56;
-  applyWidthPreset(w);
+  const loc = findWidgetLocation("stage");
+  const n = state.board.columns.length;
+  if (loc && n > 1) {
+    const rest = (1 - 0.54) / (n - 1);
+    state.board.columns.forEach((c, i) => { c.width = i === loc.colIdx ? 0.54 : rest; });
+    loc.widget.collapsed = false;
+    renderWorkspace();
+    persistBoard();
+  }
 });
 
 document.getElementById("btn-reset-layout").addEventListener("click", () => {
-  state.minimizedPanels.clear();
-  state.layout = { order: ["left_sidebar", "chat", "artifact_stage"], widths: [0.26, 0.39, 0.35] };
+  state.board = createDefaultBoard();
   renderWorkspace();
-  persistLayout();
+  persistBoard();
 });
 
 const teamModal = document.getElementById("team-modal");

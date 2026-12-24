@@ -137,6 +137,7 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/devices/{id}/unpair", post(unpair_device))
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
+        .route("/rpc/v1/board", get(get_board_layout).put(put_board_layout))
         .route("/stream/v1/events", get(event_stream))
         .with_state(host)
         .layer(middleware::from_fn(home_door::guard))
@@ -207,6 +208,7 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/devices", get(list_devices))
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
+        .route("/rpc/v1/board", get(get_board_layout).put(put_board_layout))
         .route("/stream/v1/events", get(event_stream))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&host),
@@ -2394,6 +2396,21 @@ async fn put_layout(
     host.save_layout(layout.clone())
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "layout": layout })))
+}
+
+async fn get_board_layout(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "board": host.get_board_layout() }))
+}
+
+async fn put_board_layout(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(board): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    host.save_board_layout(&board)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "board": board })))
 }
 
 async fn event_stream(
