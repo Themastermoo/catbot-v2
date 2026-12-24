@@ -1,0 +1,12 @@
+/target/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.lock
+!Cargo.lock
+.env
+.env.*
+.DS_Store
+dist/
+scratch/

@@ -1,0 +1,12 @@
+[package]
+name = "catbot-foundation"
+description = "Thin Catbot V2 host skeleton: brick registry, dependency/cycle validation, typed event bus, and graceful lifecycle."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }

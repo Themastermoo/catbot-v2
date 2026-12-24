@@ -1,0 +1,11 @@
+[package]
+name = "approval-port"
+description = "Shared approval contracts (approval.check/v1): turn-scoped allow, budgeted runs, shell wrapper inspection, and prompt fencing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

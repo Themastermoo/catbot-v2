@@ -1,0 +1,11 @@
+[package]
+name = "gpu-lease"
+description = "Shared dual-GPU VRAM lease contract (gpu.lease/v1) and in-memory scheduler."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

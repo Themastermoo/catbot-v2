@@ -1,0 +1,13 @@
+[package]
+name = "asset-bus"
+description = "Shared cross-studio asset contract (asset.exchange/v1): SHA-256 verified artifact exchange and provenance."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

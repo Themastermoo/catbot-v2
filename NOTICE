@@ -1,0 +1,13 @@
+Catbot V2
+Copyright 2026 David Morrison (Themastermoo)
+
+This product is licensed under the Apache License, Version 2.0 (`LICENSE`).
+
+Architectural patterns and selected concepts draw from:
+- Catbot V1 (Apache-2.0)
+- OpenMausBot (Apache-2.0; excluding enterprise/ code and branding)
+- dominikbraun/antitype (Apache-2.0; OS-thread kill switch and blocked-app safety patterns)
+
+Out-of-process Studio expansions (such as Catbot Studio V2 under AGPL-3.0, or future
+3D/CAD Studios under GPL/LGPL) run as separate programs over loopback 127.0.0.1 and are
+never compiled into Catbot V2's Apache-2.0 binaries.

@@ -1,0 +1,44 @@
+# Catbot V2
+
+A **Local-Model-First**, modular Rust team-of-bots platform built on the **Foundation + Modular Rust Bricks** architecture.
+
+## Architecture
+
+Catbot V2 separates a thin host **Foundation** from independent, versioned **Rust + SQL Bricks**, and connects out-of-process **Studio Expansions** over a loopback (`127.0.0.1`) license firewall.
+
+| Layer | Path | Purpose |
+|---|---|---|
+| **Foundation** | `foundation/catbot-foundation` | Startup, brick registry (dependency & cycle checks), typed event bus, and graceful shutdown. Zero feature business logic. |
+| **Shared Bricks (`Apache-2.0`)** | `bricks/sql-ledger` | WAL SQLite pool and per-block `(block_id, revision)` transactional migration ledger. |
+| | `bricks/infer-port` | `infer.turn/v1` traits for local and cloud inference, VLM calls, grammar constraints, and token budgets. |
+| | `bricks/gpu-lease` | `gpu.lease/v1` dual-GPU VRAM scheduler, lease claims, and preemption coordination. |
+| | `bricks/team-port` | `team.envelope/v1` and `team.blackboard/v1` typed cross-bot delegation and shared plans. |
+| | `bricks/approval-port` | `approval.check/v1` turn-scoped and budgeted-run approvals plus untrusted-input fencing. |
+| | `bricks/asset-bus` | `asset.exchange/v1` SHA-256 verified cross-studio artifact catalog (`.png`, `.wav`, `.glb`, `.blend`, `.step`, `.stl`, workflows). |
+| | `bricks/comfy-graph` | `comfy.graph/v1` deterministic ComfyUI graph validator and copy-on-edit helper. |
+| | `bricks/catbot-connector-sdk` | `expansion.v2` out-of-process expansion manifest (`expansion.toml`), loopback headers, and tool contracts. |
+| **Binaries** | `crates/catbot-server` | Local loopback host server (`127.0.0.1:8788`). |
+| | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot serve`). |
+
+## Build and Test
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo run -p catbot-cli -- doctor
+cargo run -p catbot-cli -- bricks
+```
+
+## Specifications
+
+Living specifications (Simplified Technical English, ASD-STE100) live in `VaultCodex/20 Projects/Catbot/`:
+
+- `Catbot V2 Assessment.md`
+- `Catbot V2 Execution Plan.md`
+- `Catbot V2 Core Spec.md`
+- `Catbot V2 Teamwork and Computer Driving Spec.md`
+- `Catbot V2 Connectors and Studio V2 Spec.md`
+
+## Licensing
+
+Catbot V2 Core and all bricks in this workspace are licensed under **Apache-2.0** (`LICENSE`). No `GPL` or `AGPL` crate is permitted in this workspace's dependency graph; Studios (such as Catbot Studio V2 under `AGPL-3.0`) run out of process over `127.0.0.1`.

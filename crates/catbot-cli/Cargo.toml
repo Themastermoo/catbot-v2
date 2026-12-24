@@ -1,0 +1,15 @@
+[package]
+name = "catbot-cli"
+description = "Catbot V2 command-line interface: doctor, bricks, and serve."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "catbot"
+path = "src/main.rs"
+
+[dependencies]
+catbot-server = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }

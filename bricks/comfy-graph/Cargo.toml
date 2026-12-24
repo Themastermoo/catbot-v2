@@ -1,0 +1,11 @@
+[package]
+name = "comfy-graph"
+description = "Unified deterministic ComfyUI graph model and validator (comfy.graph/v1), shared by Catbot Studio V2."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
