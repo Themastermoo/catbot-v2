@@ -30,6 +30,8 @@ for sz in 16 32 48 64 128 256 512; do
 done
 install -Dm644 "$ICON_SRC/catbot-v2.svg" "$ICON_BASE/scalable/apps/catbot-v2.svg"
 
+ICON_ABS="$ICON_BASE/256x256/apps/catbot-v2.png"
+
 DESKTOP_CONTENT="[Desktop Entry]
 Type=Application
 Name=Catbot V2
@@ -37,19 +39,20 @@ GenericName=Local-First AI Workspace
 Comment=Catbot V2 modular local-first bots, projects, voice, and Local Skydive
 Exec=\"${BIN_PATH}\"
 Path=${REPO_ROOT}
-Icon=catbot-v2
+Icon=${ICON_ABS}
 Terminal=false
-Categories=Network;Chat;Development;Utility;
+Categories=Network;Chat;Utility;
 Keywords=catbot;catbotv2;ai;bots;ollama;local;studio;skydive;
 StartupNotify=true
-StartupWMClass=dev.catbot.v2
+StartupWMClass=catbot-v2
 X-CatbotV2-Installed-By=${REPO_ROOT}/scripts/install-app.sh
 "
 
-echo "==> Installing application menu entry ($APP_DIR/dev.catbot.v2.desktop)..."
+echo "==> Installing application menu entry ($APP_DIR/catbot-v2.desktop)..."
 mkdir -p "$APP_DIR"
-printf '%s' "$DESKTOP_CONTENT" > "$APP_DIR/dev.catbot.v2.desktop"
-chmod 644 "$APP_DIR/dev.catbot.v2.desktop"
+rm -f "$APP_DIR/dev.catbot.v2.desktop"
+printf '%s' "$DESKTOP_CONTENT" > "$APP_DIR/catbot-v2.desktop"
+chmod 644 "$APP_DIR/catbot-v2.desktop"
 
 if [[ -d "$DESKTOP_DIR" ]]; then
     echo "==> Installing double-click Desktop shortcut ($DESKTOP_DIR/Catbot V2.desktop)..."
@@ -76,7 +79,7 @@ fi
 
 echo "==> Installed Catbot V2 cleanly!"
 echo "    Binary:  $BIN_PATH"
-echo "    Menu:    $APP_DIR/dev.catbot.v2.desktop"
+echo "    Menu:    $APP_DIR/catbot-v2.desktop"
 if [[ -d "$DESKTOP_DIR" ]]; then
     echo "    Desktop: $DESKTOP_DIR/Catbot V2.desktop"
 fi

@@ -2481,9 +2481,11 @@ pub async fn prepare_embedded_server(
     let serve_fut = async move {
         let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
         let stop_tx_trigger = stop_tx.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
             let _ = shutdown_rx.await;
             let _ = stop_tx_trigger.send(());
+            let _ = done_tx.send(());
         });
 
         let mut home_stop = stop_tx.subscribe();
@@ -2491,17 +2493,32 @@ pub async fn prepare_embedded_server(
             let _ = home_stop.recv().await;
         });
 
-        if let Some(r_listener) = remote_listener {
-            let remote_app = build_remote_router(Arc::clone(&host));
-            let mut remote_stop = stop_tx.subscribe();
-            let remote_srv =
-                axum::serve(r_listener, remote_app).with_graceful_shutdown(async move {
-                    let _ = remote_stop.recv().await;
-                });
-            let _ = tokio::try_join!(home_srv, remote_srv);
-        } else {
-            let _ = home_srv.await;
+        let host_for_remote = Arc::clone(&host);
+        let serve_all = async move {
+            if let Some(r_listener) = remote_listener {
+                let remote_app = build_remote_router(host_for_remote);
+                let mut remote_stop = stop_tx.subscribe();
+                let remote_srv =
+                    axum::serve(r_listener, remote_app).with_graceful_shutdown(async move {
+                        let _ = remote_stop.recv().await;
+                    });
+                let _ = tokio::try_join!(home_srv, remote_srv);
+            } else {
+                let _ = home_srv.await;
+            }
+        };
+
+        // Long-lived SSE (/stream/v1/events) and keep-alive sockets can keep axum::serve waiting
+        // indefinitely after shutdown_rx fires; give them a short 150ms grace window, then proceed
+        // directly to host.shutdown() so SQLite WAL flushes cleanly and the desktop app exits fast.
+        tokio::select! {
+            _ = serve_all => {}
+            _ = async {
+                let _ = done_rx.await;
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            } => {}
         }
+
         host.shutdown()?;
         Ok(())
     };
@@ -2857,5 +2874,43 @@ mod tests {
         )
         .await;
         assert!(no_origin.starts_with("HTTP/1.1 200"), "got: {no_origin}");
+    }
+
+    #[tokio::test]
+    async fn embedded_server_shuts_down_promptly_even_with_open_sse_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        cfg.listen_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let (addr, serve_fut) = prepare_embedded_server(cfg, None, true, None, rx)
+            .await
+            .unwrap();
+        let srv_handle = tokio::spawn(serve_fut);
+
+        // Open a live long-lived SSE connection (just like WebKitGTK's EventSource).
+        let mut sse = tokio::net::TcpStream::connect(addr).await.unwrap();
+        sse.write_all(
+            format!("GET /stream/v1/events HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut head = [0u8; 64];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), sse.read(&mut head))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 200"));
+
+        // Fire shutdown while SSE is STILL open — server must finish cleanly in < 1.5s!
+        let _ = tx.send(());
+        let done = tokio::time::timeout(std::time::Duration::from_millis(1500), srv_handle)
+            .await
+            .expect("server hung waiting on open SSE stream during shutdown")
+            .unwrap();
+        assert!(done.is_ok());
     }
 }

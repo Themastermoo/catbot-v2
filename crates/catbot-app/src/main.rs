@@ -23,7 +23,6 @@ use tao::window::{Icon, WindowBuilder};
 use uuid::Uuid;
 use wry::{NewWindowResponse, WebViewBuilder};
 
-const APP_ID: &str = "dev.catbot.v2";
 const APP_TITLE: &str = "Catbot V2";
 const DEFAULT_LISTEN: &str = "127.0.0.1:8798";
 const DEFAULT_STUDIO_ADDR: &str = "127.0.0.1:8799";
@@ -164,6 +163,8 @@ fn start_embedded_server(
                     }
                 }
             });
+            // Ensure background automation loops never stall runtime teardown on app close.
+            rt.shutdown_timeout(Duration::from_millis(250));
         })?;
 
     let addr = ready_rx
@@ -312,25 +313,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         &studio_key,
     ));
 
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
-    let event_loop = {
-        use tao::platform::unix::EventLoopBuilderExtUnix;
-        EventLoopBuilder::new().with_app_id(APP_ID).build()
-    };
-
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
+    // Omit GTK application_id so GTK3 Wayland sets xdg_toplevel app_id to the binary name
+    // (`catbot-v2`), matching `~/.local/share/applications/catbot-v2.desktop` on KDE Plasma.
     let event_loop = EventLoopBuilder::new().build();
 
     let mut window_builder = WindowBuilder::new()
@@ -343,7 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         window_builder = window_builder.with_window_icon(Some(icon));
     }
 
-    let window = window_builder.build(&event_loop)?;
+    let mut window = Some(window_builder.build(&event_loop)?);
 
     let builder = WebViewBuilder::new()
         .with_url(&target_url)
@@ -361,14 +345,15 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         target_os = "netbsd",
         target_os = "openbsd"
     ))]
-    let _webview = {
+    let mut webview = Some({
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let vbox = window
-            .default_vbox()
+            .as_ref()
+            .and_then(|w| w.default_vbox())
             .ok_or("missing GTK default vbox for Catbot V2 webview")?;
         builder.build_gtk(vbox)?
-    };
+    });
 
     #[cfg(not(any(
         target_os = "linux",
@@ -377,7 +362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         target_os = "netbsd",
         target_os = "openbsd"
     )))]
-    let _webview = builder.build(&window)?;
+    let mut webview = Some(builder.build(window.as_ref().unwrap())?);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -386,11 +371,20 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                // Close WebView + Window FIRST so the SSE socket closes immediately and the window
+                // disappears from screen without freezing KWin/GTK.
+                if let Some(ref w) = window {
+                    w.set_visible(false);
+                }
+                drop(webview.take());
+                drop(window.take());
                 drop(studio_guard.take());
                 drop(server_guard.take());
                 *control_flow = ControlFlow::Exit;
             }
             Event::LoopDestroyed => {
+                drop(webview.take());
+                drop(window.take());
                 drop(studio_guard.take());
                 drop(server_guard.take());
             }
