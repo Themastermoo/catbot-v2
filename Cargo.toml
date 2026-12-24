@@ -32,6 +32,7 @@ members = [
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
+    "crates/catbot-app",
 ]
 
 [workspace.package]
@@ -53,11 +54,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
+tao = "0.34"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 toml = "0.8"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
+wry = { version = "0.53", default-features = false, features = ["drag-drop", "protocol", "os-webview", "devtools"] }
 
 catbot-foundation = { path = "foundation/catbot-foundation" }
 sql-ledger = { path = "bricks/sql-ledger" }

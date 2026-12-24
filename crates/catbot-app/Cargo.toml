@@ -1,0 +1,17 @@
+[package]
+name = "catbot-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Catbot V2 standalone native desktop application (embedded host + GTK/WebKitGTK webview)"
+
+[[bin]]
+name = "catbot-v2"
+path = "src/main.rs"
+
+[dependencies]
+catbot-foundation.workspace = true
+catbot-server.workspace = true
+tao.workspace = true
+tokio.workspace = true
+wry.workspace = true

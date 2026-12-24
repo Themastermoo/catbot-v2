@@ -39,6 +39,7 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | **Binaries & UI** | `crates/catbot-ui` | Zero-CDN interactive UI shell: Stardock Fences glass card/widget workspace (`Bots` default sidebar, `~/Projects` card, standalone Dual-GPU Deck, pinned pop-out dock for Local Skydive, Models, and Remote Door), swappable/drag-resizable 3-panel layout, live local chat, Studio V2 Concept Art Stage, and sandboxed Simulator/Game Stage. |
 | | `crates/catbot-server` | Loopback Home Door (`127.0.0.1:8788`) + optional paired-device Remote Door (`127.0.0.1:8789` behind Tailscale Funnel, bearer-auth middleware & `x-catbot-operation-id` dedup), serving `catbot-ui`, `/rpc/v1/*`, `/pages/{slug}`, `/api/from-expansion/*`, and `/stream/v1/events` SSE. |
 | | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot discover-models`, `catbot import-v1 [--with-history]`, `catbot pair-code`, `catbot devices`, `catbot project`, `catbot drive-probe`, `catbot serve [--remote-listen]`). |
+| | `crates/catbot-app` | Standalone native desktop app (`catbot-v2`, `tao` + `wry` GTK/WebKitGTK) that boots the embedded `catbot-server` in-process (default `127.0.0.1:8798`, ephemeral fallback, graceful shutdown on window close), auto-starts sibling `Catbot-StudioV2` on `127.0.0.1:8799` when built, and installs double-click Desktop & KDE menu shortcuts via `scripts/install-app.sh`. |
 
 ## Build and Test
 
@@ -52,6 +53,7 @@ cargo run -p catbot-cli -- discover-models
 cargo run -p catbot-cli -- import-v1 --with-history
 cargo run -p catbot-cli -- pair-code
 cargo run -p catbot-cli -- serve --listen 127.0.0.1:8798 --remote-listen 127.0.0.1:8799
+./scripts/install-app.sh   # Build release catbot-v2 + Studio V2 and install Desktop & menu shortcuts
 ```
 
 ## Specifications

@@ -2084,6 +2084,83 @@ pub async fn serve_with_remote(
     Ok(())
 }
 
+/// Binds Catbot V2 loopback listener(s) immediately, boots `AssembledHost`, starts the background
+/// automation runner, and returns `(actual_home_addr, server_future)` wired to `shutdown_rx`.
+///
+/// When `allow_ephemeral_fallback` is true and `config.listen_addr` is already occupied, binds
+/// `127.0.0.1:0` so standalone desktop launches never collide with an existing CLI session.
+pub async fn prepare_embedded_server(
+    mut config: HostConfig,
+    remote_listen: Option<SocketAddr>,
+    allow_ephemeral_fallback: bool,
+    shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+) -> Result<
+    (
+        SocketAddr,
+        impl std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+    ),
+    Box<dyn std::error::Error + Send + Sync>,
+> {
+    config.validate()?;
+    if let Some(remote_addr) = remote_listen
+        && !remote_addr.ip().is_loopback()
+    {
+        return Err(format!("refusing non-loopback remote door address {remote_addr}").into());
+    }
+
+    let home_listener = match tokio::net::TcpListener::bind(config.listen_addr).await {
+        Ok(listener) => listener,
+        Err(err)
+            if allow_ephemeral_fallback && err.kind() == std::io::ErrorKind::AddrInUse =>
+        {
+            tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let actual_addr = home_listener.local_addr()?;
+    config.listen_addr = actual_addr;
+
+    let remote_listener = if let Some(remote_addr) = remote_listen {
+        Some(tokio::net::TcpListener::bind(remote_addr).await?)
+    } else {
+        None
+    };
+
+    let host = AssembledHost::boot(config, false, None)?;
+    spawn_automation_runner(Arc::clone(&host));
+    let home_app = build_router(Arc::clone(&host));
+
+    let serve_fut = async move {
+        let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        let stop_tx_trigger = stop_tx.clone();
+        tokio::spawn(async move {
+            let _ = shutdown_rx.await;
+            let _ = stop_tx_trigger.send(());
+        });
+
+        let mut home_stop = stop_tx.subscribe();
+        let home_srv = axum::serve(home_listener, home_app).with_graceful_shutdown(async move {
+            let _ = home_stop.recv().await;
+        });
+
+        if let Some(r_listener) = remote_listener {
+            let remote_app = build_remote_router(Arc::clone(&host));
+            let mut remote_stop = stop_tx.subscribe();
+            let remote_srv =
+                axum::serve(r_listener, remote_app).with_graceful_shutdown(async move {
+                    let _ = remote_stop.recv().await;
+                });
+            let _ = tokio::try_join!(home_srv, remote_srv);
+        } else {
+            let _ = home_srv.await;
+        }
+        host.shutdown()?;
+        Ok(())
+    };
+
+    Ok((actual_addr, serve_fut))
+}
+
 /// Spawns lightweight background loops for scheduled jobs and event-bus automation triggers.
 fn spawn_automation_runner(host: Arc<AssembledHost>) {
     let sched_host = Arc::clone(&host);
