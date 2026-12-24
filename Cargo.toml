@@ -10,6 +10,8 @@ members = [
     "bricks/asset-bus",
     "bricks/comfy-graph",
     "bricks/catbot-connector-sdk",
+    "bricks/project-port",
+    "bricks/stage-port",
     "crates/catbot-server",
     "crates/catbot-cli",
 ]
@@ -38,4 +40,6 @@ catbot-foundation = { path = "foundation/catbot-foundation" }
 sql-ledger = { path = "bricks/sql-ledger" }
 gpu-lease = { path = "bricks/gpu-lease" }
 catbot-connector-sdk = { path = "bricks/catbot-connector-sdk" }
+project-port = { path = "bricks/project-port" }
+stage-port = { path = "bricks/stage-port" }
 catbot-server = { path = "crates/catbot-server" }

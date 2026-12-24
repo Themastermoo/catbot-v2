@@ -17,6 +17,8 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | | `bricks/asset-bus` | `asset.exchange/v1` SHA-256 verified cross-studio artifact catalog (`.png`, `.wav`, `.glb`, `.blend`, `.step`, `.stl`, workflows). |
 | | `bricks/comfy-graph` | `comfy.graph/v1` deterministic ComfyUI graph validator and copy-on-edit helper. |
 | | `bricks/catbot-connector-sdk` | `expansion.v2` out-of-process expansion manifest (`expansion.toml`), loopback headers, and tool contracts. |
+| | `bricks/project-port` | `project.workspace/v1` and `project.tasks/v1` native Save/Open Projects, checkbox multi-bot/team ownership, in-project tasks, and user-standard Markdown doc profiles. |
+| | `bricks/stage-port` | `stage.embed/v1` and `ui.layout/v1` active right-hand Artifact/Simulator/Game Stage, sandbox guards, and swappable/resizable 3-panel workspace layout. |
 | **Binaries** | `crates/catbot-server` | Local loopback host server (`127.0.0.1:8788`). |
 | | `crates/catbot-cli` | CLI (`catbot doctor`, `catbot bricks`, `catbot serve`). |
 

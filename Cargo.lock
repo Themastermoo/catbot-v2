@@ -221,8 +221,10 @@ dependencies = [
  "catbot-connector-sdk",
  "catbot-foundation",
  "gpu-lease",
+ "project-port",
  "serde_json",
  "sql-ledger",
+ "stage-port",
  "tokio",
 ]
 
@@ -753,6 +755,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "project-port"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -945,6 +957,16 @@ dependencies = [
  "rusqlite",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "stage-port"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

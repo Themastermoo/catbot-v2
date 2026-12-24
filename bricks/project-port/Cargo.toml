@@ -1,0 +1,12 @@
+[package]
+name = "project-port"
+description = "Native project workspace contracts (project.workspace/v1 & project.tasks/v1): save/open projects, multi-bot/team checkbox ownership, tasks, and user-standard Markdown doc profiles."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

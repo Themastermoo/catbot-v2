@@ -10,6 +10,8 @@ axum = { workspace = true }
 catbot-connector-sdk = { workspace = true }
 catbot-foundation = { workspace = true }
 gpu-lease = { workspace = true }
+project-port = { workspace = true }
 serde_json = { workspace = true }
 sql-ledger = { workspace = true }
+stage-port = { workspace = true }
 tokio = { workspace = true }
