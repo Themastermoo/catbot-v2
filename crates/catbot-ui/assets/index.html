@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Catbot V2 — Local-First Workspace</title>
   <link rel="stylesheet" href="/assets/style.css" />
+  <link rel="stylesheet" href="/assets/mascots.css" />
 </head>
 <body>
   <header class="topbar">
@@ -15,11 +16,18 @@
       <span id="sse-pill" class="pill pill-muted">SSE</span>
     </div>
     <div class="topbar-controls">
-      <button class="btn btn-sm" id="btn-import-v1" title="Import Catbot V1 bots read-only">⬇ Import V1 Bots</button>
-      <button class="btn btn-sm" id="btn-swap-lc" title="Swap Left and Center panels">⇄ Left / Center</button>
-      <button class="btn btn-sm" id="btn-swap-cr" title="Swap Center and Right panels">⇄ Center / Right</button>
-      <button class="btn btn-sm" id="btn-swap-lr" title="Flip Left and Right panels">⇄ Flip Sides</button>
-      <button class="btn btn-sm" id="btn-reset-layout" title="Reset 3-panel order and widths">↺ Reset</button>
+      <button class="btn btn-sm" id="btn-import-v1" title="Sync Catbot V1 bots, teams, colors, and mascots read-only">⬇ Sync V1</button>
+      <div class="btn-group" title="Quick window width presets">
+        <button class="btn btn-sm" id="btn-preset-equal" title="Equal 3-column widths">⚖ Equal</button>
+        <button class="btn btn-sm" id="btn-preset-chat" title="Wide Chat window">💬 Wide Chat</button>
+        <button class="btn btn-sm" id="btn-preset-stage" title="Wide Stage / Studio window">🎨 Wide Stage</button>
+      </div>
+      <div class="btn-group" title="Swap panel positions">
+        <button class="btn btn-sm" id="btn-swap-lc" title="Swap Left and Center panels">⇄ L/C</button>
+        <button class="btn btn-sm" id="btn-swap-cr" title="Swap Center and Right panels">⇄ C/R</button>
+        <button class="btn btn-sm" id="btn-swap-lr" title="Flip Left and Right panels">⇄ Flip</button>
+        <button class="btn btn-sm" id="btn-reset-layout" title="Reset 3-panel order, widths, and collapsed states">↺ Reset</button>
+      </div>
       <button class="btn btn-accent btn-sm" id="btn-new-project">+ Open Project</button>
     </div>
   </header>
@@ -27,6 +35,8 @@
   <main id="workspace-grid" class="workspace-grid" aria-label="Swappable 3-panel workspace">
     <!-- Panels are dynamically ordered and sized from /rpc/v1/layout -->
   </main>
+
+  <div id="resize-hud" class="resize-hud hidden" aria-hidden="true"></div>
 
   <!-- Open Project Modal -->
   <div id="project-modal" class="modal hidden" role="dialog" aria-modal="true">
@@ -56,36 +66,82 @@
     </div>
   </div>
 
-  <!-- Bot Profile Editor Modal -->
-  <div id="bot-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <!-- Create / Edit Team Modal -->
+  <div id="team-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
-        <h3>Edit Bot Profile</h3>
+        <h3>Create Team</h3>
+        <button class="icon-btn" id="btn-close-team-modal">✕</button>
+      </div>
+      <form id="team-form">
+        <label>
+          <span>Team Name</span>
+          <input type="text" id="team-edit-name" placeholder="e.g. Robotics Lab" required />
+        </label>
+        <div class="card-row">
+          <label style="flex:1">
+            <span>Team Chief</span>
+            <select id="team-edit-chief"></select>
+          </label>
+          <label style="flex:1">
+            <span>Badge Color</span>
+            <select id="team-edit-color"></select>
+          </label>
+        </div>
+        <label>
+          <span>Shared Team Instructions (optional)</span>
+          <textarea id="team-edit-instructions" rows="3" class="filter-input" style="resize:vertical;font-family:var(--font)"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="btn-cancel-team-modal">Cancel</button>
+          <button type="submit" class="btn btn-accent">Save Team</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Bot Profile Editor Modal -->
+  <div id="bot-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>Edit Bot Profile &amp; Look</h3>
         <button class="icon-btn" id="btn-close-bot-modal">✕</button>
       </div>
       <form id="bot-form">
         <input type="hidden" id="bot-edit-id" />
-        <label>
-          <span>Display Name</span>
-          <input type="text" id="bot-edit-name" required />
-        </label>
-        <label>
-          <span>Role / Title</span>
-          <input type="text" id="bot-edit-title" placeholder="e.g. Systems & Rust Engineer" />
-        </label>
+        <input type="hidden" id="bot-edit-mark" value="cat-head" />
+        <input type="hidden" id="bot-edit-color" value="teal" />
         <div class="card-row">
           <label style="flex:1">
-            <span>Accent Color</span>
-            <input type="text" id="bot-edit-color" value="#2dd4bf" />
+            <span>Display Name</span>
+            <input type="text" id="bot-edit-name" required />
           </label>
-          <label style="flex:2">
+          <label style="flex:1">
+            <span>Role / Title</span>
+            <input type="text" id="bot-edit-title" placeholder="e.g. Systems &amp; Rust Engineer" />
+          </label>
+        </div>
+        <div class="card-row">
+          <label style="flex:1">
+            <span>Team</span>
+            <select id="bot-edit-team"></select>
+          </label>
+          <label style="flex:1">
             <span>Default Model Slot</span>
-            <select id="bot-edit-slot" class="btn btn-sm"></select>
+            <select id="bot-edit-slot"></select>
           </label>
+        </div>
+        <div>
+          <span class="field-label">Mascot Graphic</span>
+          <div id="bot-mark-picker" class="mascot-picker-grid"></div>
+        </div>
+        <div>
+          <span class="field-label">Identity Color</span>
+          <div id="bot-color-picker" class="color-swatch-row"></div>
         </div>
         <label>
           <span>Instructions / System Prompt</span>
-          <textarea id="bot-edit-instructions" rows="5" class="filter-input" style="resize:vertical;font-family:var(--font)"></textarea>
+          <textarea id="bot-edit-instructions" rows="4" class="filter-input" style="resize:vertical;font-family:var(--font)"></textarea>
         </label>
         <div class="modal-actions">
           <button type="button" class="btn" id="btn-cancel-bot-modal">Cancel</button>

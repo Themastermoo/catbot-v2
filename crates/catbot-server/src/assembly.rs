@@ -427,6 +427,15 @@ impl AssembledHost {
         let computer_drive = Arc::new(ComputerDriveCoordinator::new(Arc::clone(&ledger))?);
         let remote_door = Arc::new(SqliteRemoteDoor::new(Arc::clone(&ledger))?);
         let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
+        if !in_memory
+            && chat_hub.list_teams().map(|t| t.is_empty()).unwrap_or(false)
+            && let Ok(home) = std::env::var("HOME")
+        {
+            let v1_db = std::path::PathBuf::from(home).join(".local/share/catbot/catbot.db");
+            if v1_db.is_file() {
+                let _ = chat_hub.import_v1_bots(&v1_db);
+            }
+        }
         let automation_hub = Arc::new(AutomationHub::new(Arc::clone(&ledger))?);
         let app_connectors = Arc::new(SqliteAppConnectors::new(
             Arc::clone(&ledger),

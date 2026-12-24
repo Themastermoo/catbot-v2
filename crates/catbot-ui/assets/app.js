@@ -1,9 +1,284 @@
+const IDENTITY_COLORS = {
+  green: "#009957",
+  blue: "#377FE6",
+  red: "#D94B52",
+  orange: "#E78531",
+  purple: "#8d69ce",
+  cyan: "#0EA5C6",
+  pink: "#D84F8B",
+  yellow: "#D8A729",
+  teal: "#01A492",
+  coral: "#E5634E",
+  silver: "#A8ADB4",
+  chrome: "#B3BAC4",
+};
+
+const MASCOT_MARKS = [
+  ["cat-head", "Cat Head"],
+  ["cat-sitting", "Sitting Cat"],
+  ["cat-visor", "Visor Cat"],
+  ["robot-head", "Robot Cat Head"],
+  ["robot-full", "Robot Cat"],
+  ["dog-head", "Dog Head"],
+  ["robot-dog-head", "Robot Dog Head"],
+  ["robot-dog-full", "Robot Dog"],
+  ["letter", "Letter"],
+];
+
+let mascotSeq = 1;
+
+function resolveColorCss(color) {
+  const raw = (color || "teal").trim();
+  if (raw.startsWith("#")) return raw;
+  const key = raw.toLowerCase();
+  return IDENTITY_COLORS[key] ? `var(--identity-${key})` : "var(--identity-teal)";
+}
+
+function resolveColorHex(color) {
+  const raw = (color || "teal").trim();
+  if (raw.startsWith("#")) return raw;
+  return IDENTITY_COLORS[raw.toLowerCase()] || IDENTITY_COLORS.teal;
+}
+
+function mascotVary(seedStr) {
+  let h = 17;
+  for (let i = 0; i < seedStr.length; i++) h = (h * 31 + seedStr.charCodeAt(i)) & 0xffff;
+  const frac = (x) => x - Math.floor(x);
+  const k = (0.85 + 0.35 * frac(h * 0.618034)).toFixed(3);
+  const phase = (4.0 * frac(h * 0.754878)).toFixed(2);
+  return `--cat-k:${k};--cat-phase:-${phase}s`;
+}
+
+function renderBotMark(bot, size = 28, botState = "idle", hop = false) {
+  const mark = (bot && bot.mark) || "cat-head";
+  const color = (bot && bot.color) || "teal";
+  const name = (bot && (bot.name || bot.bot_id)) || "C";
+  const initial = name.trim().slice(0, 1).toUpperCase() || "C";
+  const vary = mascotVary((bot && bot.bot_id) || name);
+  const fillCss = resolveColorCss(color);
+  const fillHex = resolveColorHex(color);
+  const light = `color-mix(in srgb, ${fillCss} 82%, #ffffff)`;
+  const dark = `color-mix(in srgb, ${fillCss} 82%, #000000)`;
+  const hopAttr = hop ? `data-hop="true"` : "";
+  const id = `cm-${mascotSeq++}`;
+  const ink = "#14171d";
+
+  if (mark === "letter") {
+    const fs = Math.max(10, Math.round(size * 0.42));
+    return `<span aria-hidden="true" class="catbot-mark catbot-letter-mark" data-mark="letter" data-state="${botState}" ${hopAttr} style="${vary};width:${size}px;height:${size}px;font-size:${fs}px;background:linear-gradient(160deg,${light},${fillCss} 55%,${dark})">${escapeHtml(initial)}</span>`;
+  }
+
+  if (mark === "robot-head" || mark === "robot-full" || mark === "robot-dog-head" || mark === "robot-dog-full") {
+    const kind = mark.endsWith("-full") ? "full" : "head";
+    const px = size <= 40 ? 64 : 256;
+    const dog = mark.startsWith("robot-dog-") ? "dog/" : "";
+    const base = `/assets/marks/${dog}marklife_${kind}_base_${px}.png`;
+    const mask = `/assets/marks/${dog}marklife_${kind}_mask_${px}.png`;
+    const gloss = `/assets/marks/${dog}marklife_${kind}_gloss_${px}.png`;
+    const ask = Math.max(10, Math.min(22, size * 0.42)).toFixed(1);
+    const layer = "position:absolute;inset:0;background-size:100% 100%";
+    return `<div aria-hidden="true" class="catbot-mark catbot-robot" data-mark="${mark}" data-state="${botState}" ${hopAttr} data-robot-base="${base}" data-robot-mask="${mask}" data-robot-gloss="${gloss}" data-robot-color="${escapeHtml(fillHex)}" style="${vary};position:relative;flex-shrink:0;user-select:none;width:${size}px;height:${size}px"><div style="position:absolute;inset:0;overflow:hidden"><div class="robot-looks" style="width:800%;isolation:isolate;-webkit-mask:url(${base}) 0 0/100% 100% no-repeat;mask:url(${base}) 0 0/100% 100% no-repeat"><div style="${layer};background-image:url(${base})"></div><div style="${layer};background:${fillHex};mix-blend-mode:multiply;-webkit-mask:url(${mask}) 0 0/100% 100% no-repeat;mask:url(${mask}) 0 0/100% 100% no-repeat"></div><div style="${layer};background-image:url(${gloss});mix-blend-mode:screen"></div></div></div><span class="cat-ask" style="--ask:${ask}px">?</span></div>`;
+  }
+
+  const grad = `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="42" y1="2" x2="22" y2="62"><stop offset="0" stop-color="${light}"/><stop offset="0.55" stop-color="${fillCss}"/><stop offset="1" stop-color="${dark}"/></linearGradient></defs>`;
+  const dAsk = Math.max(10, Math.min(22, size * 0.42)) * 64 / Math.max(1, size);
+  const acx = (64 - dAsk * 0.25).toFixed(2);
+  const acy = (dAsk * 0.25).toFixed(2);
+  const askSvg = `<g class="cat-ask" style="transform-origin:${acx}px ${acy}px"><circle class="cat-ask-disc" cx="${acx}" cy="${acy}" r="${(dAsk / 2).toFixed(2)}" stroke-width="${(dAsk * 0.1).toFixed(2)}"/><text x="${acx}" y="${(dAsk * 0.25 + dAsk * 0.29).toFixed(2)}" font-size="${(dAsk * 0.82).toFixed(2)}" font-weight="800" text-anchor="middle" fill="${ink}">?</text></g>`;
+
+  if (mark === "cat-visor") {
+    return `<svg aria-hidden="true" class="catbot-mark" data-mark="cat-visor" data-state="${botState}" ${hopAttr} style="${vary};flex-shrink:0" width="${size}" height="${size}" viewBox="0 0 64 64">${grad}<path class="cat-ear cat-ear-l" fill="url(#${id})" d="M7 9Q7 4 11.5 6.2L24 13L7 21Z"/><path class="cat-ear cat-ear-r" fill="url(#${id})" d="M57 9Q57 4 52.5 6.2L40 13L57 21Z"/><path fill="url(#${id})" d="M7 9Q7 4 11.5 6.2L24 13L40 13L52.5 6.2Q57 4 57 9L57 46Q57 60 43 60L21 60Q7 60 7 46Z"/><rect x="13" y="24" width="38" height="24" rx="10" fill="${ink}"/><g class="cat-look"><g class="cat-glance"><g class="cat-blink"><rect x="20.5" y="30" width="6" height="11" rx="3" fill="#ffffff"/><rect x="37.5" y="30" width="6" height="11" rx="3" fill="#ffffff"/></g><path fill="#ffffff" d="M30 40.5L34 40.5Q34.8 40.7 34.3 41.5L32.6 43.3Q32 43.8 31.4 43.3L29.7 41.5Q29.2 40.7 30 40.5Z"/></g></g>${askSvg}</svg>`;
+  }
+
+  if (mark === "cat-sitting") {
+    return `<svg aria-hidden="true" class="catbot-mark" data-mark="cat-sitting" data-state="${botState}" ${hopAttr} style="${vary};flex-shrink:0" width="${size}" height="${size}" viewBox="0 0 64 64">${grad}<path class="cat-ear cat-ear-l" fill="url(#${id})" d="M12.5 5.5Q12.2 2.5 15.2 3.5L24.5 8L12.2 15Z"/><path class="cat-ear cat-ear-r" fill="url(#${id})" d="M43.5 5.5Q43.8 2.5 40.8 3.5L31.5 8L43.8 15Z"/><path fill="none" stroke="url(#${id})" stroke-width="7.5" stroke-linecap="round" d="M42 56Q57 58 57.5 46Q57.8 40 53 37"/><ellipse cx="28" cy="45" rx="19" ry="16.5" fill="url(#${id})"/><path fill="url(#${id})" d="M12.5 5.5Q12.2 2.5 15.2 3.5L24.5 8Q28 7 31.5 8L40.8 3.5Q43.8 2.5 43.5 5.5L43.8 16Q45 19 45 22Q45 36 28 36Q11 36 11 22Q11 19 12.2 16Z"/><ellipse cx="28" cy="49" rx="9.5" ry="10.5" fill="#ffffff" fill-opacity="0.25"/><g class="cat-look"><g class="cat-glance"><g class="cat-blink"><ellipse cx="20.5" cy="22.5" rx="3.6" ry="4.6" fill="${ink}"/><ellipse cx="35.5" cy="22.5" rx="3.6" ry="4.6" fill="${ink}"/><circle cx="21.7" cy="20.7" r="1.3" fill="#ffffff"/><circle cx="36.7" cy="20.7" r="1.3" fill="#ffffff"/></g></g></g>${askSvg}</svg>`;
+  }
+
+  if (mark === "dog-head") {
+    const dx = botState === "working" ? 2.0 : 0.0;
+    const dy = botState === "working" ? 1.0 : 0.0;
+    const pr = botState === "waiting" ? 4.4 : 3.3;
+    return `<svg aria-hidden="true" class="catbot-mark" data-mark="dog-head" data-state="${botState}" ${hopAttr} style="${vary};flex-shrink:0" width="${size}" height="${size}" viewBox="0 0 64 64">${grad}<path fill="url(#${id})" d="M32 7Q49 7 52 24Q54.5 39 49 49Q43 60 32 60Q21 60 15 49Q9.5 39 12 24Q15 7 32 7Z"/><ellipse cx="32" cy="47.5" rx="11.5" ry="9.5" fill="#ffffff" fill-opacity="0.3"/><g class="cat-blink"><ellipse cx="23.5" cy="30" rx="5.6" ry="6.4" fill="#ffffff"/><ellipse cx="40.5" cy="30" rx="5.6" ry="6.4" fill="#ffffff"/><g class="cat-look"><g class="cat-glance"><circle cx="${23.5 + dx}" cy="${30 + dy}" r="${pr}" fill="${ink}"/><circle cx="${40.5 + dx}" cy="${30 + dy}" r="${pr}" fill="${ink}"/></g></g></g><path fill="${ink}" d="M27.2 41.6Q32 39.8 36.8 41.6Q38.4 42.5 37.2 44.3L33.7 47.6Q32 48.8 30.3 47.6L26.8 44.3Q25.6 42.5 27.2 41.6Z"/><path fill="none" stroke="${ink}" stroke-width="1.7" stroke-linecap="round" d="M32 48.5L32 51.2M32 51.2Q29.4 54.8 25.8 52.8M32 51.2Q34.6 54.8 38.2 52.8"/><g class="cat-ear cat-ear-l"><path fill="url(#${id})" d="M19 9.5Q8.5 6.5 5 18Q2 30 5.5 40Q8.5 46.5 12.5 41Q15.5 31 21.5 16Z"/><path fill="#000000" fill-opacity="0.22" d="M19 9.5Q8.5 6.5 5 18Q2 30 5.5 40Q8.5 46.5 12.5 41Q15.5 31 21.5 16Z"/></g><g class="cat-ear cat-ear-r"><path fill="url(#${id})" d="M45 9.5Q55.5 6.5 59 18Q62 30 58.5 40Q55.5 46.5 51.5 41Q48.5 31 42.5 16Z"/><path fill="#000000" fill-opacity="0.22" d="M45 9.5Q55.5 6.5 59 18Q62 30 58.5 40Q55.5 46.5 51.5 41Q48.5 31 42.5 16Z"/></g>${askSvg}</svg>`;
+  }
+
+  // Default: chunky Cat Head
+  const dx = botState === "working" ? 3.0 : 0.0;
+  const dy = botState === "working" ? 1.5 : 0.0;
+  const prx = botState === "waiting" ? 4.6 : 2.8;
+  return `<svg aria-hidden="true" class="catbot-mark" data-mark="cat-head" data-state="${botState}" ${hopAttr} style="${vary};flex-shrink:0" width="${size}" height="${size}" viewBox="0 0 64 64">${grad}<path class="cat-ear cat-ear-l" fill="url(#${id})" d="M8 11Q8 6 12.5 8L25 15.5L7.4 26Z"/><path class="cat-ear cat-ear-r" fill="url(#${id})" d="M56 11Q56 6 51.5 8L39 15.5L56.6 26Z"/><path fill="url(#${id})" d="M8 11Q8 6 12.5 8L25 15.5Q32 13.5 39 15.5L51.5 8Q56 6 56 11L57 30Q60 37 58 44Q54 59 32 59Q10 59 6 44Q4 37 7 30Z"/><path fill="#000000" fill-opacity="0.2" d="M12 13.5L20.5 18.5Q15.5 21 13 25.5ZM52 13.5L43.5 18.5Q48.5 21 51 25.5Z"/><g class="cat-blink"><ellipse cx="20.5" cy="37" rx="7" ry="8" fill="#ffffff"/><ellipse cx="43.5" cy="37" rx="7" ry="8" fill="#ffffff"/><g class="cat-look"><g class="cat-glance"><ellipse cx="${20.5 + dx}" cy="${37 + dy}" rx="${prx}" ry="5.6" fill="${ink}"/><ellipse cx="${43.5 + dx}" cy="${37 + dy}" rx="${prx}" ry="5.6" fill="${ink}"/></g></g></g><path fill="${ink}" d="M29.2 47.2Q32 46.2 34.8 47.2Q35.6 47.7 35 48.6L32.8 51Q32 51.7 31.2 51L29 48.6Q28.4 47.7 29.2 47.2Z"/>${askSvg}</svg>`;
+}
+
+// Live mascot eye blinks, glances, pointer-following, and WebKitGTK 3-pass robot color baker.
+function initMascotEngines() {
+  if (!window.__catbotMascotLife) {
+    window.__catbotMascotLife = true;
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
+    const between = (low, high) => low + Math.random() * (high - low);
+    const set = (cat, part, values) => {
+      for (const el of cat.querySelectorAll(part)) {
+        for (const [k, v] of Object.entries(values)) {
+          if (v === null) el.style.removeProperty(k);
+          else el.style.setProperty(k, v);
+        }
+      }
+    };
+    const BLINK = { idle: [5000, 12000], working: [2800, 5500], waiting: [2000, 4000] };
+    const cats = document.getElementsByClassName("catbot-mark");
+    const clocks = new WeakMap();
+    const centre = (cat, clock) => {
+      if (!clock.glancing) return;
+      clock.glancing = false;
+      set(cat, ".cat-glance", { "--glance-x": null, "--glance-y": null });
+      cat.removeAttribute("data-glance");
+    };
+    const root = document.documentElement;
+    const resting = () => root.hasAttribute("data-cats-rest");
+    let ticking = 0;
+    const tick = () => {
+      if (document.hidden || resting()) return;
+      const now = performance.now();
+      for (const cat of cats) {
+        if (cat.dataset.mark === "letter") continue;
+        let clock = clocks.get(cat);
+        if (!clock) {
+          clock = { blinkAt: now + between(500, 9000), openAt: 0, glanceAt: now + between(1500, 8000), backAt: 0, glancing: false };
+          clocks.set(cat, clock);
+        }
+        if (still.matches) { cat.removeAttribute("data-blink"); centre(cat, clock); continue; }
+        const st = cat.dataset.state || "idle";
+        if (clock.openAt && now >= clock.openAt) {
+          clock.openAt = 0;
+          cat.removeAttribute("data-blink");
+        } else if (!clock.openAt && now >= clock.blinkAt) {
+          cat.setAttribute("data-blink", "");
+          clock.openAt = now + 360;
+          const [low, high] = BLINK[st] || BLINK.idle;
+          clock.blinkAt = Math.random() < 0.15 ? clock.openAt + 150 : now + between(low, high);
+        }
+        if (st !== "idle" || cat.hasAttribute("data-look")) {
+          centre(cat, clock);
+          clock.glanceAt = Math.max(clock.glanceAt, now + 1500);
+        } else if (clock.glancing && now >= clock.backAt) {
+          centre(cat, clock);
+        } else if (!clock.glancing && now >= clock.glanceAt) {
+          const side = Math.random() < 0.5 ? -1 : 1;
+          set(cat, ".cat-glance", { "--glance-x": (side * between(0.55, 1)).toFixed(2), "--glance-y": between(-0.8, 0.5).toFixed(2) });
+          if (cat.classList.contains("catbot-robot")) cat.dataset.glance = side < 0 ? "near" : "far";
+          clock.glancing = true;
+          clock.backAt = now + between(700, 2200);
+          clock.glanceAt = clock.backAt + (Math.random() < 0.3 ? between(300, 900) : between(3500, 9000));
+        }
+      }
+    };
+    const startTicking = () => { if (!ticking) ticking = setInterval(tick, 250); };
+    const stopTicking = () => { if (ticking) { clearInterval(ticking); ticking = 0; } };
+    const rest = () => { stopTicking(); root.setAttribute("data-cats-rest", ""); };
+    const wake = () => { if (!document.hidden && document.hasFocus()) { root.removeAttribute("data-cats-rest"); startTicking(); } };
+    window.addEventListener("blur", rest);
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", () => (document.hidden ? rest() : wake()));
+    startTicking();
+
+    let curCat = null, frame = 0, px = 0, py = 0, under = null;
+    const release = () => {
+      if (!curCat) return;
+      set(curCat, ".cat-look", { "--look-x": null, "--look-y": null });
+      curCat.removeAttribute("data-look");
+      curCat = null;
+    };
+    const updateLook = () => {
+      frame = 0;
+      if (still.matches || !(under instanceof Element)) { release(); return; }
+      const area = under.closest("[data-cat-follow]");
+      const next = under.closest("svg.catbot-mark") || (area ? area.querySelector("svg.catbot-mark") : null);
+      if (next !== curCat) release();
+      if (!next) return;
+      curCat = next;
+      const box = curCat.getBoundingClientRect();
+      const dx = px - (box.left + box.width / 2), dy = py - (box.top + box.height / 2);
+      const reach = Math.max(Math.max(box.width / 2, 1), Math.hypot(dx, dy));
+      set(curCat, ".cat-look", { "--look-x": (dx / reach).toFixed(3), "--look-y": (dy / reach).toFixed(3) });
+      curCat.setAttribute("data-look", "");
+    };
+    document.addEventListener("pointermove", (e) => { px = e.clientX; py = e.clientY; under = e.target; if (!frame) frame = requestAnimationFrame(updateLook); }, { passive: true });
+    document.documentElement.addEventListener("pointerleave", () => { under = null; if (!frame) frame = requestAnimationFrame(updateLook); });
+  }
+
+  if (!window.__catbotRobotTint) {
+    window.__catbotRobotTint = true;
+    const images = new Map();
+    const loadImg = (url) => {
+      if (!images.has(url)) {
+        images.set(url, new Promise((ok, no) => {
+          const im = new Image();
+          im.onload = () => ok(im);
+          im.onerror = no;
+          im.src = url;
+        }));
+      }
+      return images.get(url);
+    };
+    const baked = new Map();
+    const bake = (base, mask, gloss, colour) => {
+      const key = `${base}|${colour}`;
+      if (!baked.has(key)) {
+        baked.set(key, Promise.all([loadImg(base), loadImg(mask), loadImg(gloss)]).then(([b, m, g]) => {
+          const w = b.naturalWidth, h = b.naturalHeight;
+          if (!w || !h) return null;
+          const tint = document.createElement("canvas");
+          tint.width = w; tint.height = h;
+          const t = tint.getContext("2d");
+          t.fillStyle = colour;
+          t.fillRect(0, 0, w, h);
+          t.globalCompositeOperation = "destination-in";
+          t.drawImage(m, 0, 0, w, h);
+          const out = document.createElement("canvas");
+          out.width = w; out.height = h;
+          const o = out.getContext("2d");
+          o.drawImage(b, 0, 0, w, h);
+          o.globalCompositeOperation = "multiply";
+          o.drawImage(tint, 0, 0);
+          o.globalCompositeOperation = "screen";
+          o.drawImage(g, 0, 0, w, h);
+          o.globalCompositeOperation = "destination-in";
+          o.drawImage(b, 0, 0, w, h);
+          return out.toDataURL("image/png");
+        }).catch(() => null));
+      }
+      return baked.get(key);
+    };
+    const paintRobots = () => {
+      for (const el of document.getElementsByClassName("catbot-robot")) {
+        const { robotBase: base, robotMask: mask, robotGloss: gloss, robotColor: colour } = el.dataset;
+        const strip = el.querySelector(".robot-looks");
+        if (!base || !mask || !gloss || !colour || !strip) continue;
+        const want = `${base}|${colour}`;
+        if (el.__tintFor === want) continue;
+        el.__tintFor = want;
+        bake(base, mask, gloss, colour).then((url) => {
+          if (el.__tintFor !== want || !url) return;
+          strip.style.setProperty("--robot-baked", `url("${url}")`);
+          strip.setAttribute("data-baked", "");
+        });
+      }
+    };
+    let f = 0;
+    const soon = () => { if (!f) f = requestAnimationFrame(() => { f = 0; paintRobots(); }); };
+    new MutationObserver(soon).observe(document.body, { childList: true, subtree: true });
+    window.__paintCatbotRobots = soon;
+    soon();
+  }
+}
+
 const DEFAULT_TEAMS = ["studio", "headquarters"];
 
 const state = {
   layout: { order: ["left_sidebar", "chat", "artifact_stage"], widths: [0.26, 0.39, 0.35] },
-  // Collapse Team Inbox by default when empty; Bots, Projects, and Dual-GPU stay expanded.
+  minimizedPanels: new Set(),
+  // Collapse Team Inbox by default when empty; Teams & Bots, Projects, and Dual-GPU stay expanded.
   collapsedFences: new Set(["inbox"]),
+  collapsedTeams: new Set(),
+  botViewMode: "teams", // "teams" | "all"
   inboxUserToggled: false,
   openPopover: null, // "skydive" | "models" | "remote" | null
   botFilter: "",
@@ -21,6 +296,7 @@ const state = {
   speaking: false,
   driveTargets: null,
   driveFrame: null,
+  teams: [],
   channels: [],
   activeChannelId: null,
   channelMessages: [],
@@ -32,6 +308,7 @@ const state = {
   slots: [],
   bots: [],
   activeBot: "codemonkey",
+  justRepliedBot: null,
   activeSlot: "",
   activeThreadId: null,
   threads: [],
@@ -179,37 +456,103 @@ function renderFence(id, title, badge, innerHtml) {
   `;
 }
 
+function renderBotRowHtml(b, chiefBotId = null) {
+  const active = b.bot_id === state.activeBot ? "active" : "";
+  const role = b.title || `@${b.bot_id}`;
+  const isChief = chiefBotId && b.bot_id === chiefBotId;
+  const botState = b.bot_id === state.activeBot && state.sendingChat ? "working" : "idle";
+  const hop = b.bot_id === state.justRepliedBot;
+  return `
+    <button type="button" class="bot-row ${active}" data-select-bot="${escapeHtml(b.bot_id)}" data-cat-follow="1">
+      <span class="catbot-mark-wrap">${renderBotMark(b, 28, botState, hop)}</span>
+      <span class="bot-info">
+        <span class="bot-name">${escapeHtml(b.name || b.bot_id)}${isChief ? `<span class="chief-star" title="Team Chief">★</span>` : ""}</span>
+        <span class="bot-role">${escapeHtml(role)}</span>
+      </span>
+      <span class="mono">@${escapeHtml(b.bot_id)}</span>
+    </button>`;
+}
+
 function renderBotsListHtml() {
   const q = state.botFilter.trim().toLowerCase();
   const bots = state.bots.length
     ? state.bots
-    : [{ bot_id: "codemonkey", name: "Codemonkey", title: "Systems & Rust Engineer", color: "#2dd4bf" }];
+    : [{ bot_id: "codemonkey", name: "Codemonkey", title: "Systems & Rust Engineer", color: "orange", mark: "robot-full" }];
   const filtered = q
     ? bots.filter((b) =>
         (b.name || "").toLowerCase().includes(q) ||
         (b.bot_id || "").toLowerCase().includes(q) ||
-        (b.title || "").toLowerCase().includes(q)
+        (b.title || "").toLowerCase().includes(q) ||
+        (b.team_id || "").toLowerCase().includes(q)
       )
     : bots;
   if (!filtered.length) {
     return `<div class="mono">No bots match "${escapeHtml(state.botFilter)}".</div>`;
   }
-  return filtered
-    .map((b) => {
-      const color = b.color && b.color.startsWith("#") ? b.color : "#2dd4bf";
-      const active = b.bot_id === state.activeBot ? "active" : "";
-      const role = b.title || `@${b.bot_id}`;
-      return `
-        <button type="button" class="bot-row ${active}" data-select-bot="${escapeHtml(b.bot_id)}">
-          <span class="bot-dot" style="background:${escapeHtml(color)};color:${escapeHtml(color)}"></span>
-          <span class="bot-info">
-            <span class="bot-name">${escapeHtml(b.name || b.bot_id)}</span>
-            <span class="bot-role">${escapeHtml(role)}</span>
-          </span>
-          <span class="mono">@${escapeHtml(b.bot_id)}</span>
-        </button>`;
-    })
-    .join("");
+
+  // Flat list when toggled to "All" or when no teams exist yet.
+  if (state.botViewMode === "all" || !state.teams.length) {
+    return filtered.map((b) => renderBotRowHtml(b)).join("");
+  }
+
+  const byId = new Map(filtered.map((b) => [b.bot_id, b]));
+  const placed = new Set();
+  const sections = [];
+
+  for (const team of state.teams) {
+    const members = [];
+    for (const mid of team.members || []) {
+      const b = byId.get(mid);
+      if (b) {
+        members.push(b);
+        placed.add(mid);
+      }
+    }
+    // Also catch bots whose team_id matches this team
+    for (const b of filtered) {
+      if (!placed.has(b.bot_id) && b.team_id === team.team_id) {
+        members.push(b);
+        placed.add(b.bot_id);
+      }
+    }
+    if (q && !members.length && !(team.name || "").toLowerCase().includes(q)) continue;
+    const collapsed = !q && state.collapsedTeams.has(team.team_id) ? "collapsed" : "";
+    const badgeColor = resolveColorHex(team.color || "teal");
+    const chiefBot = team.chief_bot_id ? byId.get(team.chief_bot_id) || state.bots.find((x) => x.bot_id === team.chief_bot_id) : null;
+    sections.push(`
+      <div class="team-group ${collapsed}" data-team-group="${escapeHtml(team.team_id)}">
+        <div class="team-head" data-toggle-team="${escapeHtml(team.team_id)}">
+          <div class="team-head-left">
+            <span class="team-badge" style="background:linear-gradient(150deg,color-mix(in srgb,${badgeColor} 80%,#fff),${badgeColor})">#</span>
+            <span class="team-name">${collapsed ? "▸" : "▾"} ${escapeHtml(team.name)}</span>
+          </div>
+          <span class="pill pill-muted" title="${chiefBot ? `Chief: ${escapeHtml(chiefBot.name)}` : ""}">${members.length}</span>
+        </div>
+        <div class="team-members">
+          ${members.length ? members.map((b) => renderBotRowHtml(b, team.chief_bot_id)).join("") : `<div class="mono" style="padding:3px 5px">No members yet</div>`}
+        </div>
+      </div>`);
+  }
+
+  const unassigned = filtered.filter((b) => !placed.has(b.bot_id));
+  if (unassigned.length) {
+    const collapsed = !q && state.collapsedTeams.has("__unassigned") ? "collapsed" : "";
+    sections.push(`
+      <div class="team-group ${collapsed}" data-team-group="__unassigned">
+        <div class="team-head" data-toggle-team="__unassigned">
+          <div class="team-head-left">
+            <span class="team-badge" style="background:#475569">•</span>
+            <span class="team-name">${collapsed ? "▸" : "▾"} Unassigned</span>
+          </div>
+          <span class="pill pill-muted">${unassigned.length}</span>
+        </div>
+        <div class="team-members">
+          ${unassigned.map((b) => renderBotRowHtml(b)).join("")}
+        </div>
+      </div>`);
+  }
+
+  return sections.join("");
 }
 
 function renderProjectsListHtml() {
@@ -239,9 +582,10 @@ function renderProjectsListHtml() {
 
       let bodyHtml = "";
       if (expanded) {
+        const teamIds = state.teams.length ? state.teams.map((t) => t.team_id) : DEFAULT_TEAMS;
         const checks = [
           ...botIds.map((b) => ({ kind: "bot", id: b, label: `@${b}` })),
-          ...DEFAULT_TEAMS.map((t) => ({ kind: "team", id: t, label: `#${t}` })),
+          ...teamIds.map((t) => ({ kind: "team", id: t, label: `#${t}` })),
         ]
           .map((o) => {
             const checked = ownerSet.has(`${o.kind}:${o.id}`) ? "checked" : "";
@@ -409,10 +753,14 @@ function renderPopoverHtml() {
 }
 
 function renderLeftPanelBody() {
-  // 1. Bots card (default V1-style Bots sidebar)
+  // 1. Teams & Bots card (default V1-style Teams + animated Bots sidebar, resizable vertically)
   const botsBody = `
-    <input id="bot-filter-input" class="filter-input" type="text" placeholder="Filter bots..." value="${escapeHtml(state.botFilter)}" />
-    <div id="bots-list-container" class="sidebar-scroll-list bots-list">${renderBotsListHtml()}</div>
+    <div class="card-row">
+      <input id="bot-filter-input" class="filter-input" style="flex:1" type="text" placeholder="Filter teams or bots..." value="${escapeHtml(state.botFilter)}" />
+      <button type="button" class="btn btn-sm ${state.botViewMode === "teams" ? "btn-accent" : ""}" id="btn-toggle-bot-view" title="Toggle Grouped by Team vs All Bots">${state.botViewMode === "teams" ? "Teams" : "All"}</button>
+      <button type="button" class="btn btn-sm" id="btn-new-team" title="Create a new bot team">+ Team</button>
+    </div>
+    <div id="bots-list-container" class="sidebar-scroll-list bots-list" title="Drag bottom-right corner to resize taller or shorter">${renderBotsListHtml()}</div>
   `;
 
   // 2. Projects card (reads ~/Projects folder read-only)
@@ -471,8 +819,11 @@ function renderLeftPanelBody() {
   const hud = state.drive.hud || { active: false, halted: false };
   const driveBadge = hud.active ? "HUD ON" : hud.halted ? "HALTED" : "SAFE";
 
+  const botsBadge = state.teams.length
+    ? `${state.teams.length} teams · ${state.bots.length || 1}`
+    : `${state.bots.length || 1}`;
   const cardsHtml = [
-    renderFence("bots", "Bots", `${state.bots.length || 1}`, botsBody),
+    renderFence("bots", "Teams & Bots", botsBadge, botsBody),
     renderFence("projects", "Projects", `${state.projectEntries.length}`, projectsBody),
     renderFence("gpus", "Dual-GPU VRAM Deck", `${state.gpus.devices.length} GPUs`, gpuHtml),
     renderFence("inbox", "Team Inbox & Branches", `${state.inbox.length}`, inboxHtml),
@@ -552,6 +903,13 @@ async function interruptVoice() {
 }
 
 function renderChatPanelBody() {
+  const activeBotObj =
+    state.bots.find((b) => b.bot_id === state.activeBot) ||
+    { bot_id: state.activeBot, name: state.activeBot, title: "", color: "teal", mark: "cat-head" };
+  const activeTeamObj = activeBotObj.team_id
+    ? state.teams.find((t) => t.team_id === activeBotObj.team_id)
+    : null;
+
   const msgs = state.messages.length
     ? state.messages
         .map((m, idx) => {
@@ -566,9 +924,17 @@ function renderChatPanelBody() {
             m.role !== "user"
               ? `<button type="button" class="icon-btn" data-speak-msg="${idx}" title="Speak with local Kokoro/Piper">🔊</button>`
               : "";
+          const senderSlug = String(m.sender || "").replace(/^@/, "");
+          const senderBot = m.role !== "user"
+            ? state.bots.find((b) => b.bot_id === senderSlug) || activeBotObj
+            : null;
+          const avatarHtml = senderBot
+            ? `<span class="catbot-mark-wrap">${renderBotMark(senderBot, 22, "idle", false)}</span>`
+            : "";
           return `
-          <div class="msg ${m.role === "user" ? "msg-user" : "msg-bot"}">
+          <div class="msg ${m.role === "user" ? "msg-user" : "msg-bot"}" ${senderBot ? `data-cat-follow="1"` : ""}>
             <div class="msg-meta">
+              ${avatarHtml}
               <strong>${escapeHtml(m.sender || m.who || m.role)}</strong>
               ${m.slot_id ? `<span class="mono">${escapeHtml(m.slot_id)}</span>` : ""}
               ${usageStr}
@@ -609,13 +975,26 @@ function renderChatPanelBody() {
        </div>`
     : "";
 
+  const bannerState = state.sendingChat ? "working" : state.pendingApproval ? "waiting" : "idle";
+  const bannerHop = state.justRepliedBot === activeBotObj.bot_id;
+
   return `
-    <div class="card-row" style="flex-wrap:wrap">
-      <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
-        <select id="bot-select" class="btn btn-sm">${botOpts}</select>
-        <button type="button" class="btn btn-sm" id="btn-edit-bot" title="Edit bot instructions, title, color, and default model">✎ Edit</button>
-        <select id="slot-select" class="btn btn-sm">${slotOpts}</select>
+    <div class="chat-bot-banner" data-cat-follow="1">
+      <span class="catbot-mark-wrap">${renderBotMark(activeBotObj, 36, bannerState, bannerHop)}</span>
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <strong style="font-size:13.5px">${escapeHtml(activeBotObj.name || activeBotObj.bot_id)}</strong>
+          ${activeTeamObj ? `<span class="pill pill-muted">#${escapeHtml(activeTeamObj.name)}</span>` : ""}
+          ${activeBotObj.title ? `<span class="mono">${escapeHtml(activeBotObj.title)}</span>` : ""}
+        </div>
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:4px">
+          <select id="bot-select">${botOpts}</select>
+          <button type="button" class="btn btn-sm" id="btn-edit-bot" title="Edit bot mascot, color, team, instructions, and model">✎ Edit Look &amp; Role</button>
+          <select id="slot-select">${slotOpts}</select>
+        </div>
       </div>
+    </div>
+    <div class="card-row" style="flex-wrap:wrap">
       <div style="display:flex;gap:5px;flex-wrap:wrap">
         <button type="button" class="btn btn-sm ${state.autoSpeak ? "btn-accent" : ""}" id="btn-toggle-autospeak" title="Auto-speak replies via local Kokoro/Piper">${state.autoSpeak ? "🔊 Auto" : "🔇 Voice"}</button>
         <button type="button" class="btn btn-sm btn-danger" id="btn-stop-voice" title="Instant barge-in voice stop">■</button>
@@ -830,22 +1209,32 @@ const PANEL_META = {
 function renderWorkspace() {
   const grid = document.getElementById("workspace-grid");
   const { order, widths } = state.layout;
+  const openIndices = order.map((r, i) => (state.minimizedPanels.has(r) ? -1 : i)).filter((i) => i >= 0);
+  const openWeightSum = openIndices.reduce((acc, i) => acc + widths[i], 0) || 1;
   let html = "";
 
   order.forEach((role, idx) => {
     const meta = PANEL_META[role];
-    const pct = (widths[idx] * 100).toFixed(2);
+    const minimized = state.minimizedPanels.has(role);
+    const flexStyle = minimized
+      ? ""
+      : openIndices.length === 3
+        ? `flex: 0 0 calc(${(widths[idx] * 100).toFixed(2)}% - 8px)`
+        : `flex: ${(widths[idx] / openWeightSum).toFixed(4)} 1 0%`;
     html += `
-      <section class="panel" data-panel-role="${role}" data-slot="${idx}" style="flex: 0 0 calc(${pct}% - 6px)">
-        <div class="panel-head" draggable="true" data-drag-role="${role}" title="Drag header onto another panel to swap positions">
+      <section class="panel ${minimized ? "minimized" : ""}" data-panel-role="${role}" data-slot="${idx}" style="${flexStyle}">
+        <div class="panel-head" draggable="true" data-drag-role="${role}" title="${minimized ? "Click to restore panel" : "Drag header onto another panel to swap positions"}">
           <span class="panel-title"><span>${meta.icon}</span> ${meta.title}</span>
-          <span class="mono">slot ${idx + 1} · drag to swap</span>
+          <div class="panel-head-actions">
+            <span class="mono panel-head-meta">${Math.round(widths[idx] * 100)}%</span>
+            <button type="button" class="icon-btn" data-minimize-panel="${role}" title="${minimized ? "Restore panel" : "Minimize panel to give others more room"}">${minimized ? "⊞" : "⊟"}</button>
+          </div>
         </div>
         <div class="panel-body ${meta.bodyClass}">${meta.render()}</div>
       </section>
     `;
     if (idx < 2) {
-      html += `<div class="resizer" data-resize-left="${idx}" title="Drag to resize panels"></div>`;
+      html += `<div class="resizer" data-resize-left="${idx}" title="Drag to resize windows · Double-click to equalize"></div>`;
     }
   });
 
@@ -853,6 +1242,8 @@ function renderWorkspace() {
   const chatStream = document.getElementById("chat-stream");
   if (chatStream) chatStream.scrollTop = chatStream.scrollHeight;
   bindWorkspaceEvents();
+  initMascotEngines();
+  if (window.__paintCatbotRobots) window.__paintCatbotRobots();
 }
 
 async function openProjectFolder(name, rootPath) {
@@ -918,6 +1309,20 @@ async function runStudioConcept(promptGoal, styleNotes, maxIterations) {
 }
 
 function bindBotRowEvents() {
+  document.querySelectorAll("[data-toggle-team]").forEach((head) => {
+    head.addEventListener("click", () => {
+      const tid = head.dataset.toggleTeam;
+      if (state.collapsedTeams.has(tid)) state.collapsedTeams.delete(tid);
+      else state.collapsedTeams.add(tid);
+      const box = document.getElementById("bots-list-container");
+      if (box) {
+        box.innerHTML = renderBotsListHtml();
+        bindBotRowEvents();
+        if (window.__paintCatbotRobots) window.__paintCatbotRobots();
+      }
+    });
+  });
+
   document.querySelectorAll("[data-select-bot]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.activeBot = btn.dataset.selectBot;
@@ -1010,37 +1415,111 @@ function bindWorkspaceEvents() {
     });
   });
 
+  document.querySelectorAll("[data-minimize-panel]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const role = btn.dataset.minimizePanel;
+      if (state.minimizedPanels.has(role)) {
+        state.minimizedPanels.delete(role);
+      } else if (state.minimizedPanels.size < 2) {
+        state.minimizedPanels.add(role);
+      }
+      renderWorkspace();
+    });
+  });
+
+  document.querySelectorAll(".panel.minimized .panel-head").forEach((head) => {
+    head.addEventListener("click", () => {
+      const role = head.dataset.dragRole;
+      if (role && state.minimizedPanels.has(role)) {
+        state.minimizedPanels.delete(role);
+        renderWorkspace();
+      }
+    });
+  });
+
+  const resizeHud = document.getElementById("resize-hud");
+  const showResizeHud = () => {
+    if (!resizeHud) return;
+    const p = state.layout.widths.map((w) => `${Math.round(w * 100)}%`).join("  |  ");
+    resizeHud.textContent = `Window widths: ${p}`;
+    resizeHud.classList.remove("hidden");
+  };
+
   document.querySelectorAll(".resizer").forEach((bar) => {
-    bar.addEventListener("mousedown", (ev) => {
+    bar.addEventListener("dblclick", () => {
+      state.minimizedPanels.clear();
+      state.layout.widths = [0.3333, 0.3334, 0.3333];
+      renderWorkspace();
+      persistLayout();
+    });
+
+    bar.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
+      state.minimizedPanels.clear();
       const leftIdx = Number(bar.dataset.resizeLeft);
       const rightIdx = leftIdx + 1;
       const startX = ev.clientX;
       const totalW = document.getElementById("workspace-grid").clientWidth || 1200;
       const startWidths = [...state.layout.widths];
       bar.classList.add("active");
+      document.body.classList.add("is-resizing");
+      try { bar.setPointerCapture(ev.pointerId); } catch (_) {}
+      showResizeHud();
+
       const onMove = (m) => {
         const dx = (m.clientX - startX) / totalW;
         let wL = startWidths[leftIdx] + dx;
         let wR = startWidths[rightIdx] - dx;
-        if (wL < 0.14) { wR -= 0.14 - wL; wL = 0.14; }
-        if (wR < 0.14) { wL -= 0.14 - wR; wR = 0.14; }
+        if (wL < 0.12) { wR -= 0.12 - wL; wL = 0.12; }
+        if (wR < 0.12) { wL -= 0.12 - wR; wR = 0.12; }
         state.layout.widths[leftIdx] = wL;
         state.layout.widths[rightIdx] = wR;
         document.querySelectorAll(".panel").forEach((p, i) => {
-          p.style.flex = `0 0 calc(${(state.layout.widths[i] * 100).toFixed(2)}% - 6px)`;
+          p.style.flex = `0 0 calc(${(state.layout.widths[i] * 100).toFixed(2)}% - 8px)`;
+          const badge = p.querySelector(".panel-head-meta");
+          if (badge) badge.textContent = `${Math.round(state.layout.widths[i] * 100)}%`;
         });
+        showResizeHud();
       };
-      const onUp = () => {
+      const onUp = (u) => {
         bar.classList.remove("active");
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
+        document.body.classList.remove("is-resizing");
+        if (resizeHud) resizeHud.classList.add("hidden");
+        try { bar.releasePointerCapture(u.pointerId); } catch (_) {}
+        bar.removeEventListener("pointermove", onMove);
+        bar.removeEventListener("pointerup", onUp);
+        bar.removeEventListener("pointercancel", onUp);
         persistLayout();
       };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
+      bar.addEventListener("pointermove", onMove);
+      bar.addEventListener("pointerup", onUp);
+      bar.addEventListener("pointercancel", onUp);
     });
   });
+
+  const toggleBotViewBtn = document.getElementById("btn-toggle-bot-view");
+  if (toggleBotViewBtn) {
+    toggleBotViewBtn.addEventListener("click", () => {
+      state.botViewMode = state.botViewMode === "teams" ? "all" : "teams";
+      renderWorkspace();
+    });
+  }
+
+  const newTeamBtn = document.getElementById("btn-new-team");
+  if (newTeamBtn) {
+    newTeamBtn.addEventListener("click", () => {
+      const chiefSel = document.getElementById("team-edit-chief");
+      chiefSel.innerHTML = `<option value="">(no chief)</option>` + state.bots
+        .map((b) => `<option value="${escapeHtml(b.bot_id)}">${escapeHtml(b.name || b.bot_id)}</option>`)
+        .join("");
+      const colorSel = document.getElementById("team-edit-color");
+      colorSel.innerHTML = Object.keys(IDENTITY_COLORS)
+        .map((c) => `<option value="${c}">${c}</option>`)
+        .join("");
+      document.getElementById("team-modal").classList.remove("hidden");
+    });
+  }
 
   document.querySelectorAll("[data-toggle-fence]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -1221,12 +1700,18 @@ function bindWorkspaceEvents() {
       document.getElementById("bot-edit-id").value = bot.bot_id;
       document.getElementById("bot-edit-name").value = bot.name || bot.bot_id;
       document.getElementById("bot-edit-title").value = bot.title || "";
-      document.getElementById("bot-edit-color").value = bot.color || "#2dd4bf";
+      document.getElementById("bot-edit-color").value = bot.color || "teal";
+      document.getElementById("bot-edit-mark").value = bot.mark || "cat-head";
       document.getElementById("bot-edit-instructions").value = bot.instructions || "";
       const slotSel = document.getElementById("bot-edit-slot");
       slotSel.innerHTML = `<option value="">(auto)</option>` + state.slots
         .map((s) => `<option value="${escapeHtml(s.slot.id)}" ${s.slot.id === bot.default_slot_id ? "selected" : ""}>${escapeHtml(s.slot.model_name)}</option>`)
         .join("");
+      const teamSel = document.getElementById("bot-edit-team");
+      teamSel.innerHTML = `<option value="">(unassigned)</option>` + state.teams
+        .map((t) => `<option value="${escapeHtml(t.team_id)}" ${t.team_id === bot.team_id ? "selected" : ""}>${escapeHtml(t.name)}</option>`)
+        .join("");
+      renderBotLookPickers(bot);
       document.getElementById("bot-modal").classList.remove("hidden");
     });
   }
@@ -1426,6 +1911,8 @@ function bindWorkspaceEvents() {
         });
         state.activeThreadId = res.outcome.thread_id;
         state.pendingApproval = res.outcome.pending_approval || null;
+        state.justRepliedBot = state.activeBot;
+        setTimeout(() => { state.justRepliedBot = null; }, 1200);
         if (state.autoSpeak && res.outcome.reply && res.outcome.reply.content) {
           speakText(res.outcome.reply.content);
         }
@@ -1443,13 +1930,14 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, slotsRes, botsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
+    const [health, bricks, gpus, slotsRes, botsRes, teamsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
       await Promise.all([
         api("/api/health"),
         api("/api/bricks"),
         api("/rpc/v1/gpus"),
         api("/rpc/v1/infer/slots"),
         api("/rpc/v1/bots"),
+        api("/rpc/v1/teams"),
         api("/rpc/v1/projects/folder"),
         api("/rpc/v1/team/inbox"),
         api("/rpc/v1/audit"),
@@ -1476,6 +1964,7 @@ async function refreshAll() {
       state.activeSlot = pref.slot.id;
     }
     state.bots = botsRes.bots || [];
+    state.teams = teamsRes.teams || [];
     if (state.bots.length && !state.bots.some((b) => b.bot_id === state.activeBot)) {
       state.activeBot = state.bots[0].bot_id;
     }
@@ -1532,21 +2021,98 @@ window.addEventListener("keydown", (e) => {
 document.getElementById("btn-import-v1").addEventListener("click", async () => {
   try {
     const res = await api("/rpc/v1/bots/import-v1", { method: "POST", body: JSON.stringify({}) });
-    logStage("log", `Imported ${res.summary.bots_imported} bot(s) read-only from Catbot V1.`);
+    logStage("log", `Synced ${res.summary.bots_imported} bot(s) and ${res.summary.teams_imported || 0} team(s) read-only from Catbot V1.`);
     await refreshAll();
   } catch (e) {
-    alert("Could not import V1 bots: " + e.message);
+    alert("Could not sync V1 bots & teams: " + e.message);
   }
+});
+
+function applyWidthPreset(widths) {
+  state.minimizedPanels.clear();
+  state.layout.widths = widths;
+  renderWorkspace();
+  persistLayout();
+}
+
+document.getElementById("btn-preset-equal").addEventListener("click", () => applyWidthPreset([0.3333, 0.3334, 0.3333]));
+document.getElementById("btn-preset-chat").addEventListener("click", () => {
+  const idx = state.layout.order.indexOf("chat");
+  const w = [0.22, 0.22, 0.22];
+  w[idx >= 0 ? idx : 1] = 0.56;
+  applyWidthPreset(w);
+});
+document.getElementById("btn-preset-stage").addEventListener("click", () => {
+  const idx = state.layout.order.indexOf("artifact_stage");
+  const w = [0.22, 0.22, 0.22];
+  w[idx >= 0 ? idx : 2] = 0.56;
+  applyWidthPreset(w);
 });
 
 document.getElementById("btn-swap-lc").addEventListener("click", () => swapSlots(0, 1));
 document.getElementById("btn-swap-cr").addEventListener("click", () => swapSlots(1, 2));
 document.getElementById("btn-swap-lr").addEventListener("click", () => swapSlots(0, 2));
 document.getElementById("btn-reset-layout").addEventListener("click", () => {
+  state.minimizedPanels.clear();
   state.layout = { order: ["left_sidebar", "chat", "artifact_stage"], widths: [0.26, 0.39, 0.35] };
   renderWorkspace();
   persistLayout();
 });
+
+const teamModal = document.getElementById("team-modal");
+document.getElementById("btn-close-team-modal").addEventListener("click", () => teamModal.classList.add("hidden"));
+document.getElementById("btn-cancel-team-modal").addEventListener("click", () => teamModal.classList.add("hidden"));
+document.getElementById("team-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/rpc/v1/teams", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("team-edit-name").value.trim(),
+        chief_bot_id: document.getElementById("team-edit-chief").value || null,
+        color: document.getElementById("team-edit-color").value || "teal",
+        instructions: document.getElementById("team-edit-instructions").value || "",
+        sort_order: state.teams.length,
+      }),
+    });
+    teamModal.classList.add("hidden");
+    e.target.reset();
+    await refreshAll();
+  } catch (err) {
+    alert("Could not save team: " + err.message);
+  }
+});
+
+function renderBotLookPickers(bot) {
+  const curMark = document.getElementById("bot-edit-mark").value || bot.mark || "cat-head";
+  const curColor = document.getElementById("bot-edit-color").value || bot.color || "teal";
+  const markBox = document.getElementById("bot-mark-picker");
+  markBox.innerHTML = MASCOT_MARKS.map(([key, label]) => {
+    const sample = { bot_id: `${bot.bot_id}-${key}`, name: bot.name || bot.bot_id, mark: key, color: curColor };
+    return `<button type="button" class="mascot-tile ${key === curMark ? "selected" : ""}" data-pick-mark="${key}">
+      ${renderBotMark(sample, 28, "idle", false)}
+      <span>${escapeHtml(label)}</span>
+    </button>`;
+  }).join("");
+  markBox.querySelectorAll("[data-pick-mark]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("bot-edit-mark").value = btn.dataset.pickMark;
+      renderBotLookPickers(bot);
+    });
+  });
+
+  const colorBox = document.getElementById("bot-color-picker");
+  colorBox.innerHTML = Object.entries(IDENTITY_COLORS)
+    .map(([name, hex]) => `<button type="button" class="color-swatch ${curColor.toLowerCase() === name ? "selected" : ""}" data-pick-color="${name}" style="background:${hex}" title="${name}"></button>`)
+    .join("");
+  colorBox.querySelectorAll("[data-pick-color]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("bot-edit-color").value = btn.dataset.pickColor;
+      renderBotLookPickers(bot);
+    });
+  });
+  if (window.__paintCatbotRobots) window.__paintCatbotRobots();
+}
 
 const modal = document.getElementById("project-modal");
 document.getElementById("btn-new-project").addEventListener("click", () => modal.classList.remove("hidden"));
@@ -1593,7 +2159,9 @@ document.getElementById("bot-form").addEventListener("submit", async (e) => {
         bot_id,
         name: document.getElementById("bot-edit-name").value.trim(),
         title: document.getElementById("bot-edit-title").value.trim(),
-        color: document.getElementById("bot-edit-color").value.trim() || "#2dd4bf",
+        color: document.getElementById("bot-edit-color").value.trim() || "teal",
+        mark: document.getElementById("bot-edit-mark").value.trim() || "cat-head",
+        team_id: document.getElementById("bot-edit-team").value,
         default_slot_id: document.getElementById("bot-edit-slot").value || null,
         instructions: document.getElementById("bot-edit-instructions").value,
         source: existing.source || "v2",

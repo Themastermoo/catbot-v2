@@ -79,7 +79,33 @@ pub fn migrations() -> Vec<SqlMigration> {
                   PRIMARY KEY (v1_kind, v1_id)
               );"
             .into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 3,
+        description: "add bot mascot mark plus bot_teams and bot_team_members tables".into(),
+        sql: "ALTER TABLE bot_profiles ADD COLUMN mark TEXT NOT NULL DEFAULT 'cat-head';
+              CREATE TABLE IF NOT EXISTS bot_teams (
+                  team_id TEXT PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  chief_bot_id TEXT,
+                  color TEXT NOT NULL DEFAULT 'teal',
+                  instructions TEXT NOT NULL DEFAULT '',
+                  sort_order INTEGER NOT NULL DEFAULT 0,
+                  updated_at TEXT NOT NULL
+              );
+              CREATE TABLE IF NOT EXISTS bot_team_members (
+                  team_id TEXT NOT NULL REFERENCES bot_teams(team_id) ON DELETE CASCADE,
+                  bot_id TEXT NOT NULL REFERENCES bot_profiles(bot_id) ON DELETE CASCADE,
+                  sort_order INTEGER NOT NULL DEFAULT 0,
+                  PRIMARY KEY (team_id, bot_id)
+              );"
+            .into(),
     }]
+}
+
+fn default_mark() -> String {
+    "cat-head".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,8 +116,33 @@ pub struct BotProfile {
     pub instructions: String,
     pub default_slot_id: Option<String>,
     pub color: String,
+    #[serde(default = "default_mark")]
+    pub mark: String,
+    #[serde(default)]
+    pub team_id: Option<String>,
     pub source: String,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotTeam {
+    pub team_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub chief_bot_id: Option<String>,
+    #[serde(default = "default_team_color")]
+    pub color: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default)]
+    pub members: Vec<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+fn default_team_color() -> String {
+    "teal".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +196,7 @@ pub struct PendingToolApproval {
 pub struct V1ImportSummary {
     pub source_db: PathBuf,
     pub bots_imported: usize,
+    pub teams_imported: usize,
     pub bot_ids: Vec<String>,
 }
 
@@ -217,31 +269,35 @@ impl SqliteChatHub {
                 "Codemonkey",
                 "Systems & Rust Engineer",
                 "You are Codemonkey, Moo's modular Rust and software engineering specialist. Give crisp, direct, actionable answers. Use tools when searching VaultCodex or inspecting assigned projects.",
-                "#2dd4bf",
+                "orange",
+                "robot-full",
             ),
             (
                 "palette",
                 "Palette",
                 "Art Director & Concept Lead",
                 "You are Palette, Moo's graphic design and concept-art specialist. Craft vivid visual direction, lighting, composition, and ComfyUI workflow plans for Catbot Studio V2.",
-                "#f472b6",
+                "pink",
+                "robot-full",
             ),
             (
                 "gamewright",
                 "Gamewright",
                 "Game Systems & Interactive Builder",
                 "You are Gamewright, Moo's game design and interactive prototype specialist. Design crisp playable loops, mechanics, and HTML5/Rust prototypes for the Artifact Stage.",
-                "#60a5fa",
+                "purple",
+                "robot-full",
             ),
             (
                 "moxie",
                 "Moxie",
                 "Chief of Staff & Coordinator",
                 "You are Moxie, Moo's Chief of Staff. Track projects, coordinate bot hand-offs, keep notes crisp, and delegate specialized tasks clearly.",
-                "#f59e0b",
+                "teal",
+                "robot-head",
             ),
         ];
-        for (id, name, title, instr, color) in defaults {
+        for (id, name, title, instr, color, mark) in defaults {
             self.upsert_bot(BotProfile {
                 bot_id: id.into(),
                 name: name.into(),
@@ -249,6 +305,8 @@ impl SqliteChatHub {
                 instructions: instr.into(),
                 default_slot_id: None,
                 color: color.into(),
+                mark: mark.into(),
+                team_id: None,
                 source: "v2-default".into(),
                 updated_at: Utc::now(),
             })?;
@@ -258,30 +316,56 @@ impl SqliteChatHub {
 
     pub fn upsert_bot(&self, mut bot: BotProfile) -> Result<BotProfile, ChatHubError> {
         bot.updated_at = Utc::now();
-        let guard = self.ledger.lock().unwrap();
-        guard.connection().execute(
-            "INSERT OR REPLACE INTO bot_profiles
-             (bot_id, name, title, instructions, default_slot_id, color, source, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                bot.bot_id,
-                bot.name,
-                bot.title,
-                bot.instructions,
-                bot.default_slot_id,
-                bot.color,
-                bot.source,
-                bot.updated_at.to_rfc3339()
-            ],
-        )?;
+        if bot.mark.trim().is_empty() {
+            bot.mark = default_mark();
+        }
+        let team_id = bot.team_id.clone();
+        {
+            let guard = self.ledger.lock().unwrap();
+            guard.connection().execute(
+                "INSERT INTO bot_profiles
+                 (bot_id, name, title, instructions, default_slot_id, color, mark, source, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(bot_id) DO UPDATE SET
+                   name = excluded.name,
+                   title = excluded.title,
+                   instructions = excluded.instructions,
+                   default_slot_id = COALESCE(excluded.default_slot_id, bot_profiles.default_slot_id),
+                   color = excluded.color,
+                   mark = excluded.mark,
+                   source = excluded.source,
+                   updated_at = excluded.updated_at",
+                params![
+                    bot.bot_id,
+                    bot.name,
+                    bot.title,
+                    bot.instructions,
+                    bot.default_slot_id,
+                    bot.color,
+                    bot.mark,
+                    bot.source,
+                    bot.updated_at.to_rfc3339()
+                ],
+            )?;
+        }
+        if let Some(tid) = team_id {
+            if tid.trim().is_empty() {
+                self.set_bot_team(&bot.bot_id, None)?;
+                bot.team_id = None;
+            } else {
+                self.set_bot_team(&bot.bot_id, Some(tid.trim()))?;
+            }
+        }
         Ok(bot)
     }
 
     pub fn list_bots(&self) -> Result<Vec<BotProfile>, ChatHubError> {
         let guard = self.ledger.lock().unwrap();
         let mut stmt = guard.connection().prepare(
-            "SELECT bot_id, name, title, instructions, default_slot_id, color, source, updated_at
-             FROM bot_profiles ORDER BY name COLLATE NOCASE ASC",
+            "SELECT b.bot_id, b.name, b.title, b.instructions, b.default_slot_id, b.color, b.mark,
+                    (SELECT m.team_id FROM bot_team_members m WHERE m.bot_id = b.bot_id LIMIT 1) AS team_id,
+                    b.source, b.updated_at
+             FROM bot_profiles b ORDER BY b.name COLLATE NOCASE ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(BotProfile {
@@ -291,8 +375,10 @@ impl SqliteChatHub {
                 instructions: r.get(3)?,
                 default_slot_id: r.get(4)?,
                 color: r.get(5)?,
-                source: r.get(6)?,
-                updated_at: parse_dt(&r.get::<_, String>(7)?),
+                mark: r.get(6)?,
+                team_id: r.get(7)?,
+                source: r.get(8)?,
+                updated_at: parse_dt(&r.get::<_, String>(9)?),
             })
         })?;
         let mut out = Vec::new();
@@ -307,8 +393,10 @@ impl SqliteChatHub {
         guard
             .connection()
             .query_row(
-                "SELECT bot_id, name, title, instructions, default_slot_id, color, source, updated_at
-                 FROM bot_profiles WHERE bot_id = ?1",
+                "SELECT b.bot_id, b.name, b.title, b.instructions, b.default_slot_id, b.color, b.mark,
+                        (SELECT m.team_id FROM bot_team_members m WHERE m.bot_id = b.bot_id LIMIT 1) AS team_id,
+                        b.source, b.updated_at
+                 FROM bot_profiles b WHERE b.bot_id = ?1",
                 params![bot_id],
                 |r| {
                     Ok(BotProfile {
@@ -318,13 +406,115 @@ impl SqliteChatHub {
                         instructions: r.get(3)?,
                         default_slot_id: r.get(4)?,
                         color: r.get(5)?,
-                        source: r.get(6)?,
-                        updated_at: parse_dt(&r.get::<_, String>(7)?),
+                        mark: r.get(6)?,
+                        team_id: r.get(7)?,
+                        source: r.get(8)?,
+                        updated_at: parse_dt(&r.get::<_, String>(9)?),
                     })
                 },
             )
             .optional()?
             .ok_or_else(|| ChatHubError::UnknownBot(bot_id.to_string()))
+    }
+
+    pub fn list_teams(&self) -> Result<Vec<BotTeam>, ChatHubError> {
+        let guard = self.ledger.lock().unwrap();
+        let conn = guard.connection();
+        let mut stmt = conn.prepare(
+            "SELECT team_id, name, chief_bot_id, color, instructions, sort_order, updated_at
+             FROM bot_teams
+             ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(BotTeam {
+                team_id: r.get(0)?,
+                name: r.get(1)?,
+                chief_bot_id: r.get(2)?,
+                color: r.get(3)?,
+                instructions: r.get(4)?,
+                sort_order: r.get(5)?,
+                members: Vec::new(),
+                updated_at: parse_dt(&r.get::<_, String>(6)?),
+            })
+        })?;
+        let mut teams = Vec::new();
+        for row in rows {
+            let mut team = row?;
+            let mut mstmt = conn.prepare(
+                "SELECT m.bot_id
+                 FROM bot_team_members m
+                 JOIN bot_profiles b ON b.bot_id = m.bot_id
+                 WHERE m.team_id = ?1
+                 ORDER BY m.sort_order ASC, b.name COLLATE NOCASE ASC",
+            )?;
+            let members: Vec<String> = mstmt
+                .query_map(params![team.team_id], |r| r.get::<_, String>(0))?
+                .flatten()
+                .collect();
+            team.members = members;
+            teams.push(team);
+        }
+        Ok(teams)
+    }
+
+    pub fn upsert_team(&self, mut team: BotTeam) -> Result<BotTeam, ChatHubError> {
+        team.updated_at = Utc::now();
+        if team.team_id.trim().is_empty() {
+            team.team_id = normalize_bot_id(&team.name, "team");
+        }
+        if team.color.trim().is_empty() {
+            team.color = default_team_color();
+        }
+        let guard = self.ledger.lock().unwrap();
+        guard.connection().execute(
+            "INSERT INTO bot_teams (team_id, name, chief_bot_id, color, instructions, sort_order, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(team_id) DO UPDATE SET
+               name = excluded.name,
+               chief_bot_id = excluded.chief_bot_id,
+               color = excluded.color,
+               instructions = excluded.instructions,
+               sort_order = excluded.sort_order,
+               updated_at = excluded.updated_at",
+            params![
+                team.team_id,
+                team.name,
+                team.chief_bot_id,
+                team.color,
+                team.instructions,
+                team.sort_order,
+                team.updated_at.to_rfc3339()
+            ],
+        )?;
+        Ok(team)
+    }
+
+    pub fn set_bot_team(&self, bot_id: &str, team_id: Option<&str>) -> Result<(), ChatHubError> {
+        let guard = self.ledger.lock().unwrap();
+        let conn = guard.connection();
+        conn.execute(
+            "DELETE FROM bot_team_members WHERE bot_id = ?1",
+            params![bot_id],
+        )?;
+        if let Some(tid) = team_id
+            && !tid.trim().is_empty()
+        {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM bot_teams WHERE team_id = ?1)",
+                    params![tid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if exists {
+                conn.execute(
+                    "INSERT OR REPLACE INTO bot_team_members (team_id, bot_id, sort_order)
+                     VALUES (?1, ?2, 0)",
+                    params![tid, bot_id],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn ensure_default_thread(&self, bot_id: &str) -> Result<ChatThread, ChatHubError> {
@@ -490,13 +680,21 @@ impl SqliteChatHub {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
 
-        let mut stmt = conn.prepare(
-            "SELECT b.id, b.name, COALESCE(p.title, ''), COALESCE(b.instructions, ''), COALESCE(b.color, '#2dd4bf')
+        let has_mark_col = column_exists(&conn, "bots", "mark");
+        let query = if has_mark_col {
+            "SELECT b.id, b.name, COALESCE(p.title, ''), COALESCE(b.instructions, ''), COALESCE(b.color, 'teal'), COALESCE(b.mark, 'cat-head')
              FROM bots b
              LEFT JOIN bot_profiles p ON p.bot_id = b.id
              WHERE p.archived_at IS NULL
-             ORDER BY b.name COLLATE NOCASE ASC",
-        )?;
+             ORDER BY b.name COLLATE NOCASE ASC"
+        } else {
+            "SELECT b.id, b.name, COALESCE(p.title, ''), COALESCE(b.instructions, ''), COALESCE(b.color, 'teal'), 'cat-head'
+             FROM bots b
+             LEFT JOIN bot_profiles p ON p.bot_id = b.id
+             WHERE p.archived_at IS NULL
+             ORDER BY b.name COLLATE NOCASE ASC"
+        };
+        let mut stmt = conn.prepare(query)?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -504,18 +702,18 @@ impl SqliteChatHub {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
             ))
         })?;
 
+        let mut raw_to_slug = std::collections::HashMap::<String, String>::new();
         let mut imported_ids = Vec::new();
         for row in rows {
-            let (raw_id, name, title, instructions, color) = row?;
+            let (raw_id, name, title, instructions, color, mark) = row?;
             let slug = normalize_bot_id(&name, &raw_id);
-            let clean_color = if color.starts_with('#') && (color.len() == 4 || color.len() == 7) {
-                color
-            } else {
-                "#2dd4bf".into()
-            };
+            raw_to_slug.insert(raw_id, slug.clone());
+            let clean_color = normalize_bot_color(&color);
+            let clean_mark = normalize_bot_mark(&mark);
             self.upsert_bot(BotProfile {
                 bot_id: slug.clone(),
                 name,
@@ -523,15 +721,74 @@ impl SqliteChatHub {
                 instructions,
                 default_slot_id: None,
                 color: clean_color,
+                mark: clean_mark,
+                team_id: None,
                 source: "v1-import".into(),
                 updated_at: Utc::now(),
             })?;
             imported_ids.push(slug);
         }
 
+        // Import V1 Teams (departments setting JSON + fallback channels) read-only.
+        let mut teams_imported = 0usize;
+        if table_exists(&conn, "settings")
+            && let Ok(Some(raw_dept)) = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'departments'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            && let Ok(dept_json) = serde_json::from_str::<Value>(&raw_dept)
+        {
+            let palette = ["teal", "coral", "blue", "purple", "green", "cyan", "pink", "orange"];
+            let mut name_to_tid = std::collections::HashMap::<String, String>::new();
+            if let Some(list) = dept_json.get("list").and_then(|v| v.as_array()) {
+                for (idx, item) in list.iter().enumerate() {
+                    let Some(tname) = item.get("name").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let tid = normalize_bot_id(tname, &format!("team-{idx}"));
+                    let chief_slug = item
+                        .get("chief")
+                        .and_then(|v| v.as_str())
+                        .and_then(|raw| raw_to_slug.get(raw).cloned());
+                    let instructions = item
+                        .get("instructions")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let color = palette[idx % palette.len()].to_string();
+                    self.upsert_team(BotTeam {
+                        team_id: tid.clone(),
+                        name: tname.to_string(),
+                        chief_bot_id: chief_slug,
+                        color,
+                        instructions,
+                        sort_order: idx as i64,
+                        members: Vec::new(),
+                        updated_at: Utc::now(),
+                    })?;
+                    name_to_tid.insert(tname.to_string(), tid);
+                    teams_imported += 1;
+                }
+            }
+            if let Some(members) = dept_json.get("members").and_then(|v| v.as_object()) {
+                for (raw_bot_id, team_name_val) in members {
+                    if let (Some(bot_slug), Some(tname)) =
+                        (raw_to_slug.get(raw_bot_id), team_name_val.as_str())
+                        && let Some(tid) = name_to_tid.get(tname)
+                    {
+                        let _ = self.set_bot_team(bot_slug, Some(tid));
+                    }
+                }
+            }
+        }
+
         Ok(V1ImportSummary {
             source_db: v1_db_path.to_path_buf(),
             bots_imported: imported_ids.len(),
+            teams_imported,
             bot_ids: imported_ids,
         })
     }
@@ -1168,6 +1425,36 @@ fn normalize_bot_id(name: &str, fallback_id: &str) -> String {
     }
 }
 
+fn normalize_bot_color(raw: &str) -> String {
+    let t = raw.trim();
+    if t.starts_with('#') && (t.len() == 4 || t.len() == 7) {
+        return t.to_string();
+    }
+    match t.to_ascii_lowercase().as_str() {
+        "green" | "blue" | "red" | "orange" | "purple" | "cyan" | "pink" | "yellow" | "teal"
+        | "coral" | "silver" | "chrome" => t.to_ascii_lowercase(),
+        _ => "teal".to_string(),
+    }
+}
+
+fn normalize_bot_mark(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cat-head" | "cat-sitting" | "cat-visor" | "robot-head" | "robot-full" | "letter"
+        | "dog-head" | "robot-dog-head" | "robot-dog-full" => raw.trim().to_ascii_lowercase(),
+        _ => "cat-head".to_string(),
+    }
+}
+
+fn column_exists(conn: &Connection, table: &str, col: &str) -> bool {
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+        return false;
+    };
+    rows.flatten().any(|c| c.eq_ignore_ascii_case(col))
+}
+
 fn table_exists(conn: &Connection, name: &str) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
@@ -1275,19 +1562,27 @@ mod tests {
         {
             let c = Connection::open(&v1_path).unwrap();
             c.execute_batch(
-                "CREATE TABLE bots (id TEXT, name TEXT, instructions TEXT, color TEXT);
+                "CREATE TABLE bots (id TEXT, name TEXT, instructions TEXT, color TEXT, mark TEXT);
                  CREATE TABLE bot_profiles (bot_id TEXT, title TEXT, archived_at TEXT);
-                 INSERT INTO bots VALUES ('b1', 'Kiwi', 'Write haiku poems.', '#34d399');
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO bots VALUES ('b1', 'Kiwi', 'Write haiku poems.', 'coral', 'robot-head');
                  INSERT INTO bot_profiles VALUES ('b1', 'Poet Bot', NULL);
-                 INSERT INTO bots VALUES ('b2', 'OldBot', 'Archived', '#999999');
-                 INSERT INTO bot_profiles VALUES ('b2', 'Archived', '2026-12-01');",
+                 INSERT INTO bots VALUES ('b2', 'OldBot', 'Archived', '#999999', 'cat-head');
+                 INSERT INTO bot_profiles VALUES ('b2', 'Archived', '2026-12-01');
+                 INSERT INTO settings VALUES ('departments', '{\"list\":[{\"name\":\"Poetry Guild\",\"chief\":\"b1\",\"instructions\":\"\"}],\"members\":{\"b1\":\"Poetry Guild\"}}');",
             )
             .unwrap();
         }
         let summary = hub.import_v1_bots(&v1_path).unwrap();
         assert_eq!(summary.bots_imported, 1);
+        assert_eq!(summary.teams_imported, 1);
         assert_eq!(summary.bot_ids, vec!["kiwi"]);
-        assert_eq!(hub.get_bot("kiwi").unwrap().source, "v1-import");
+        let kiwi = hub.get_bot("kiwi").unwrap();
+        assert_eq!(kiwi.source, "v1-import");
+        assert_eq!(kiwi.color, "coral");
+        assert_eq!(kiwi.mark, "robot-head");
+        assert_eq!(kiwi.team_id.as_deref(), Some("poetry-guild"));
+        assert_eq!(hub.list_teams().unwrap().len(), 1);
 
         // Verify idempotent V1 chat history & attachment import.
         let att_file = tmp.path().join("attachments/note.txt");
