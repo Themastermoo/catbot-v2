@@ -7,10 +7,13 @@ members = [
     "bricks/gpu-lease",
     "bricks/team-port",
     "bricks/approval-port",
+    "bricks/approval-gate",
     "bricks/asset-bus",
     "bricks/comfy-graph",
     "bricks/catbot-connector-sdk",
     "bricks/project-port",
+    "bricks/project-hub",
+    "bricks/memory-index",
     "bricks/stage-port",
     "crates/catbot-server",
     "crates/catbot-cli",
@@ -26,20 +29,27 @@ async-trait = "0.1"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+futures-util = "0.3"
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 toml = "0.8"
 uuid = { version = "1", features = ["v4", "serde"] }
+walkdir = "2"
 
 catbot-foundation = { path = "foundation/catbot-foundation" }
 sql-ledger = { path = "bricks/sql-ledger" }
 gpu-lease = { path = "bricks/gpu-lease" }
+approval-port = { path = "bricks/approval-port" }
+approval-gate = { path = "bricks/approval-gate" }
 catbot-connector-sdk = { path = "bricks/catbot-connector-sdk" }
 project-port = { path = "bricks/project-port" }
+project-hub = { path = "bricks/project-hub" }
+memory-index = { path = "bricks/memory-index" }
 stage-port = { path = "bricks/stage-port" }
 catbot-server = { path = "crates/catbot-server" }

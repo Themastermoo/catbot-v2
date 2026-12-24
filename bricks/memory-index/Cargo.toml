@@ -1,0 +1,17 @@
+[package]
+name = "memory-index"
+description = "Pure-Rust Markdown indexer and SQLite FTS5 hybrid memory brick (memory.query/v1, memory.map/v1) with per-bot and shared-team bank ACLs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+walkdir = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,19 @@
+[package]
+name = "project-hub"
+description = "SQLite-backed native project workspace brick: save/open projects, checkbox multi-bot/team ownership, tasks, and user-standard Markdown docs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+project-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

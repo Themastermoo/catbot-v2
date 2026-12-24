@@ -1,22 +1,38 @@
-//! Catbot V2 CLI (`catbot doctor`, `catbot bricks`, `catbot serve`).
+//! Catbot V2 CLI (`catbot doctor`, `catbot bricks`, `catbot gpus`, `catbot project`, `catbot serve`).
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
+use catbot_foundation::HostConfig;
+use catbot_server::AssembledHost;
 use clap::{Parser, Subcommand};
+use project_port::{DocStandardProfile, OwnerRef, ProjectWorkspacePort};
+use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(name = "catbot", version, about = "Catbot V2 local-first modular bot platform")]
 struct Cli {
+    /// Override runtime data directory (defaults to $CATBOT_V2_HOME or ~/.local/share/catbot-v2).
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check foundation assembly and brick contracts.
+    /// Verify foundation boot, SQLite WAL migrations, bricks, and GPU discovery.
     Doctor,
-    /// List registered bricks and their provided/required ports.
+    /// List registered foundation bricks and their provided/required ports.
     Bricks,
+    /// List discovered local GPUs and allocatable VRAM headroom.
+    Gpus,
+    /// Manage native Catbot V2 projects.
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
     /// Start the loopback host server (127.0.0.1 only).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
@@ -24,29 +40,159 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum ProjectAction {
+    /// Save and open a filesystem directory as a native Catbot V2 project.
+    Save {
+        name: String,
+        path: PathBuf,
+    },
+    /// List saved projects and assigned owners.
+    List,
+    /// Assign a bot or team to a project.
+    Assign {
+        project_id: Uuid,
+        #[arg(long)]
+        bot: Option<String>,
+        #[arg(long)]
+        team: Option<String>,
+    },
+    /// Unassign a bot or team from a project.
+    Unassign {
+        project_id: Uuid,
+        #[arg(long)]
+        bot: Option<String>,
+        #[arg(long)]
+        team: Option<String>,
+    },
+}
+
+fn load_config(home: Option<PathBuf>) -> Result<HostConfig, Box<dyn std::error::Error + Send + Sync>> {
+    let cfg = match home {
+        Some(dir) => HostConfig::load_or_default(dir)?,
+        None => {
+            let def = HostConfig::default();
+            HostConfig::load_or_default(def.home_dir)?
+        }
+    };
+    Ok(cfg)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
+    let cfg = load_config(cli.home)?;
+
     match cli.command {
         Command::Doctor => {
-            let mut reg = catbot_server::build_default_registry()?;
-            let count = reg.manifests().len();
-            reg.stop_all()?;
-            println!("Catbot V2 doctor: OK ({count} foundation bricks verified)");
+            let host = AssembledHost::boot(cfg, true, None)?;
+            let bricks = host.foundation.lock().unwrap().registry.manifests().len();
+            let revs = host.ledger.lock().unwrap().applied_revisions()?.len();
+            let gpus = host.gpu_broker.devices().len();
+            host.shutdown()?;
+            println!(
+                "Catbot V2 doctor: OK ({bricks} bricks running, {revs} SQL blocks migrated, {gpus} GPU(s) detected)"
+            );
         }
         Command::Bricks => {
-            let mut reg = catbot_server::build_default_registry()?;
-            for (m, st) in reg.manifests() {
+            let host = AssembledHost::boot(cfg, true, None)?;
+            for (m, st) in host.foundation.lock().unwrap().registry.manifests() {
                 println!(
                     "{:<18} v{:<12} {:?}  provides={:?} requires={:?}",
                     m.id, m.version, st, m.provides, m.requires
                 );
             }
-            reg.stop_all()?;
+            host.shutdown()?;
+        }
+        Command::Gpus => {
+            let host = AssembledHost::boot(cfg, true, None)?;
+            let devs = host.gpu_broker.devices();
+            if devs.is_empty() {
+                println!("No AMD or NVIDIA GPUs detected.");
+            } else {
+                for d in devs {
+                    println!(
+                        "{:<10} {:?}  {:<28} total={} MiB  allocatable={} MiB",
+                        d.id,
+                        d.vendor,
+                        d.name,
+                        d.total_vram_mb,
+                        d.allocatable_vram_mb()
+                    );
+                }
+            }
+            host.shutdown()?;
+        }
+        Command::Project { action } => {
+            let host = AssembledHost::boot(cfg, false, None)?;
+            match action {
+                ProjectAction::Save { name, path } => {
+                    let abs = if path.is_absolute() {
+                        path
+                    } else {
+                        std::env::current_dir()?.join(path)
+                    };
+                    let rec = host
+                        .project_hub
+                        .save_project(name, abs, DocStandardProfile::default())?;
+                    println!("Saved project '{}' ({}) at {}", rec.name, rec.project_id, rec.root_path.display());
+                }
+                ProjectAction::List => {
+                    for p in host.project_hub.list_projects()? {
+                        println!(
+                            "{}  {:<24} open={}  owners={:?}  path={}",
+                            p.project_id,
+                            p.name,
+                            p.is_open,
+                            p.owners,
+                            p.root_path.display()
+                        );
+                    }
+                }
+                ProjectAction::Assign {
+                    project_id,
+                    bot,
+                    team,
+                } => {
+                    if let Some(b) = bot {
+                        let rec = host
+                            .project_hub
+                            .set_owner(project_id, OwnerRef::Bot(b), true)?;
+                        println!("Assigned bot. Owners: {:?}", rec.owners);
+                    }
+                    if let Some(t) = team {
+                        let rec = host
+                            .project_hub
+                            .set_owner(project_id, OwnerRef::Team(t), true)?;
+                        println!("Assigned team. Owners: {:?}", rec.owners);
+                    }
+                }
+                ProjectAction::Unassign {
+                    project_id,
+                    bot,
+                    team,
+                } => {
+                    if let Some(b) = bot {
+                        let rec = host
+                            .project_hub
+                            .set_owner(project_id, OwnerRef::Bot(b), false)?;
+                        println!("Unassigned bot. Owners: {:?}", rec.owners);
+                    }
+                    if let Some(t) = team {
+                        let rec = host
+                            .project_hub
+                            .set_owner(project_id, OwnerRef::Team(t), false)?;
+                        println!("Unassigned team. Owners: {:?}", rec.owners);
+                    }
+                }
+            }
+            host.shutdown()?;
         }
         Command::Serve { listen } => {
+            let mut serve_cfg = cfg;
+            serve_cfg.listen_addr = listen;
             println!("Catbot V2 listening on http://{listen}");
-            catbot_server::serve(listen).await?;
+            catbot_server::serve(serve_cfg).await?;
         }
     }
     Ok(())

@@ -1,131 +1,92 @@
-//! Catbot V2 loopback host server assembly.
+//! Catbot V2 loopback host server (`127.0.0.1` only).
 //!
-//! Assembles the thin foundation and registered bricks in one place and exposes
-//! loopback-only health and brick-registry inspection endpoints.
+//! Exposes typed `/rpc/v1/*` routes and live `/stream/v1/events` SSE backed by `AssembledHost`.
 
+pub mod assembly;
+
+use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use axum::{Json, Router, extract::State, routing::get};
-use catbot_foundation::{Brick, BrickManifest, BrickRegistry};
-use gpu_lease::{GpuLeasePort, InMemoryGpuBroker};
-use project_port::{InMemoryProjectHub, ProjectWorkspacePort};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::sse::{Event, KeepAlive, Sse},
+    routing::{get, post},
+};
+use catbot_foundation::{FoundationEvent, HostConfig};
+use futures_util::stream::{self, Stream};
+use project_port::{DocStandardProfile, OwnerRef, ProjectWorkspacePort};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use sql_ledger::SqlLedger;
 use stage_port::WorkspaceLayout;
+use uuid::Uuid;
 
-struct LedgerBrick;
-impl Brick for LedgerBrick {
-    fn manifest(&self) -> BrickManifest {
-        BrickManifest {
-            id: "sql-ledger".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            required: true,
-            provides: vec![sql_ledger::CONTRACT.into()],
-            requires: vec![],
-        }
-    }
-}
+pub use assembly::AssembledHost;
 
-struct GpuLeaseBrick;
-impl Brick for GpuLeaseBrick {
-    fn manifest(&self) -> BrickManifest {
-        BrickManifest {
-            id: "gpu-lease".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            required: true,
-            provides: vec![gpu_lease::CONTRACT.into()],
-            requires: vec![],
-        }
-    }
-}
-
-struct ConnectorHostBrick;
-impl Brick for ConnectorHostBrick {
-    fn manifest(&self) -> BrickManifest {
-        BrickManifest {
-            id: "connector-host".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            required: false,
-            provides: vec![catbot_connector_sdk::CONTRACT.into()],
-            requires: vec![gpu_lease::CONTRACT.into(), sql_ledger::CONTRACT.into()],
-        }
-    }
-}
-
-struct ProjectHubBrick;
-impl Brick for ProjectHubBrick {
-    fn manifest(&self) -> BrickManifest {
-        BrickManifest {
-            id: "project-hub".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            required: true,
-            provides: vec![
-                project_port::WORKSPACE_CONTRACT.into(),
-                project_port::TASKS_CONTRACT.into(),
-            ],
-            requires: vec![sql_ledger::CONTRACT.into()],
-        }
-    }
-}
-
-struct ArtifactStageBrick;
-impl Brick for ArtifactStageBrick {
-    fn manifest(&self) -> BrickManifest {
-        BrickManifest {
-            id: "artifact-stage".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            required: false,
-            provides: vec![
-                stage_port::STAGE_CONTRACT.into(),
-                stage_port::LAYOUT_CONTRACT.into(),
-            ],
-            requires: vec![project_port::WORKSPACE_CONTRACT.into()],
-        }
-    }
-}
-
-pub struct HostState {
-    pub registry: Mutex<BrickRegistry>,
-    pub ledger: Mutex<SqlLedger>,
-    pub gpu_broker: Arc<dyn GpuLeasePort>,
-    pub project_hub: Arc<dyn ProjectWorkspacePort>,
-    pub layout: Mutex<WorkspaceLayout>,
-}
-
-/// Builds the default Phase 0/1 minimal foundation assembly in memory or at a SQLite path.
-pub fn build_default_registry() -> Result<BrickRegistry, catbot_foundation::FoundationError> {
-    let mut reg = BrickRegistry::default();
-    reg.register(Arc::new(LedgerBrick))?;
-    reg.register(Arc::new(GpuLeaseBrick))?;
-    reg.register(Arc::new(ProjectHubBrick))?;
-    reg.register(Arc::new(ConnectorHostBrick))?;
-    reg.register(Arc::new(ArtifactStageBrick))?;
-    reg.start_all()?;
-    Ok(reg)
-}
-
-pub fn build_router(state: Arc<HostState>) -> Router {
+pub fn build_router(host: Arc<AssembledHost>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/bricks", get(bricks))
-        .with_state(state)
+        .route("/rpc/v1/gpus", get(list_gpus))
+        .route("/rpc/v1/projects", get(list_projects).post(save_project))
+        .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
+        .route(
+            "/rpc/v1/projects/{id}/tasks",
+            get(list_project_tasks).post(create_project_task),
+        )
+        .route("/rpc/v1/memory/search", get(search_memory))
+        .route("/rpc/v1/memory/map", get(memory_map))
+        .route("/rpc/v1/audit", get(recent_audit))
+        .route("/rpc/v1/layout", get(get_layout).put(put_layout))
+        .route("/stream/v1/events", get(event_stream))
+        .with_state(host)
 }
 
-async fn health(State(state): State<Arc<HostState>>) -> Json<Value> {
-    let count = state.registry.lock().unwrap().manifests().len();
+fn check_loopback_origin(headers: &HeaderMap) -> Result<(), StatusCode> {
+    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+        let allowed = origin.starts_with("http://127.0.0.1:")
+            || origin.starts_with("http://localhost:")
+            || origin == "http://127.0.0.1"
+            || origin == "http://localhost";
+        if !allowed {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(())
+}
+
+async fn health(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let bricks = host
+        .foundation
+        .lock()
+        .unwrap()
+        .registry
+        .manifests()
+        .len();
+    let revisions = host
+        .ledger
+        .lock()
+        .unwrap()
+        .applied_revisions()
+        .map(|v| v.len())
+        .unwrap_or(0);
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
-        "bricks": count,
+        "bricks": bricks,
+        "sqlRevisions": revisions,
     }))
 }
 
-async fn bricks(State(state): State<Arc<HostState>>) -> Json<Value> {
-    let list: Vec<Value> = state
-        .registry
+async fn bricks(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let list: Vec<Value> = host
+        .foundation
         .lock()
         .unwrap()
+        .registry
         .manifests()
         .into_iter()
         .map(|(m, st)| {
@@ -142,36 +103,259 @@ async fn bricks(State(state): State<Arc<HostState>>) -> Json<Value> {
     Json(json!({ "bricks": list }))
 }
 
-/// Serves Catbot V2 strictly on loopback (`127.0.0.1`).
-pub async fn serve(listen: SocketAddr) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if !listen.ip().is_loopback() {
-        return Err(format!("refusing to bind non-loopback address {listen}").into());
-    }
-    let reg = build_default_registry()?;
-    let ledger = SqlLedger::open_in_memory()?;
-    let gpu_broker: Arc<dyn GpuLeasePort> = Arc::new(InMemoryGpuBroker::new(vec![]));
-    let project_hub: Arc<dyn ProjectWorkspacePort> = Arc::new(InMemoryProjectHub::default());
-    let state = Arc::new(HostState {
-        registry: Mutex::new(reg),
-        ledger: Mutex::new(ledger),
-        gpu_broker,
-        project_hub,
-        layout: Mutex::new(WorkspaceLayout::default()),
+async fn list_gpus(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let devices = host.gpu_broker.devices();
+    let leases = host.gpu_broker.active_leases();
+    Json(json!({ "devices": devices, "leases": leases }))
+}
+
+async fn list_projects(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, StatusCode> {
+    let projects = host
+        .project_hub
+        .list_projects()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "projects": projects })))
+}
+
+#[derive(Deserialize)]
+struct SaveProjectBody {
+    name: String,
+    root_path: PathBuf,
+    #[serde(default)]
+    doc_standard: Option<DocStandardProfile>,
+}
+
+async fn save_project(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<SaveProjectBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let rec = host
+        .project_hub
+        .save_project(
+            body.name,
+            body.root_path,
+            body.doc_standard.unwrap_or_default(),
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    // Index the project's docs automatically into its own memory bank.
+    let bank_id = format!("project:{}", rec.project_id);
+    let _ = host.memory_index.register_bank(
+        &bank_id,
+        &memory_index::BankScope::GlobalReadOnly,
+        &rec.root_path,
+    );
+    let _ = host.memory_index.index_directory(&bank_id, &rec.root_path);
+
+    host.foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .publish(FoundationEvent {
+            topic: "project.saved".into(),
+            source_brick: "project-hub".into(),
+            payload: json!({ "project_id": rec.project_id, "name": rec.name }),
+        });
+
+    Ok(Json(json!({ "project": rec })))
+}
+
+#[derive(Deserialize)]
+struct SetOwnerBody {
+    owner: OwnerRef,
+    assigned: bool,
+}
+
+async fn set_project_owner(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<SetOwnerBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let rec = host
+        .project_hub
+        .set_owner(id, body.owner, body.assigned)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "project": rec })))
+}
+
+async fn list_project_tasks(
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let tasks = host
+        .project_hub
+        .list_tasks(id)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok(Json(json!({ "tasks": tasks })))
+}
+
+#[derive(Deserialize)]
+struct CreateTaskBody {
+    title: String,
+    #[serde(default)]
+    assigned_bot: Option<String>,
+}
+
+async fn create_project_task(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<CreateTaskBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let task = host
+        .project_hub
+        .create_task(id, body.title, body.assigned_bot)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "task": task })))
+}
+
+#[derive(Deserialize)]
+struct SearchMemoryQuery {
+    bot_id: String,
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn search_memory(
+    Query(q): Query<SearchMemoryQuery>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let hits = host
+        .memory_index
+        .query_for_bot(&q.bot_id, &[], &q.q, q.limit.unwrap_or(10))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "hits": hits })))
+}
+
+#[derive(Deserialize)]
+struct MapQuery {
+    bank_id: String,
+}
+
+async fn memory_map(
+    Query(q): Query<MapQuery>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let folders = host
+        .memory_index
+        .folder_map(&q.bank_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "folders": folders })))
+}
+
+async fn recent_audit(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let entries = host.approval_gate.recent_audit(50);
+    Json(json!({ "entries": entries }))
+}
+
+async fn get_layout(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let layout = host.layout.lock().unwrap().clone();
+    Json(json!({ "layout": layout }))
+}
+
+async fn put_layout(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(layout): Json<WorkspaceLayout>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.save_layout(layout.clone())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "layout": layout })))
+}
+
+async fn event_stream(
+    State(host): State<Arc<AssembledHost>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = host
+        .foundation
+        .lock()
+        .unwrap()
+        .registry
+        .event_bus()
+        .subscribe();
+
+    let s = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
+                    let sse = Event::default().event(ev.topic).data(data);
+                    return Some((Ok(sse), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
     });
-    let app = build_router(state);
+
+    Sse::new(s).keep_alive(KeepAlive::default())
+}
+
+/// Serves Catbot V2 strictly on loopback (`127.0.0.1`).
+pub async fn serve(
+    config: HostConfig,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    config.validate()?;
+    let listen: SocketAddr = config.listen_addr;
+    let host = AssembledHost::boot(config, false, None)?;
+    let app = build_router(Arc::clone(&host));
     let listener = tokio::net::TcpListener::bind(listen).await?;
     axum::serve(listener, app).await?;
+    host.shutdown()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpu_lease::{GpuDevice, GpuVendor};
+    use stage_port::PanelRole;
 
     #[test]
-    fn default_foundation_assembles_and_stops_cleanly() {
-        let mut reg = build_default_registry().unwrap();
-        assert_eq!(reg.manifests().len(), 5);
-        reg.stop_all().unwrap();
+    fn full_foundation_assembles_persists_projects_and_layout_and_stops_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let mock_gpus = vec![GpuDevice {
+            id: "amd-0".into(),
+            vendor: GpuVendor::Amd,
+            name: "Test 16GB".into(),
+            total_vram_mb: 16384,
+            reserved_headroom_mb: 1638,
+        }];
+
+        let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 7);
+        assert_eq!(host.gpu_broker.devices().len(), 1);
+
+        // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.
+        let proj_dir = tmp.path().join("DemoProject");
+        let rec = host
+            .project_hub
+            .save_project("Demo".into(), proj_dir, DocStandardProfile::default())
+            .unwrap();
+        host.project_hub
+            .set_owner(rec.project_id, OwnerRef::Bot("codemonkey".into()), true)
+            .unwrap();
+
+        let mut layout = WorkspaceLayout::default();
+        layout.swap_roles(PanelRole::Chat, PanelRole::ArtifactStage);
+        host.save_layout(layout.clone()).unwrap();
+        host.shutdown().unwrap();
+        drop(host);
+
+        let rebooted = AssembledHost::boot(cfg, false, Some(mock_gpus)).unwrap();
+        let projects = rebooted.project_hub.list_projects().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert!(projects[0].has_bot_access("codemonkey", &[]));
+        assert_eq!(rebooted.layout.lock().unwrap().order, layout.order);
+        rebooted.shutdown().unwrap();
     }
 }

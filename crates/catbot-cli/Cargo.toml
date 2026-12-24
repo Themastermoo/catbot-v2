@@ -1,6 +1,6 @@
 [package]
 name = "catbot-cli"
-description = "Catbot V2 command-line interface: doctor, bricks, and serve."
+description = "Catbot V2 command-line interface: doctor, bricks, gpus, project, and serve."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,9 @@ name = "catbot"
 path = "src/main.rs"
 
 [dependencies]
+catbot-foundation = { workspace = true }
 catbot-server = { workspace = true }
 clap = { workspace = true }
+project-port = { workspace = true }
 tokio = { workspace = true }
+uuid = { workspace = true }

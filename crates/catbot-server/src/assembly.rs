@@ -1,0 +1,235 @@
+//! Single Foundation assembly point (`assembly.rs`).
+//!
+//! Binds every concrete brick implementation to its port trait, applies per-block SQLite
+//! migrations in dependency order, and starts bricks cleanly before any network door opens.
+
+use std::sync::{Arc, Mutex};
+
+use approval_gate::SqliteApprovalGate;
+use approval_port::ApprovalPort;
+use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
+use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
+use memory_index::{BankScope, SqliteMemoryIndex};
+use project_hub::SqliteProjectHub;
+use project_port::ProjectWorkspacePort;
+use sql_ledger::SqlLedger;
+use stage_port::WorkspaceLayout;
+
+const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
+
+struct LedgerBrick;
+impl Brick for LedgerBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "sql-ledger".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![
+                sql_ledger::CONTRACT.into(),
+                sql_ledger::MIGRATE_CONTRACT.into(),
+            ],
+            requires: vec![],
+        }
+    }
+}
+
+struct ApprovalGateBrick;
+impl Brick for ApprovalGateBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "approval-gate".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![approval_port::CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct GpuLeaseBrick;
+impl Brick for GpuLeaseBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "gpu-lease".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![gpu_lease::CONTRACT.into()],
+            requires: vec![],
+        }
+    }
+}
+
+struct MemoryIndexBrick;
+impl Brick for MemoryIndexBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "memory-index".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![
+                memory_index::QUERY_CONTRACT.into(),
+                memory_index::MAP_CONTRACT.into(),
+            ],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct ProjectHubBrick;
+impl Brick for ProjectHubBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "project-hub".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![
+                project_port::WORKSPACE_CONTRACT.into(),
+                project_port::TASKS_CONTRACT.into(),
+            ],
+            requires: vec![
+                sql_ledger::CONTRACT.into(),
+                approval_port::CONTRACT.into(),
+                memory_index::QUERY_CONTRACT.into(),
+            ],
+        }
+    }
+}
+
+struct ConnectorHostBrick;
+impl Brick for ConnectorHostBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "connector-host".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![catbot_connector_sdk::CONTRACT.into()],
+            requires: vec![
+                gpu_lease::CONTRACT.into(),
+                sql_ledger::CONTRACT.into(),
+                approval_port::CONTRACT.into(),
+            ],
+        }
+    }
+}
+
+struct ArtifactStageBrick;
+impl Brick for ArtifactStageBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "artifact-stage".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![
+                stage_port::STAGE_CONTRACT.into(),
+                stage_port::LAYOUT_CONTRACT.into(),
+            ],
+            requires: vec![
+                project_port::WORKSPACE_CONTRACT.into(),
+                approval_port::CONTRACT.into(),
+            ],
+        }
+    }
+}
+
+/// Fully assembled headless Catbot V2 runtime.
+pub struct AssembledHost {
+    pub foundation: Mutex<Foundation>,
+    pub ledger: Arc<Mutex<SqlLedger>>,
+    pub approval_gate: Arc<SqliteApprovalGate>,
+    pub gpu_broker: Arc<dyn GpuLeasePort>,
+    pub memory_index: Arc<SqliteMemoryIndex>,
+    pub project_hub: Arc<SqliteProjectHub>,
+    pub layout: Mutex<WorkspaceLayout>,
+}
+
+impl AssembledHost {
+    /// Boots the complete Catbot V2 foundation on disk (`config.db_path()`) or in memory.
+    pub fn boot(
+        config: HostConfig,
+        in_memory: bool,
+        gpus_override: Option<Vec<GpuDevice>>,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut foundation = Foundation::new(config.clone())?;
+
+        // 1. Open SQLite WAL ledger and run migrations in dependency order.
+        let ledger = if in_memory {
+            SqlLedger::open_in_memory()?
+        } else {
+            SqlLedger::open_with_backup_dir(&config.db_path(), config.backups_dir())?
+        };
+        let ledger = Arc::new(Mutex::new(ledger));
+
+        // 2. Construct persistent bricks (each owns and migrates its own SQL block).
+        let approval_gate = Arc::new(SqliteApprovalGate::new(Arc::clone(&ledger))?);
+        let memory_index = Arc::new(SqliteMemoryIndex::new(Arc::clone(&ledger))?);
+        let project_hub = Arc::new(SqliteProjectHub::new(Arc::clone(&ledger))?);
+
+        // Register read-only Markdown vaults if configured and present on disk.
+        if let Some(ref codex) = config.codex_vault
+            && codex.exists()
+        {
+            let _ = memory_index.register_bank("codex", &BankScope::GlobalReadOnly, codex);
+        }
+        if let Some(ref mem) = config.memory_vault
+            && mem.exists()
+        {
+            let _ = memory_index.register_bank("catbot-memory", &BankScope::GlobalReadOnly, mem);
+        }
+
+        // 3. Build GPU lease broker (hardware discovery unless overridden in tests).
+        let gpus = gpus_override.unwrap_or_else(discover_local_gpus);
+        let gpu_broker: Arc<dyn GpuLeasePort> = Arc::new(InMemoryGpuBroker::new(gpus));
+
+        // 4. Restore persisted 3-panel WorkspaceLayout if saved in ledger_settings.
+        let layout = ledger
+            .lock()
+            .unwrap()
+            .get_setting(LAYOUT_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<WorkspaceLayout>(&s).ok())
+            .unwrap_or_default();
+
+        // 5. Register services into the Foundation's typed container.
+        let approval_port: Arc<dyn ApprovalPort> = approval_gate.clone();
+        let project_port: Arc<dyn ProjectWorkspacePort> = project_hub.clone();
+        foundation.services.insert(approval_port);
+        foundation.services.insert(project_port);
+        foundation.services.insert(Arc::clone(&gpu_broker));
+
+        // 6. Register bricks and verify topological dependency graph.
+        foundation.registry.register(Arc::new(LedgerBrick))?;
+        foundation.registry.register(Arc::new(ApprovalGateBrick))?;
+        foundation.registry.register(Arc::new(GpuLeaseBrick))?;
+        foundation.registry.register(Arc::new(MemoryIndexBrick))?;
+        foundation.registry.register(Arc::new(ProjectHubBrick))?;
+        foundation.registry.register(Arc::new(ConnectorHostBrick))?;
+        foundation.registry.register(Arc::new(ArtifactStageBrick))?;
+        foundation.boot()?;
+
+        Ok(Arc::new(Self {
+            foundation: Mutex::new(foundation),
+            ledger,
+            approval_gate,
+            gpu_broker,
+            memory_index,
+            project_hub,
+            layout: Mutex::new(layout),
+        }))
+    }
+
+    pub fn save_layout(&self, layout: WorkspaceLayout) -> Result<(), String> {
+        let json = serde_json::to_string(&layout).map_err(|e| e.to_string())?;
+        self.ledger
+            .lock()
+            .unwrap()
+            .set_setting(LAYOUT_SETTING_KEY, &json)
+            .map_err(|e| e.to_string())?;
+        *self.layout.lock().unwrap() = layout;
+        Ok(())
+    }
+
+    pub fn shutdown(&self) -> Result<(), FoundationError> {
+        self.foundation.lock().unwrap().shutdown()
+    }
+}

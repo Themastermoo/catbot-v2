@@ -1,17 +1,27 @@
 [package]
 name = "catbot-server"
-description = "Catbot V2 loopback host server assembling the Foundation and modular bricks."
+description = "Catbot V2 loopback host server assembling the Foundation and persistent modular bricks."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+approval-gate = { workspace = true }
+approval-port = { workspace = true }
 axum = { workspace = true }
 catbot-connector-sdk = { workspace = true }
 catbot-foundation = { workspace = true }
+futures-util = { workspace = true }
 gpu-lease = { workspace = true }
+memory-index = { workspace = true }
+project-hub = { workspace = true }
 project-port = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sql-ledger = { workspace = true }
 stage-port = { workspace = true }
 tokio = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

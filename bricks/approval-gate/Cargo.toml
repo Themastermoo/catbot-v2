@@ -1,0 +1,15 @@
+[package]
+name = "approval-gate"
+description = "SQLite-backed fail-closed approval policy engine, turn-scoped and budgeted-run grants, and append-only audit log."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+approval-port = { workspace = true }
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

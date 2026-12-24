@@ -1,14 +1,126 @@
-//! Catbot V2 thin host foundation.
+//! Catbot V2 thin host foundation (`host.lifecycle/v1`, `event.bus/v1`).
 //!
-//! Owns startup, brick registration, dependency and cycle verification, a typed event bus,
-//! and graceful shutdown in reverse startup order. Holds zero feature business logic.
+//! Owns typed configuration, brick registration, dependency and cycle verification,
+//! a typed port service container, an internal broadcast event bus, and ordered graceful
+//! shutdown. Holds zero feature business logic.
 
+use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::broadcast;
+
+pub const LIFECYCLE_CONTRACT: &str = "host.lifecycle/v1";
+pub const EVENT_BUS_CONTRACT: &str = "event.bus/v1";
+
+/// Typed runtime configuration loaded by `catbot-foundation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostConfig {
+    /// Runtime data directory (`~/.local/share/catbot-v2` or `$CATBOT_V2_HOME`).
+    pub home_dir: PathBuf,
+    /// Loopback address for Home Door (`127.0.0.1` only).
+    pub listen_addr: SocketAddr,
+    /// Optional Codex Markdown vault path (read-only watch by default).
+    pub codex_vault: Option<PathBuf>,
+    /// Optional CatbotMemory Markdown vault path.
+    pub memory_vault: Option<PathBuf>,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        let user_home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let home_dir = std::env::var_os("CATBOT_V2_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                if cfg!(windows) {
+                    std::env::var_os("LOCALAPPDATA")
+                        .map(|d| PathBuf::from(d).join("CatbotV2"))
+                        .unwrap_or_else(|| user_home.join("CatbotV2"))
+                } else {
+                    user_home.join(".local").join("share").join("catbot-v2")
+                }
+            });
+
+        let codex = user_home.join("VaultCodex");
+        let memory = user_home.join("CatbotMemory");
+
+        Self {
+            home_dir,
+            listen_addr: "127.0.0.1:8788".parse().expect("valid loopback addr"),
+            codex_vault: codex.exists().then_some(codex),
+            memory_vault: memory.exists().then_some(memory),
+        }
+    }
+}
+
+impl HostConfig {
+    pub fn db_path(&self) -> PathBuf {
+        self.home_dir.join("catbot_v2.db")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.home_dir.join("backups")
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.home_dir.join("config.toml")
+    }
+
+    pub fn validate(&self) -> Result<(), FoundationError> {
+        if !self.listen_addr.ip().is_loopback() {
+            return Err(FoundationError::NonLoopbackListen(self.listen_addr));
+        }
+        Ok(())
+    }
+
+    pub fn load_or_default(home_dir: PathBuf) -> Result<Self, FoundationError> {
+        let path = home_dir.join("config.toml");
+        if path.exists() {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+            let cfg: Self = toml::from_str(&text)
+                .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+            cfg.validate()?;
+            Ok(cfg)
+        } else {
+            let cfg = Self {
+                home_dir,
+                ..Self::default()
+            };
+            cfg.validate()?;
+            Ok(cfg)
+        }
+    }
+
+    pub fn save(&self) -> Result<(), FoundationError> {
+        self.validate()?;
+        std::fs::create_dir_all(&self.home_dir)
+            .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+        let text = toml::to_string_pretty(self)
+            .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+        std::fs::write(self.config_path(), text)
+            .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn ensure_dirs(&self) -> Result<(), FoundationError> {
+        std::fs::create_dir_all(&self.home_dir)
+            .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+        std::fs::create_dir_all(self.backups_dir())
+            .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+        Ok(())
+    }
+}
 
 /// Lifecycle state of a registered brick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +151,10 @@ pub struct FoundationEvent {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FoundationError {
+    #[error("configuration error: {0}")]
+    ConfigError(String),
+    #[error("refusing to bind non-loopback address {0}: Home Door must stay on 127.0.0.1")]
+    NonLoopbackListen(SocketAddr),
     #[error("duplicate brick id: {0}")]
     DuplicateBrick(String),
     #[error("brick '{brick}' requires missing port '{port}'")]
@@ -46,7 +162,11 @@ pub enum FoundationError {
     #[error("dependency cycle detected involving bricks: {0:?}")]
     DependencyCycle(Vec<String>),
     #[error("brick '{id}' failed during {phase}: {message}")]
-    LifecycleFailed { id: String, phase: &'static str, message: String },
+    LifecycleFailed {
+        id: String,
+        phase: &'static str,
+        message: String,
+    },
 }
 
 /// Narrow lifecycle contract implemented by every brick mounted into the foundation.
@@ -78,6 +198,30 @@ impl EventBus {
 
     pub fn subscribe(&self) -> broadcast::Receiver<FoundationEvent> {
         self.tx.subscribe()
+    }
+}
+
+/// Type-safe service container for narrow Rust port trait objects (`Arc<dyn Port>`) and concrete services.
+#[derive(Default, Clone)]
+pub struct ServiceContainer {
+    services: Arc<RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>>,
+}
+
+impl ServiceContainer {
+    pub fn insert<T: ?Sized + Send + Sync + 'static>(&self, service: Arc<T>) {
+        self.services
+            .write()
+            .unwrap()
+            .insert(TypeId::of::<Arc<T>>(), Box::new(service));
+    }
+
+    pub fn get<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.services
+            .read()
+            .unwrap()
+            .get(&TypeId::of::<Arc<T>>())
+            .and_then(|boxed| boxed.downcast_ref::<Arc<T>>())
+            .cloned()
     }
 }
 
@@ -136,7 +280,6 @@ impl BrickRegistry {
             }
         }
 
-        // Disable optional bricks with unsatisfied requirements; error on required bricks.
         let mut active: HashSet<String> = manifests.keys().cloned().collect();
         loop {
             let mut disabled_any = false;
@@ -185,7 +328,10 @@ impl BrickRegistry {
                     && seen_deps.insert(provider.clone())
                 {
                     *indegree.entry(id.clone()).or_insert(0) += 1;
-                    dependents.entry(provider.clone()).or_default().push(id.clone());
+                    dependents
+                        .entry(provider.clone())
+                        .or_default()
+                        .push(id.clone());
                 }
             }
         }
@@ -284,6 +430,43 @@ impl BrickRegistry {
     }
 }
 
+/// Top-level embeddable headless host combining config, brick registry, services, and event bus.
+pub struct Foundation {
+    pub config: HostConfig,
+    pub registry: BrickRegistry,
+    pub services: ServiceContainer,
+}
+
+impl Foundation {
+    pub fn new(config: HostConfig) -> Result<Self, FoundationError> {
+        config.validate()?;
+        config.ensure_dirs()?;
+        Ok(Self {
+            config,
+            registry: BrickRegistry::default(),
+            services: ServiceContainer::default(),
+        })
+    }
+
+    pub fn boot(&mut self) -> Result<Vec<String>, FoundationError> {
+        let order = self.registry.start_all()?;
+        self.registry.event_bus().publish(FoundationEvent {
+            topic: "foundation.booted".into(),
+            source_brick: "catbot-foundation".into(),
+            payload: serde_json::json!({ "order": order }),
+        });
+        Ok(order)
+    }
+
+    pub fn shutdown(&mut self) -> Result<(), FoundationError> {
+        self.registry.stop_all()
+    }
+
+    pub fn home_dir(&self) -> &Path {
+        &self.config.home_dir
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_dependency_cycles() {
+    fn rejects_dependency_cycles_and_non_loopback_configs() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut reg = BrickRegistry::default();
         reg.register(Arc::new(DummyBrick {
@@ -396,5 +579,31 @@ mod tests {
 
         let err = reg.start_all().unwrap_err();
         assert_eq!(err, FoundationError::DependencyCycle(vec!["a".into(), "b".into()]));
+
+        let bad_cfg = HostConfig {
+            listen_addr: "0.0.0.0:8788".parse().unwrap(),
+            ..HostConfig::default()
+        };
+        assert!(matches!(
+            Foundation::new(bad_cfg),
+            Err(FoundationError::NonLoopbackListen(_))
+        ));
+    }
+
+    #[test]
+    fn foundation_boots_headlessly_and_persists_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        cfg.save().unwrap();
+        cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+
+        let mut f = Foundation::new(cfg).unwrap();
+        f.services.insert(Arc::new("hello-service".to_string()));
+        assert_eq!(
+            f.services.get::<String>().as_deref().map(String::as_str),
+            Some("hello-service")
+        );
+        f.boot().unwrap();
+        f.shutdown().unwrap();
     }
 }

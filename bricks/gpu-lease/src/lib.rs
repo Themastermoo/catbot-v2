@@ -156,6 +156,89 @@ impl GpuLeasePort for InMemoryGpuBroker {
     }
 }
 
+/// Discovers local AMD (Linux sysfs DRM) and NVIDIA (`nvidia-smi`) GPUs with conservative VRAM headroom.
+pub fn discover_local_gpus() -> Vec<GpuDevice> {
+    let mut devices = Vec::new();
+
+    // 1. NVIDIA cards via `nvidia-smi` (if installed).
+    if let Ok(out) = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=uuid,name,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for (idx, line) in text.lines().enumerate() {
+            let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+            if parts.len() >= 3
+                && let Ok(total_mb) = parts[2].parse::<u64>()
+                && total_mb > 0
+            {
+                let headroom = (total_mb / 10).max(512).min(total_mb);
+                devices.push(GpuDevice {
+                    id: format!("nvidia-{idx}"),
+                    vendor: GpuVendor::Nvidia,
+                    name: parts[1].to_string(),
+                    total_vram_mb: total_mb,
+                    reserved_headroom_mb: headroom,
+                });
+            }
+        }
+    }
+
+    // 2. AMD cards on Linux via `/sys/class/drm/card*/device`.
+    #[cfg(target_os = "linux")]
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        let mut cards: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("card") && !n.contains('-'))
+            })
+            .collect();
+        cards.sort();
+
+        let mut amd_idx = 0usize;
+        for card in cards {
+            let dev_dir = card.join("device");
+            let vendor = std::fs::read_to_string(dev_dir.join("vendor"))
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            if vendor != "0x1002" {
+                continue;
+            }
+            let bytes = std::fs::read_to_string(dev_dir.join("mem_info_vram_total"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            if bytes == 0 {
+                continue;
+            }
+            let total_mb = bytes / (1024 * 1024);
+            let headroom = (total_mb / 10).max(512).min(total_mb);
+            let label = card
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("amd");
+            devices.push(GpuDevice {
+                id: format!("amd-{amd_idx}"),
+                vendor: GpuVendor::Amd,
+                name: format!("AMD GPU ({label})"),
+                total_vram_mb: total_mb,
+                reserved_headroom_mb: headroom,
+            });
+            amd_idx += 1;
+        }
+    }
+
+    devices
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

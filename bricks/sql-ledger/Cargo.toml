@@ -1,11 +1,16 @@
 [package]
 name = "sql-ledger"
-description = "Shared WAL SQLite pool and per-block (block_id, revision) transactional migration ledger."
+description = "Shared WAL SQLite pool, per-block (block_id, revision) SHA-256 verified migration ledger, online hot backups, and settings history."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
