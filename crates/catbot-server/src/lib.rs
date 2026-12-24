@@ -53,6 +53,15 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/infer/slots", get(list_infer_slots).post(register_infer_slot))
         .route("/rpc/v1/infer/discover", post(discover_infer_slots))
         .route("/rpc/v1/infer/turn", post(run_infer_turn))
+        .route("/rpc/v1/engines", get(list_engines))
+        .route("/rpc/v1/engines/{id}/key", post(set_engine_key))
+        .route("/rpc/v1/engines/{id}/key/clear", post(clear_engine_key))
+        .route("/rpc/v1/engines/{id}/login", post(start_engine_login))
+        .route("/rpc/v1/engines/login/{login_id}", get(get_engine_login_status))
+        .route("/rpc/v1/engines/login/{login_id}/code", post(submit_engine_login_code))
+        .route("/rpc/v1/os/capabilities", get(os_capabilities))
+        .route("/rpc/v1/os/execute", post(os_execute_action))
+        .route("/rpc/v1/tools", get(list_bot_tools))
         .route("/rpc/v1/cloud/slots", get(list_cloud_slots).post(register_cloud_slot))
         .route("/rpc/v1/bots", get(list_bots).post(upsert_bot))
         .route("/rpc/v1/teams", get(list_bot_teams).post(upsert_bot_team))
@@ -61,7 +70,10 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/bots/import-v1-history", post(import_v1_history))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
+        .route("/rpc/v1/threads/{id}/checkpoints", get(list_thread_checkpoints))
+        .route("/rpc/v1/threads/{id}/undo", post(undo_thread_checkpoint))
         .route("/rpc/v1/chat/send", post(send_chat_turn))
+        .route("/rpc/v1/chat/stop", post(stop_chat_turn))
         .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/folder", get(list_projects_folder))
@@ -140,11 +152,16 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/api/bricks", get(bricks))
         .route("/rpc/v1/gpus", get(list_gpus))
         .route("/rpc/v1/infer/slots", get(list_infer_slots))
+        .route("/rpc/v1/engines", get(list_engines))
+        .route("/rpc/v1/tools", get(list_bot_tools))
         .route("/rpc/v1/bots", get(list_bots))
         .route("/rpc/v1/teams", get(list_bot_teams))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
+        .route("/rpc/v1/threads/{id}/checkpoints", get(list_thread_checkpoints))
+        .route("/rpc/v1/threads/{id}/undo", post(undo_thread_checkpoint))
         .route("/rpc/v1/chat/send", post(send_chat_turn))
+        .route("/rpc/v1/chat/stop", post(stop_chat_turn))
         .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/folder", get(list_projects_folder))
@@ -462,14 +479,165 @@ async fn list_bots(
 async fn upsert_bot(
     headers: HeaderMap,
     State(host): State<Arc<AssembledHost>>,
-    Json(bot): Json<BotProfile>,
+    Json(mut bot): Json<BotProfile>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    bot.v2_customized = true;
     let saved = host
         .chat_hub
         .upsert_bot(bot)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(json!({ "bot": saved })))
+}
+
+async fn list_engines(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let local_models: Vec<String> = host
+        .local_infer
+        .list_slots()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.model_name)
+        .collect();
+    let engines = host.engine_hub.list_engines(&local_models);
+    Json(json!({ "engines": engines }))
+}
+
+#[derive(Deserialize)]
+struct SetEngineKeyBody {
+    key: String,
+}
+
+async fn set_engine_key(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<SetEngineKeyBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let last4 = host
+        .engine_hub
+        .set_api_key(&id, &body.key)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "engine_id": id, "key_last4": last4 })))
+}
+
+async fn clear_engine_key(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.engine_hub
+        .clear_api_key(&id)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "engine_id": id })))
+}
+
+async fn start_engine_login(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let session = host
+        .engine_hub
+        .start_cli_login(&id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "login": session })))
+}
+
+async fn get_engine_login_status(
+    Path(login_id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let info = host
+        .engine_hub
+        .login_status(login_id)
+        .ok_or((StatusCode::NOT_FOUND, "unknown login session".into()))?;
+    Ok(Json(json!({ "login": info })))
+}
+
+#[derive(Deserialize)]
+struct SubmitLoginCodeBody {
+    code: String,
+}
+
+async fn submit_engine_login_code(
+    headers: HeaderMap,
+    Path(login_id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<SubmitLoginCodeBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    host.engine_hub
+        .submit_login_code(login_id, &body.code)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn os_capabilities(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "capabilities": host.os_bridge.capabilities() }))
+}
+
+#[derive(Deserialize)]
+struct OsExecuteBody {
+    #[serde(default = "default_os_bot")]
+    bot_id: String,
+    action: os_bridge::OsAction,
+}
+
+fn default_os_bot() -> String {
+    "codemonkey".to_string()
+}
+
+async fn os_execute_action(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<OsExecuteBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let approval_mode = host
+        .chat_hub
+        .get_bot(&body.bot_id)
+        .map(|b| b.approval_mode)
+        .unwrap_or_else(|_| "default".into());
+    let res = host
+        .os_bridge
+        .execute(&body.bot_id, &approval_mode, body.action)
+        .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
+    Ok(Json(json!({ "result": res })))
+}
+
+async fn list_bot_tools() -> Json<Value> {
+    Json(json!({ "tools": chat_hub::build_tool_specs() }))
+}
+
+async fn list_thread_checkpoints(
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let checkpoints = host
+        .chat_hub
+        .list_checkpoints(id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "checkpoints": checkpoints })))
+}
+
+async fn undo_thread_checkpoint(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let _ = check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized".into()))?;
+    let approval_dyn: Arc<dyn approval_port::ApprovalPort> = host.approval_gate.clone();
+    let restored = host
+        .chat_hub
+        .undo_last_checkpoint(id, approval_dyn)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "restored": restored })))
 }
 
 async fn list_bot_teams(
@@ -696,8 +864,32 @@ struct SendChatBody {
     #[serde(default)]
     thread_id: Option<Uuid>,
     #[serde(default)]
+    engine_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     slot_id: Option<String>,
     text: String,
+}
+
+#[derive(Deserialize)]
+struct StopChatBody {
+    bot_id: String,
+}
+
+async fn stop_chat_turn(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<StopChatBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let _ = check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized".into()))?;
+    let stopped = if let Some(tx) = host.active_turn_cancels.lock().unwrap().get(&body.bot_id) {
+        let _ = tx.send(true);
+        true
+    } else {
+        false
+    };
+    Ok(Json(json!({ "ok": true, "bot_id": body.bot_id, "stopped": stopped })))
 }
 
 async fn send_chat_turn(
@@ -718,22 +910,61 @@ async fn send_chat_turn(
         return Ok(Json(val));
     }
 
-    let infer: Arc<dyn InferencePort> = host.local_infer.clone();
-    let outcome = host
-        .chat_hub
-        .run_bot_turn(
-            &body.bot_id,
-            body.thread_id,
-            body.slot_id,
-            &body.text,
-            &infer,
-            &host.memory_index,
-            &host.project_hub,
-            &host.agent_team,
-            &host.approval_gate,
-        )
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    host.active_turn_cancels
+        .lock()
+        .unwrap()
+        .insert(body.bot_id.clone(), cancel_tx);
+
+    let (engine_ov, model_ov) = match (body.engine_id, body.model, body.slot_id) {
+        (Some(e), m, _) => (Some(e), m),
+        (None, Some(m), _) => (None, Some(m)),
+        (None, None, Some(slot)) => {
+            if let Some(m) = slot.strip_prefix("ollama:") {
+                (Some("ollama".into()), Some(m.into()))
+            } else {
+                (None, None)
+            }
+        }
+        _ => (None, None),
+    };
+
+    let host_ev = Arc::clone(&host);
+    let outcome_res = chat_hub::run_bot_turn_v2(
+        &host.chat_hub,
+        &body.bot_id,
+        body.thread_id,
+        engine_ov,
+        model_ov,
+        &body.text,
+        &host.home_dir,
+        &host.engine_hub,
+        &host.os_bridge,
+        &host.memory_index,
+        &host.project_hub,
+        &host.agent_team,
+        &host.approval_gate,
+        &host.app_connectors,
+        &host.skills_runner,
+        cancel_rx,
+        move |ev| {
+            host_ev
+                .foundation
+                .lock()
+                .unwrap()
+                .registry
+                .event_bus()
+                .publish(FoundationEvent {
+                    topic: ev.kind,
+                    source_brick: "chat-hub".into(),
+                    payload: ev.payload,
+                });
+        },
+    )
+    .await;
+
+    host.active_turn_cancels.lock().unwrap().remove(&body.bot_id);
+    let outcome = outcome_res.map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
 
     host.foundation
         .lock()
@@ -2349,7 +2580,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 18);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 20);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

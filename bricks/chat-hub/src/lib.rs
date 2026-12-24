@@ -4,6 +4,12 @@
 //! multi-step local-model turns with VaultCodex memory search, confined project file reads,
 //! project task creation, typed team hand-offs, and fail-closed approval checks.
 
+pub mod v2_runtime;
+pub use v2_runtime::{
+    FolderAccess, ThreadCheckpoint, TurnStreamEvent, build_tool_specs,
+    compact_messages_for_context, resolve_bot_path, run_bot_turn_v2,
+};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +17,7 @@ use agent_team::SqliteAgentTeam;
 use approval_gate::SqliteApprovalGate;
 use approval_port::{ApprovalPort, ApprovalScope};
 use chrono::{DateTime, Utc};
+use engine_hub::FallbackEntry;
 use infer_port::{GrammarConstraint, InferencePort, Message, TokenUsage, TurnRequest};
 use memory_index::SqliteMemoryIndex;
 use project_hub::SqliteProjectHub;
@@ -101,11 +108,49 @@ pub fn migrations() -> Vec<SqlMigration> {
                   PRIMARY KEY (team_id, bot_id)
               );"
             .into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 4,
+        description: "add per-bot V1 engine/model/effort/approval/folders/backups/customized fields and thread_checkpoints".into(),
+        sql: "ALTER TABLE bot_profiles ADD COLUMN engine_id TEXT NOT NULL DEFAULT 'ollama';
+              ALTER TABLE bot_profiles ADD COLUMN model TEXT;
+              ALTER TABLE bot_profiles ADD COLUMN effort TEXT;
+              ALTER TABLE bot_profiles ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'default';
+              ALTER TABLE bot_profiles ADD COLUMN workspace_dir TEXT;
+              ALTER TABLE bot_profiles ADD COLUMN extra_folders_json TEXT NOT NULL DEFAULT '[]';
+              ALTER TABLE bot_profiles ADD COLUMN codex_access INTEGER NOT NULL DEFAULT 1;
+              ALTER TABLE bot_profiles ADD COLUMN backups_json TEXT NOT NULL DEFAULT '[]';
+              ALTER TABLE bot_profiles ADD COLUMN v2_customized INTEGER NOT NULL DEFAULT 0;
+              CREATE TABLE IF NOT EXISTS thread_checkpoints (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  thread_id TEXT NOT NULL REFERENCES chat_threads(thread_id) ON DELETE CASCADE,
+                  bot_id TEXT NOT NULL,
+                  workspace_dir TEXT NOT NULL,
+                  before_commit TEXT NOT NULL,
+                  after_commit TEXT,
+                  created_at TEXT NOT NULL
+              );
+              CREATE INDEX IF NOT EXISTS idx_thread_checkpoints_thread
+                  ON thread_checkpoints(thread_id, id);"
+            .into(),
     }]
 }
 
 fn default_mark() -> String {
     "cat-head".to_string()
+}
+
+fn default_engine_id() -> String {
+    "ollama".to_string()
+}
+
+fn default_approval_mode() -> String {
+    "default".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +165,24 @@ pub struct BotProfile {
     pub mark: String,
     #[serde(default)]
     pub team_id: Option<String>,
+    #[serde(default = "default_engine_id")]
+    pub engine_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
+    #[serde(default)]
+    pub workspace_dir: Option<String>,
+    #[serde(default)]
+    pub extra_folders: Vec<FolderAccess>,
+    #[serde(default = "default_true")]
+    pub codex_access: bool,
+    #[serde(default)]
+    pub backups: Vec<FallbackEntry>,
+    #[serde(default)]
+    pub v2_customized: bool,
     pub source: String,
     pub updated_at: DateTime<Utc>,
 }
@@ -236,6 +299,8 @@ pub enum ChatHubError {
     NoModelSlot,
     #[error("inference error: {0}")]
     Infer(#[from] infer_port::InferError),
+    #[error("engine error: {0}")]
+    Engine(String),
     #[error("v1 database not found at '{0}'")]
     V1NotFound(String),
 }
@@ -307,6 +372,15 @@ impl SqliteChatHub {
                 color: color.into(),
                 mark: mark.into(),
                 team_id: None,
+                engine_id: "ollama".into(),
+                model: None,
+                effort: None,
+                approval_mode: "default".into(),
+                workspace_dir: None,
+                extra_folders: Vec::new(),
+                codex_access: true,
+                backups: Vec::new(),
+                v2_customized: false,
                 source: "v2-default".into(),
                 updated_at: Utc::now(),
             })?;
@@ -319,13 +393,24 @@ impl SqliteChatHub {
         if bot.mark.trim().is_empty() {
             bot.mark = default_mark();
         }
+        if bot.engine_id.trim().is_empty() {
+            bot.engine_id = default_engine_id();
+        }
+        if bot.approval_mode.trim().is_empty() {
+            bot.approval_mode = default_approval_mode();
+        }
         let team_id = bot.team_id.clone();
+        let extra_json = serde_json::to_string(&bot.extra_folders).unwrap_or_else(|_| "[]".into());
+        let backups_json = serde_json::to_string(&bot.backups).unwrap_or_else(|_| "[]".into());
         {
             let guard = self.ledger.lock().unwrap();
             guard.connection().execute(
                 "INSERT INTO bot_profiles
-                 (bot_id, name, title, instructions, default_slot_id, color, mark, source, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 (bot_id, name, title, instructions, default_slot_id, color, mark,
+                  engine_id, model, effort, approval_mode, workspace_dir,
+                  extra_folders_json, codex_access, backups_json, v2_customized,
+                  source, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                  ON CONFLICT(bot_id) DO UPDATE SET
                    name = excluded.name,
                    title = excluded.title,
@@ -333,6 +418,15 @@ impl SqliteChatHub {
                    default_slot_id = COALESCE(excluded.default_slot_id, bot_profiles.default_slot_id),
                    color = excluded.color,
                    mark = excluded.mark,
+                   engine_id = excluded.engine_id,
+                   model = excluded.model,
+                   effort = excluded.effort,
+                   approval_mode = excluded.approval_mode,
+                   workspace_dir = COALESCE(excluded.workspace_dir, bot_profiles.workspace_dir),
+                   extra_folders_json = excluded.extra_folders_json,
+                   codex_access = excluded.codex_access,
+                   backups_json = excluded.backups_json,
+                   v2_customized = excluded.v2_customized,
                    source = excluded.source,
                    updated_at = excluded.updated_at",
                 params![
@@ -343,6 +437,15 @@ impl SqliteChatHub {
                     bot.default_slot_id,
                     bot.color,
                     bot.mark,
+                    bot.engine_id,
+                    bot.model,
+                    bot.effort,
+                    bot.approval_mode,
+                    bot.workspace_dir,
+                    extra_json,
+                    if bot.codex_access { 1i64 } else { 0i64 },
+                    backups_json,
+                    if bot.v2_customized { 1i64 } else { 0i64 },
                     bot.source,
                     bot.updated_at.to_rfc3339()
                 ],
@@ -364,23 +467,12 @@ impl SqliteChatHub {
         let mut stmt = guard.connection().prepare(
             "SELECT b.bot_id, b.name, b.title, b.instructions, b.default_slot_id, b.color, b.mark,
                     (SELECT m.team_id FROM bot_team_members m WHERE m.bot_id = b.bot_id LIMIT 1) AS team_id,
+                    b.engine_id, b.model, b.effort, b.approval_mode, b.workspace_dir,
+                    b.extra_folders_json, b.codex_access, b.backups_json, b.v2_customized,
                     b.source, b.updated_at
              FROM bot_profiles b ORDER BY b.name COLLATE NOCASE ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(BotProfile {
-                bot_id: r.get(0)?,
-                name: r.get(1)?,
-                title: r.get(2)?,
-                instructions: r.get(3)?,
-                default_slot_id: r.get(4)?,
-                color: r.get(5)?,
-                mark: r.get(6)?,
-                team_id: r.get(7)?,
-                source: r.get(8)?,
-                updated_at: parse_dt(&r.get::<_, String>(9)?),
-            })
-        })?;
+        let rows = stmt.query_map([], map_bot_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -395,26 +487,81 @@ impl SqliteChatHub {
             .query_row(
                 "SELECT b.bot_id, b.name, b.title, b.instructions, b.default_slot_id, b.color, b.mark,
                         (SELECT m.team_id FROM bot_team_members m WHERE m.bot_id = b.bot_id LIMIT 1) AS team_id,
+                        b.engine_id, b.model, b.effort, b.approval_mode, b.workspace_dir,
+                        b.extra_folders_json, b.codex_access, b.backups_json, b.v2_customized,
                         b.source, b.updated_at
                  FROM bot_profiles b WHERE b.bot_id = ?1",
                 params![bot_id],
-                |r| {
-                    Ok(BotProfile {
-                        bot_id: r.get(0)?,
-                        name: r.get(1)?,
-                        title: r.get(2)?,
-                        instructions: r.get(3)?,
-                        default_slot_id: r.get(4)?,
-                        color: r.get(5)?,
-                        mark: r.get(6)?,
-                        team_id: r.get(7)?,
-                        source: r.get(8)?,
-                        updated_at: parse_dt(&r.get::<_, String>(9)?),
-                    })
-                },
+                map_bot_row,
             )
             .optional()?
             .ok_or_else(|| ChatHubError::UnknownBot(bot_id.to_string()))
+    }
+
+    pub fn record_checkpoint(
+        &self,
+        thread_id: Uuid,
+        bot_id: &str,
+        workspace_dir: &Path,
+        before_commit: &str,
+        after_commit: Option<&str>,
+    ) -> Result<i64, ChatHubError> {
+        let guard = self.ledger.lock().unwrap();
+        guard.connection().execute(
+            "INSERT INTO thread_checkpoints
+             (thread_id, bot_id, workspace_dir, before_commit, after_commit, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                thread_id.to_string(),
+                bot_id,
+                workspace_dir.display().to_string(),
+                before_commit,
+                after_commit,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(guard.connection().last_insert_rowid())
+    }
+
+    pub fn list_checkpoints(&self, thread_id: Uuid) -> Result<Vec<ThreadCheckpoint>, ChatHubError> {
+        let guard = self.ledger.lock().unwrap();
+        let mut stmt = guard.connection().prepare(
+            "SELECT id, thread_id, bot_id, workspace_dir, before_commit, after_commit, created_at
+             FROM thread_checkpoints WHERE thread_id = ?1 ORDER BY id DESC LIMIT 20",
+        )?;
+        let rows = stmt.query_map(params![thread_id.to_string()], |r| {
+            Ok(ThreadCheckpoint {
+                id: r.get(0)?,
+                thread_id: Uuid::parse_str(&r.get::<_, String>(1)?).unwrap_or(thread_id),
+                bot_id: r.get(2)?,
+                workspace_dir: PathBuf::from(r.get::<_, String>(3)?),
+                before_commit: r.get(4)?,
+                after_commit: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn undo_last_checkpoint(
+        &self,
+        thread_id: Uuid,
+        approval: Arc<dyn ApprovalPort>,
+    ) -> Result<ThreadCheckpoint, ChatHubError> {
+        let cps = self.list_checkpoints(thread_id)?;
+        let latest = cps
+            .into_iter()
+            .next()
+            .ok_or_else(|| ChatHubError::Engine("no checkpoint available to undo".into()))?;
+        let ws = WorkspaceTools::new(latest.workspace_dir.clone(), latest.bot_id.clone(), approval)
+            .map_err(|e| ChatHubError::Engine(e.to_string()))?;
+        ws.restore_checkpoint(&latest.before_commit)
+            .map_err(|e| ChatHubError::Engine(e.to_string()))?;
+        Ok(latest)
     }
 
     pub fn list_teams(&self) -> Result<Vec<BotTeam>, ChatHubError> {
@@ -681,20 +828,31 @@ impl SqliteChatHub {
         )?;
 
         let has_mark_col = column_exists(&conn, "bots", "mark");
-        let query = if has_mark_col {
-            "SELECT b.id, b.name, COALESCE(p.title, ''), COALESCE(b.instructions, ''), COALESCE(b.color, 'teal'), COALESCE(b.mark, 'cat-head')
+        let has_engine_col = column_exists(&conn, "bots", "engine");
+        let has_model_col = column_exists(&conn, "bots", "model");
+        let has_effort_col = column_exists(&conn, "bots", "effort");
+        let has_mode_col = column_exists(&conn, "bots", "mode");
+        let has_codex_col = column_exists(&conn, "bots", "codex");
+        let has_folder_col = column_exists(&conn, "bots", "folder");
+        let has_read_folders_col = column_exists(&conn, "bots", "read_folders");
+
+        let query = format!(
+            "SELECT b.id, b.name, COALESCE(p.title, ''), COALESCE(b.instructions, ''),
+                    COALESCE(b.color, 'teal'), {}, {}, {}, {}, {}, {}, {}, {}
              FROM bots b
              LEFT JOIN bot_profiles p ON p.bot_id = b.id
              WHERE p.archived_at IS NULL
-             ORDER BY b.name COLLATE NOCASE ASC"
-        } else {
-            "SELECT b.id, b.name, COALESCE(p.title, ''), COALESCE(b.instructions, ''), COALESCE(b.color, 'teal'), 'cat-head'
-             FROM bots b
-             LEFT JOIN bot_profiles p ON p.bot_id = b.id
-             WHERE p.archived_at IS NULL
-             ORDER BY b.name COLLATE NOCASE ASC"
-        };
-        let mut stmt = conn.prepare(query)?;
+             ORDER BY b.name COLLATE NOCASE ASC",
+            if has_mark_col { "COALESCE(b.mark, 'cat-head')" } else { "'cat-head'" },
+            if has_engine_col { "COALESCE(b.engine, 'claude')" } else { "'claude'" },
+            if has_model_col { "b.model" } else { "NULL" },
+            if has_effort_col { "b.effort" } else { "NULL" },
+            if has_mode_col { "COALESCE(b.mode, 'default')" } else { "'default'" },
+            if has_codex_col { "COALESCE(b.codex, 1)" } else { "1" },
+            if has_folder_col { "b.folder" } else { "NULL" },
+            if has_read_folders_col { "b.read_folders" } else { "NULL" },
+        );
+        let mut stmt = conn.prepare(&query)?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -703,17 +861,73 @@ impl SqliteChatHub {
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, i64>(10)?,
+                r.get::<_, Option<String>>(11)?,
+                r.get::<_, Option<String>>(12)?,
             ))
         })?;
 
+        let has_settings = table_exists(&conn, "settings");
         let mut raw_to_slug = std::collections::HashMap::<String, String>::new();
         let mut imported_ids = Vec::new();
         for row in rows {
-            let (raw_id, name, title, instructions, color, mark) = row?;
+            let (
+                raw_id,
+                name,
+                title,
+                instructions,
+                color,
+                mark,
+                engine_id,
+                model,
+                effort,
+                approval_mode,
+                codex_flag,
+                workspace_dir,
+                read_folders_raw,
+            ) = row?;
             let slug = normalize_bot_id(&name, &raw_id);
-            raw_to_slug.insert(raw_id, slug.clone());
+            raw_to_slug.insert(raw_id.clone(), slug.clone());
+
+            // Never overwrite a bot that Moo already customized in V2!
+            if let Ok(existing) = self.get_bot(&slug)
+                && existing.v2_customized
+            {
+                imported_ids.push(slug);
+                continue;
+            }
+
+            let extra_folders: Vec<FolderAccess> = read_folders_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<FolderAccess>>(s).ok())
+                .unwrap_or_default();
+
+            let backups: Vec<FallbackEntry> = if has_settings {
+                conn.query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    params![format!("backups:{raw_id}")],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str::<Vec<FallbackEntry>>(&s).ok())
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
             let clean_color = normalize_bot_color(&color);
             let clean_mark = normalize_bot_mark(&mark);
+            let clean_engine = if engine_id.trim().is_empty() {
+                "claude".to_string()
+            } else {
+                engine_id.trim().to_ascii_lowercase()
+            };
             self.upsert_bot(BotProfile {
                 bot_id: slug.clone(),
                 name,
@@ -723,6 +937,19 @@ impl SqliteChatHub {
                 color: clean_color,
                 mark: clean_mark,
                 team_id: None,
+                engine_id: clean_engine,
+                model: model.filter(|m| !m.trim().is_empty()),
+                effort: effort.filter(|e| !e.trim().is_empty()),
+                approval_mode: if approval_mode.trim().is_empty() {
+                    "default".into()
+                } else {
+                    approval_mode
+                },
+                workspace_dir: workspace_dir.filter(|w| !w.trim().is_empty()),
+                extra_folders,
+                codex_access: codex_flag != 0,
+                backups,
+                v2_customized: false,
                 source: "v1-import".into(),
                 updated_at: Utc::now(),
             })?;
@@ -1395,7 +1622,33 @@ fn execute_local_tool(
     }
 }
 
-fn extract_tool_call(text: &str) -> Option<(String, Value)> {
+fn map_bot_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotProfile> {
+    let extra_raw: String = r.get(13)?;
+    let backups_raw: String = r.get(15)?;
+    Ok(BotProfile {
+        bot_id: r.get(0)?,
+        name: r.get(1)?,
+        title: r.get(2)?,
+        instructions: r.get(3)?,
+        default_slot_id: r.get(4)?,
+        color: r.get(5)?,
+        mark: r.get(6)?,
+        team_id: r.get(7)?,
+        engine_id: r.get(8)?,
+        model: r.get(9)?,
+        effort: r.get(10)?,
+        approval_mode: r.get(11)?,
+        workspace_dir: r.get(12)?,
+        extra_folders: serde_json::from_str(&extra_raw).unwrap_or_default(),
+        codex_access: r.get::<_, i64>(14)? != 0,
+        backups: serde_json::from_str(&backups_raw).unwrap_or_default(),
+        v2_customized: r.get::<_, i64>(16)? != 0,
+        source: r.get(17)?,
+        updated_at: parse_dt(&r.get::<_, String>(18)?),
+    })
+}
+
+pub(crate) fn extract_tool_call(text: &str) -> Option<(String, Value)> {
     let start = text.find("<tool_call>")?;
     let after = &text[start + "<tool_call>".len()..];
     let end = after.find("</tool_call>")?;
@@ -1622,5 +1875,71 @@ mod tests {
         assert_eq!(h2.messages_imported, 0);
         assert_eq!(h2.messages_skipped_existing, 2);
         assert_eq!(h2.attachments_imported, 0);
+    }
+
+    #[test]
+    fn v1_import_keeps_bot_engine_backups_and_respects_v2_customizations_and_readonly_folders() {
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let hub = SqliteChatHub::new(Arc::clone(&ledger)).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ro_dir = tmp.path().join("readonly_docs");
+        let rw_dir = tmp.path().join("bot_ws");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        std::fs::create_dir_all(&rw_dir).unwrap();
+        std::fs::write(ro_dir.join("note.txt"), "secret read only").unwrap();
+
+        let v1_path = tmp.path().join("v1_full.db");
+        {
+            let c = Connection::open(&v1_path).unwrap();
+            let extra = serde_json::to_string(&vec![FolderAccess {
+                path: ro_dir.clone(),
+                mode: "read".into(),
+            }])
+            .unwrap();
+            c.execute_batch(
+                "CREATE TABLE bots (id TEXT, name TEXT, instructions TEXT, color TEXT, mark TEXT, engine TEXT, model TEXT, effort TEXT, mode TEXT, codex INTEGER, folder TEXT, read_folders TEXT);
+                 CREATE TABLE bot_profiles (bot_id TEXT, title TEXT, archived_at TEXT);
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);",
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO bots VALUES ('u1', 'Consultant', 'Advise clearly', 'silver', 'cat-head', 'antigravity', 'gemini-4-neon', 'xhigh', 'bypassPermissions', 1, ?1, ?2)",
+                params![rw_dir.display().to_string(), extra],
+            )
+            .unwrap();
+            c.execute("INSERT INTO bot_profiles VALUES ('u1', 'Software Consultant', NULL)", [])
+                .unwrap();
+            c.execute(
+                "INSERT INTO settings VALUES ('backups:u1', '[{\"engine\":\"claude\",\"model\":\"opus\"}]')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let summary = hub.import_v1_bots(&v1_path).unwrap();
+        assert_eq!(summary.bots_imported, 1);
+        let mut bot = hub.get_bot("consultant").unwrap();
+        assert_eq!(bot.engine_id, "antigravity");
+        assert_eq!(bot.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(bot.effort.as_deref(), Some("xhigh"));
+        assert_eq!(bot.approval_mode, "bypassPermissions");
+        assert_eq!(bot.backups.len(), 1);
+        assert_eq!(bot.backups[0].engine, "claude");
+
+        // Read-only folder allows read, refuses write even under bypassPermissions!
+        assert!(resolve_bot_path(&bot, &rw_dir, &[], &ro_dir.join("note.txt").display().to_string(), false).is_ok());
+        assert!(resolve_bot_path(&bot, &rw_dir, &[], &ro_dir.join("note.txt").display().to_string(), true).is_err());
+
+        // Customize in V2, then re-import from V1: V2 choice must NOT be overwritten!
+        bot.engine_id = "openai".into();
+        bot.model = Some("gpt-5".into());
+        bot.v2_customized = true;
+        hub.upsert_bot(bot).unwrap();
+
+        let _ = hub.import_v1_bots(&v1_path).unwrap();
+        let after = hub.get_bot("consultant").unwrap();
+        assert_eq!(after.engine_id, "openai");
+        assert_eq!(after.model.as_deref(), Some("gpt-5"));
     }
 }

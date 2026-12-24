@@ -16,7 +16,8 @@
       <span id="sse-pill" class="pill pill-muted">SSE</span>
     </div>
     <div class="topbar-controls">
-      <button class="btn btn-sm" id="btn-import-v1" title="Sync Catbot V1 bots, teams, colors, and mascots read-only">⬇ Sync V1</button>
+      <button class="btn btn-sm" id="btn-open-engines" title="Configure all 31 AI engines (Account CLIs, API keys, Local) and Direct OS Connectors">🤖 AI &amp; OS</button>
+      <button class="btn btn-sm" id="btn-import-v1" title="Sync Catbot V1 bots, teams, AI settings, colors, and mascots read-only">⬇ Sync V1</button>
       <div class="btn-group" title="Quick window width presets">
         <button class="btn btn-sm" id="btn-preset-equal" title="Equal 3-column widths">⚖ Equal</button>
         <button class="btn btn-sm" id="btn-preset-chat" title="Wide Chat window">💬 Wide Chat</button>
@@ -127,10 +128,40 @@
             <select id="bot-edit-team"></select>
           </label>
           <label style="flex:1">
-            <span>Default Model Slot</span>
-            <select id="bot-edit-slot"></select>
+            <span>Approval Level</span>
+            <select id="bot-edit-approval">
+              <option value="default">Ask for approval</option>
+              <option value="acceptEdits">Auto-accept edits</option>
+              <option value="plan">Plan (read-only)</option>
+              <option value="bypassPermissions">Full access</option>
+            </select>
           </label>
         </div>
+        <div class="card-row">
+          <label style="flex:1.2">
+            <span>AI Engine</span>
+            <select id="bot-edit-engine"></select>
+          </label>
+          <label style="flex:1">
+            <span>Model (blank = default)</span>
+            <input type="text" id="bot-edit-model" list="bot-model-suggestions" placeholder="e.g. opus, fable, qwen4:ud-iq4_xs" />
+            <datalist id="bot-model-suggestions"></datalist>
+          </label>
+          <label style="flex:0.7">
+            <span>Thinking</span>
+            <select id="bot-edit-effort">
+              <option value="">Default</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">XHigh</option>
+            </select>
+          </label>
+        </div>
+        <label>
+          <span>Bot Workspace Folder</span>
+          <input type="text" id="bot-edit-workspace" placeholder="/home/user/.local/share/catbot-v2/bots/..." />
+        </label>
         <div>
           <span class="field-label">Mascot Graphic</span>
           <div id="bot-mark-picker" class="mascot-picker-grid"></div>
@@ -148,6 +179,17 @@
           <button type="submit" class="btn btn-accent">Save Profile</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- AI Engines (Account CLI / API Keys / Local) & Direct OS Connectors Modal -->
+  <div id="engines-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-wide" style="width:700px">
+      <div class="modal-head">
+        <h3>🤖 AI Engines, Accounts, API Keys &amp; Direct OS Connectors</h3>
+        <button class="icon-btn" id="btn-close-engines-modal">✕</button>
+      </div>
+      <div id="engines-modal-body" style="display:flex;flex-direction:column;gap:10px;max-height:74vh;overflow-y:auto;padding-right:4px"></div>
     </div>
   </div>
 

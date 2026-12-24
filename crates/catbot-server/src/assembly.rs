@@ -20,10 +20,12 @@ use connector_host::ConnectorHost;
 use drive_targets::{
     DockerSandboxConfig, DockerVirtualDesktopTarget, DriveFrameBuffer, KdeWaylandLiveTarget,
 };
+use engine_hub::EngineHub;
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
 use infer_port::InferencePort;
 use local_infer::LocalInferEngine;
 use memory_index::{BankScope, SqliteMemoryIndex};
+use os_bridge::OsBridge;
 use project_hub::SqliteProjectHub;
 use project_port::ProjectWorkspacePort;
 use remote_door::SqliteRemoteDoor;
@@ -342,6 +344,32 @@ impl Brick for ChatHubBrick {
     }
 }
 
+struct EngineHubBrick;
+impl Brick for EngineHubBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "engine-hub".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![engine_hub::CONTRACT.into()],
+            requires: vec![infer_port::CONTRACT.into()],
+        }
+    }
+}
+
+struct OsBridgeBrick;
+impl Brick for OsBridgeBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "os-bridge".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: true,
+            provides: vec![os_bridge::CONTRACT.into()],
+            requires: vec![approval_port::CONTRACT.into()],
+        }
+    }
+}
+
 /// Fully assembled headless Catbot V2 runtime.
 pub struct AssembledHost {
     pub foundation: Mutex<Foundation>,
@@ -349,6 +377,10 @@ pub struct AssembledHost {
     pub approval_gate: Arc<SqliteApprovalGate>,
     pub gpu_broker: Arc<dyn GpuLeasePort>,
     pub local_infer: Arc<LocalInferEngine>,
+    pub engine_hub: Arc<EngineHub>,
+    pub os_bridge: Arc<OsBridge>,
+    pub active_turn_cancels: Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    pub home_dir: PathBuf,
     pub memory_index: Arc<SqliteMemoryIndex>,
     pub project_hub: Arc<SqliteProjectHub>,
     pub agent_team: Arc<SqliteAgentTeam>,
@@ -509,6 +541,10 @@ impl AssembledHost {
             .and_then(|s| serde_json::from_str::<WorkspaceLayout>(&s).ok())
             .unwrap_or_default();
 
+        let engine_hub = Arc::new(EngineHub::new(config.home_dir.clone()));
+        let os_bridge = Arc::new(OsBridge::new(Arc::clone(&approval_port)));
+        let home_dir = config.home_dir.clone();
+
         // 5. Register services into the Foundation's typed container.
         let project_port: Arc<dyn ProjectWorkspacePort> = project_hub.clone();
         let infer_port: Arc<dyn InferencePort> = local_infer.clone();
@@ -536,6 +572,8 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(DriveTargetsBrick))?;
         foundation.registry.register(Arc::new(RemoteDoorBrick))?;
         foundation.registry.register(Arc::new(ChatHubBrick))?;
+        foundation.registry.register(Arc::new(EngineHubBrick))?;
+        foundation.registry.register(Arc::new(OsBridgeBrick))?;
         foundation.registry.register(Arc::new(AutomationHubBrick))?;
         foundation.registry.register(Arc::new(AppConnectorsBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
@@ -548,6 +586,10 @@ impl AssembledHost {
             approval_gate,
             gpu_broker,
             local_infer,
+            engine_hub,
+            os_bridge,
+            active_turn_cancels: Mutex::new(std::collections::HashMap::new()),
+            home_dir,
             memory_index,
             project_hub,
             agent_team,

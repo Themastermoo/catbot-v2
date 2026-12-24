@@ -297,6 +297,11 @@ const state = {
   driveTargets: null,
   driveFrame: null,
   teams: [],
+  engines: [],
+  osCapabilities: null,
+  botTools: [],
+  activeLogin: null,
+  liveToolStatus: "",
   channels: [],
   activeChannelId: null,
   channelMessages: [],
@@ -962,16 +967,28 @@ function renderChatPanelBody() {
     .map((b) => `<option value="${escapeHtml(b.bot_id)}" ${b.bot_id === state.activeBot ? "selected" : ""}>@${escapeHtml(b.bot_id)} — ${escapeHtml(b.name)}</option>`)
     .join("");
 
-  const slotOpts = state.slots.length
-    ? state.slots
-        .map((s) => `<option value="${escapeHtml(s.slot.id)}" ${s.slot.id === state.activeSlot ? "selected" : ""}>${escapeHtml(s.slot.model_name)}</option>`)
+  const threadOpts = state.threads.length
+    ? state.threads
+        .map((t) => `<option value="${escapeHtml(t.thread_id)}" ${t.thread_id === state.activeThreadId ? "selected" : ""}>${escapeHtml(t.title || "Thread")}</option>`)
         .join("")
-    : `<option value="">(open Models dock)</option>`;
+    : `<option value="">Main Thread</option>`;
+
+  const engId = activeBotObj.engine_id || "ollama";
+  const engMeta = state.engines.find((e) => e.id === engId);
+  const engLabel = `${engMeta ? engMeta.name : engId}${activeBotObj.model ? ` · ${activeBotObj.model}` : ""}${activeBotObj.effort ? ` (${activeBotObj.effort})` : ""}`;
+  const engReady = !engMeta || engMeta.ready;
 
   const approvalBanner = state.pendingApproval
     ? `<div class="approval-bar">
          <div><strong>Approval needed:</strong> ${escapeHtml(state.pendingApproval.summary)}</div>
          <button class="btn btn-sm btn-accent" id="btn-approve-rule">Allow Always</button>
+       </div>`
+    : "";
+
+  const authWarnBanner = !engReady && engMeta
+    ? `<div class="approval-bar">
+         <div><strong>${escapeHtml(engMeta.name)} not ready:</strong> ${escapeHtml(engMeta.status_note)}</div>
+         <button type="button" class="btn btn-sm btn-accent" id="btn-fix-engine-auth">Sign In / Set Key</button>
        </div>`
     : "";
 
@@ -985,12 +1002,13 @@ function renderChatPanelBody() {
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <strong style="font-size:13.5px">${escapeHtml(activeBotObj.name || activeBotObj.bot_id)}</strong>
           ${activeTeamObj ? `<span class="pill pill-muted">#${escapeHtml(activeTeamObj.name)}</span>` : ""}
-          ${activeBotObj.title ? `<span class="mono">${escapeHtml(activeBotObj.title)}</span>` : ""}
+          <span class="pill ${engReady ? "pill-ok" : "pill-muted"}" title="Bot's configured AI engine">${escapeHtml(engLabel)}</span>
+          <span class="pill pill-muted" title="Approval level">${escapeHtml(activeBotObj.approval_mode || "default")}</span>
         </div>
         <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:4px">
           <select id="bot-select">${botOpts}</select>
-          <button type="button" class="btn btn-sm" id="btn-edit-bot" title="Edit bot mascot, color, team, instructions, and model">✎ Edit Look &amp; Role</button>
-          <select id="slot-select">${slotOpts}</select>
+          <select id="thread-select" style="max-width:190px" title="Switch conversation thread">${threadOpts}</select>
+          <button type="button" class="btn btn-sm" id="btn-edit-bot" title="Edit bot AI engine, model, approval level, team, mascot, and instructions">✎ Edit Bot &amp; AI</button>
         </div>
       </div>
     </div>
@@ -999,16 +1017,23 @@ function renderChatPanelBody() {
         <button type="button" class="btn btn-sm ${state.autoSpeak ? "btn-accent" : ""}" id="btn-toggle-autospeak" title="Auto-speak replies via local Kokoro/Piper">${state.autoSpeak ? "🔊 Auto" : "🔇 Voice"}</button>
         <button type="button" class="btn btn-sm btn-danger" id="btn-stop-voice" title="Instant barge-in voice stop">■</button>
         <button type="button" class="btn btn-sm" id="btn-new-thread">+ Thread</button>
+        <button type="button" class="btn btn-sm" id="btn-undo-turn" title="Undo last turn workspace changes via git checkpoint">↶ Undo</button>
         <button type="button" class="btn btn-sm btn-accent" id="btn-launch-game">▶ Game</button>
         <button type="button" class="btn btn-sm" id="btn-inline-card">◫ Card</button>
       </div>
     </div>
+    ${authWarnBanner}
     ${approvalBanner}
+    ${state.liveToolStatus ? `<div class="mono" style="padding:2px 4px;color:var(--accent)">⚙ ${escapeHtml(state.liveToolStatus)}</div>` : ""}
     <div id="chat-stream" class="chat-stream">${msgs}</div>
     <form id="chat-form" class="composer">
       <div class="composer-row">
-        <input id="chat-input" type="text" ${state.sendingChat ? "disabled" : ""} placeholder="${state.sendingChat ? "Thinking on local GPU..." : `Message @${state.activeBot}, /studio <concept>, or /delegate <goal>...`}" />
-        <button type="submit" class="btn btn-accent" ${state.sendingChat ? "disabled" : ""}>${state.sendingChat ? "..." : "Send"}</button>
+        <input id="chat-input" type="text" ${state.sendingChat ? "disabled" : ""} placeholder="${state.sendingChat ? `Running on ${engLabel}...` : `Message @${state.activeBot}, /studio <concept>, or /delegate <goal>...`}" />
+        ${
+          state.sendingChat
+            ? `<button type="button" class="btn btn-danger" id="btn-stop-chat">■ Stop</button>`
+            : `<button type="submit" class="btn btn-accent">Send</button>`
+        }
       </div>
     </form>
   `;
@@ -1692,6 +1717,44 @@ function bindWorkspaceEvents() {
     });
   }
 
+  const threadSel = document.getElementById("thread-select");
+  if (threadSel) {
+    threadSel.addEventListener("change", async () => {
+      state.activeThreadId = threadSel.value || null;
+      await loadActiveBotThread();
+      renderWorkspace();
+    });
+  }
+
+  const stopChatBtn = document.getElementById("btn-stop-chat");
+  if (stopChatBtn) {
+    stopChatBtn.addEventListener("click", async () => {
+      try {
+        await api("/rpc/v1/chat/stop", { method: "POST", body: JSON.stringify({ bot_id: state.activeBot }) });
+        logStage("log", `Stop requested for @${state.activeBot}`);
+      } catch (_) {}
+    });
+  }
+
+  const undoBtn = document.getElementById("btn-undo-turn");
+  if (undoBtn) {
+    undoBtn.addEventListener("click", async () => {
+      if (!state.activeThreadId) return;
+      try {
+        const res = await api(`/rpc/v1/threads/${encodeURIComponent(state.activeThreadId)}/undo`, { method: "POST" });
+        logStage("log", `Restored checkpoint ${res.restored.before_commit.slice(0, 8)} in ${res.restored.workspace_dir}`);
+        alert(`Restored workspace checkpoint ${res.restored.before_commit.slice(0, 8)}.`);
+      } catch (e) {
+        alert("Undo unavailable: " + e.message);
+      }
+    });
+  }
+
+  const fixAuthBtn = document.getElementById("btn-fix-engine-auth");
+  if (fixAuthBtn) {
+    fixAuthBtn.addEventListener("click", () => openEnginesModal());
+  }
+
   const editBotBtn = document.getElementById("btn-edit-bot");
   if (editBotBtn) {
     editBotBtn.addEventListener("click", () => {
@@ -1702,11 +1765,36 @@ function bindWorkspaceEvents() {
       document.getElementById("bot-edit-title").value = bot.title || "";
       document.getElementById("bot-edit-color").value = bot.color || "teal";
       document.getElementById("bot-edit-mark").value = bot.mark || "cat-head";
+      document.getElementById("bot-edit-model").value = bot.model || "";
+      document.getElementById("bot-edit-effort").value = bot.effort || "";
+      document.getElementById("bot-edit-approval").value = bot.approval_mode || "default";
+      document.getElementById("bot-edit-workspace").value = bot.workspace_dir || "";
       document.getElementById("bot-edit-instructions").value = bot.instructions || "";
-      const slotSel = document.getElementById("bot-edit-slot");
-      slotSel.innerHTML = `<option value="">(auto)</option>` + state.slots
-        .map((s) => `<option value="${escapeHtml(s.slot.id)}" ${s.slot.id === bot.default_slot_id ? "selected" : ""}>${escapeHtml(s.slot.model_name)}</option>`)
+
+      const engSel = document.getElementById("bot-edit-engine");
+      const groups = ["Signed in with an account", "API keys", "On this computer"];
+      engSel.innerHTML = groups
+        .map((heading) => {
+          const items = state.engines.filter((e) => e.group_heading === heading);
+          if (!items.length) return "";
+          const opts = items
+            .map((e) => `<option value="${escapeHtml(e.id)}" ${e.id === (bot.engine_id || "ollama") ? "selected" : ""}>${escapeHtml(e.name)}${e.ready ? " ✓" : ""}</option>`)
+            .join("");
+          return `<optgroup label="${escapeHtml(heading)}">${opts}</optgroup>`;
+        })
         .join("");
+
+      const fillModels = () => {
+        const chosen = state.engines.find((e) => e.id === engSel.value);
+        const dl = document.getElementById("bot-model-suggestions");
+        dl.innerHTML = ((chosen && chosen.models) || [])
+          .filter((m) => m.id)
+          .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`)
+          .join("");
+      };
+      engSel.onchange = fillModels;
+      fillModels();
+
       const teamSel = document.getElementById("bot-edit-team");
       teamSel.innerHTML = `<option value="">(unassigned)</option>` + state.teams
         .map((t) => `<option value="${escapeHtml(t.team_id)}" ${t.team_id === bot.team_id ? "selected" : ""}>${escapeHtml(t.name)}</option>`)
@@ -1905,7 +1993,6 @@ function bindWorkspaceEvents() {
           body: JSON.stringify({
             bot_id: state.activeBot,
             thread_id: state.activeThreadId,
-            slot_id: state.activeSlot || null,
             text,
           }),
         });
@@ -1922,6 +2009,7 @@ function bindWorkspaceEvents() {
         state.messages.push({ role: "assistant", sender: "System", content: "Error: " + err.message });
       } finally {
         state.sendingChat = false;
+        state.liveToolStatus = "";
         renderWorkspace();
       }
     });
@@ -1930,7 +2018,7 @@ function bindWorkspaceEvents() {
 
 async function refreshAll() {
   try {
-    const [health, bricks, gpus, slotsRes, botsRes, teamsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
+    const [health, bricks, gpus, slotsRes, botsRes, teamsRes, enginesRes, osCapRes, toolsRes, folderRes, inbox, audit, layoutRes, driveRes, assetsRes, studioH, devsRes, pagesRes, mcpRes, driveT, chRes, trRes, jobRes, cloudRes] =
       await Promise.all([
         api("/api/health"),
         api("/api/bricks"),
@@ -1938,6 +2026,9 @@ async function refreshAll() {
         api("/rpc/v1/infer/slots"),
         api("/rpc/v1/bots"),
         api("/rpc/v1/teams"),
+        api("/rpc/v1/engines"),
+        api("/rpc/v1/os/capabilities"),
+        api("/rpc/v1/tools"),
         api("/rpc/v1/projects/folder"),
         api("/rpc/v1/team/inbox"),
         api("/rpc/v1/audit"),
@@ -1965,6 +2056,9 @@ async function refreshAll() {
     }
     state.bots = botsRes.bots || [];
     state.teams = teamsRes.teams || [];
+    state.engines = enginesRes.engines || [];
+    state.osCapabilities = osCapRes.capabilities || null;
+    state.botTools = toolsRes.tools || [];
     if (state.bots.length && !state.bots.some((b) => b.bot_id === state.activeBot)) {
       state.activeBot = state.bots[0].bot_id;
     }
@@ -2162,7 +2256,16 @@ document.getElementById("bot-form").addEventListener("submit", async (e) => {
         color: document.getElementById("bot-edit-color").value.trim() || "teal",
         mark: document.getElementById("bot-edit-mark").value.trim() || "cat-head",
         team_id: document.getElementById("bot-edit-team").value,
-        default_slot_id: document.getElementById("bot-edit-slot").value || null,
+        engine_id: document.getElementById("bot-edit-engine").value || existing.engine_id || "ollama",
+        model: document.getElementById("bot-edit-model").value.trim() || null,
+        effort: document.getElementById("bot-edit-effort").value || null,
+        approval_mode: document.getElementById("bot-edit-approval").value || "default",
+        workspace_dir: document.getElementById("bot-edit-workspace").value.trim() || existing.workspace_dir || null,
+        extra_folders: existing.extra_folders || [],
+        codex_access: existing.codex_access !== false,
+        backups: existing.backups || [],
+        v2_customized: true,
+        default_slot_id: existing.default_slot_id || null,
         instructions: document.getElementById("bot-edit-instructions").value,
         source: existing.source || "v2",
         updated_at: new Date().toISOString(),
@@ -2174,6 +2277,150 @@ document.getElementById("bot-form").addEventListener("submit", async (e) => {
     alert("Could not save bot profile: " + err.message);
   }
 });
+
+const enginesModal = document.getElementById("engines-modal");
+document.getElementById("btn-open-engines").addEventListener("click", () => openEnginesModal());
+document.getElementById("btn-close-engines-modal").addEventListener("click", () => enginesModal.classList.add("hidden"));
+
+function openEnginesModal() {
+  renderEnginesModal();
+  enginesModal.classList.remove("hidden");
+}
+
+function renderEnginesModal() {
+  const body = document.getElementById("engines-modal-body");
+  if (!body) return;
+  const groups = ["Signed in with an account", "API keys", "On this computer"];
+  const sections = groups.map((heading) => {
+    const items = state.engines.filter((e) => e.group_heading === heading);
+    const rows = items.map((e) => {
+      let actions = "";
+      if (e.group === "api") {
+        actions = `
+          <div style="display:flex;gap:5px;align-items:center">
+            <input type="password" class="filter-input" style="width:170px" placeholder="${e.key_last4 ? `Saved (${e.key_last4})` : `Paste ${e.key_env}`}" data-key-input="${escapeHtml(e.id)}" />
+            <button type="button" class="btn btn-sm btn-accent" data-save-key="${escapeHtml(e.id)}">Save</button>
+            ${e.key_last4 ? `<button type="button" class="btn btn-sm btn-danger" data-clear-key="${escapeHtml(e.id)}">Clear</button>` : ""}
+          </div>`;
+      } else if (e.group === "account" && e.sign_in_with) {
+        actions = `<button type="button" class="btn btn-sm ${e.ready ? "" : "btn-accent"}" data-cli-login="${escapeHtml(e.id)}">${e.ready ? "Re-sign in" : `Sign in with ${escapeHtml(e.sign_in_with)}`}</button>`;
+      }
+      return `
+        <div class="card">
+          <div class="card-row">
+            <div>
+              <strong>${escapeHtml(e.name)}</strong>
+              <span class="pill ${e.ready ? "pill-ok" : "pill-muted"}">${e.ready ? "Ready" : e.installed ? "Installed" : "Not set up"}</span>
+            </div>
+            ${actions}
+          </div>
+          <div class="mono">${escapeHtml(e.status_note)}</div>
+        </div>`;
+    }).join("");
+    return `<div><strong style="font-size:12.5px;color:var(--accent)">${escapeHtml(heading)} (${items.length})</strong><div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">${rows}</div></div>`;
+  });
+
+  const caps = state.osCapabilities;
+  const osCard = caps
+    ? `<div class="card">
+         <div class="card-row">
+           <strong>Direct OS Connectors (${escapeHtml(caps.platform)} · ${escapeHtml(caps.desktop)})</strong>
+           <button type="button" class="btn btn-sm btn-accent" id="btn-test-os-info">Test System Info</button>
+         </div>
+         <div class="mono">Connectors: ${escapeHtml((caps.direct_connectors || []).join(", "))}</div>
+         <div class="mono">Script shells: ${escapeHtml((caps.script_shells || []).join(", "))} · Callable bot tools: ${state.botTools.length}</div>
+       </div>`
+    : "";
+
+  const loginBanner = state.activeLogin
+    ? `<div class="approval-bar">
+         <div>
+           <strong>Sign-in (${escapeHtml(state.activeLogin.engine_name)}):</strong>
+           ${state.activeLogin.url ? `<a href="${escapeHtml(state.activeLogin.url)}" target="_blank" style="color:var(--accent)">Open Sign-In Page</a>` : escapeHtml(state.activeLogin.status)}
+           ${state.activeLogin.code ? ` · Code: <code>${escapeHtml(state.activeLogin.code)}</code>` : ""}
+         </div>
+         ${
+           state.activeLogin.asks_code
+             ? `<div style="display:flex;gap:5px"><input id="login-code-input" class="filter-input" style="width:140px" placeholder="Paste code..." /><button type="button" class="btn btn-sm btn-accent" id="btn-submit-login-code">Submit</button></div>`
+             : ""
+         }
+       </div>`
+    : "";
+
+  body.innerHTML = loginBanner + osCard + sections.join("");
+
+  body.querySelectorAll("[data-save-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.saveKey;
+      const inp = body.querySelector(`[data-key-input="${id}"]`);
+      if (!inp || !inp.value.trim()) return;
+      try {
+        const res = await api(`/rpc/v1/engines/${encodeURIComponent(id)}/key`, {
+          method: "POST",
+          body: JSON.stringify({ key: inp.value.trim() }),
+        });
+        inp.value = "";
+        logStage("log", `Saved API key for ${id} (${res.key_last4})`);
+        await refreshAll();
+        renderEnginesModal();
+      } catch (err) {
+        alert("Could not save key: " + err.message);
+      }
+    });
+  });
+
+  body.querySelectorAll("[data-clear-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.clearKey;
+      await api(`/rpc/v1/engines/${encodeURIComponent(id)}/key/clear`, { method: "POST" });
+      await refreshAll();
+      renderEnginesModal();
+    });
+  });
+
+  body.querySelectorAll("[data-cli-login]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.cliLogin;
+      try {
+        const res = await api(`/rpc/v1/engines/${encodeURIComponent(id)}/login`, { method: "POST" });
+        state.activeLogin = res.login;
+        renderEnginesModal();
+      } catch (err) {
+        alert("Could not start sign-in: " + err.message);
+      }
+    });
+  });
+
+  const submitCodeBtn = document.getElementById("btn-submit-login-code");
+  if (submitCodeBtn && state.activeLogin) {
+    submitCodeBtn.addEventListener("click", async () => {
+      const code = document.getElementById("login-code-input").value.trim();
+      if (!code) return;
+      await api(`/rpc/v1/engines/login/${encodeURIComponent(state.activeLogin.login_id)}/code`, {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      });
+      state.activeLogin = null;
+      await refreshAll();
+      renderEnginesModal();
+    });
+  }
+
+  const testOsBtn = document.getElementById("btn-test-os-info");
+  if (testOsBtn) {
+    testOsBtn.addEventListener("click", async () => {
+      try {
+        const res = await api("/rpc/v1/os/execute", {
+          method: "POST",
+          body: JSON.stringify({ bot_id: state.activeBot, action: { kind: "system_info" } }),
+        });
+        alert(`Direct OS Connector (${res.result.connector}):\n${JSON.stringify(res.result.output, null, 2)}`);
+      } catch (err) {
+        alert("OS Connector error: " + err.message);
+      }
+    });
+  }
+}
 
 const sseUrl = state.deviceKey
   ? `/stream/v1/events?k=${encodeURIComponent(state.deviceKey)}`
@@ -2187,5 +2434,13 @@ sse.onopen = () => {
 sse.addEventListener("project.saved", () => refreshAll());
 sse.addEventListener("drive.hud", () => refreshAll());
 sse.addEventListener("studio.produced", () => refreshAll());
+sse.addEventListener("chat.tool", (ev) => {
+  try {
+    const d = JSON.parse(ev.data);
+    state.liveToolStatus = `${d.tool} (${d.ok ? "ok" : "blocked"})`;
+    logStage("log", `[tool] ${d.bot_id} -> ${d.tool}: ${d.preview || ""}`);
+    renderWorkspace();
+  } catch (_) {}
+});
 
 refreshAll();

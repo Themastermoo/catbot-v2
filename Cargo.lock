@@ -394,11 +394,13 @@ dependencies = [
  "computer-drive",
  "connector-host",
  "drive-targets",
+ "engine-hub",
  "futures-util",
  "gpu-lease",
  "infer-port",
  "local-infer",
  "memory-index",
+ "os-bridge",
  "project-hub",
  "project-port",
  "remote-door",
@@ -478,17 +480,22 @@ name = "chat-hub"
 version = "0.1.0-alpha.0"
 dependencies = [
  "agent-team",
+ "app-connectors",
  "approval-gate",
  "approval-port",
  "async-trait",
  "chrono",
+ "engine-hub",
  "infer-port",
  "memory-index",
+ "os-bridge",
  "project-hub",
  "project-port",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
+ "skills-runner",
  "sql-ledger",
  "team-port",
  "tempfile",
@@ -884,6 +891,21 @@ name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
+name = "engine-hub"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "axum",
+ "infer-port",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "equivalent"
@@ -2136,6 +2158,18 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+
+[[package]]
+name = "os-bridge"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "approval-port",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+]
 
 [[package]]
 name = "pango"

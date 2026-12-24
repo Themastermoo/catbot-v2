@@ -1,0 +1,16 @@
+[package]
+name = "os-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Catbot V2 direct native Kubuntu (Linux/KDE/D-Bus/systemd/Wayland) and Windows (WinRT/PowerShell/Services/Clipboard) OS connectors plus approval-gated script runner"
+
+[dependencies]
+approval-port = { path = "../approval-port" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

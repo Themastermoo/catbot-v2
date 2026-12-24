@@ -29,6 +29,8 @@ members = [
     "bricks/chat-hub",
     "bricks/automation-hub",
     "bricks/app-connectors",
+    "bricks/engine-hub",
+    "bricks/os-bridge",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -89,5 +91,7 @@ cloud-drivers = { path = "bricks/cloud-drivers" }
 chat-hub = { path = "bricks/chat-hub" }
 automation-hub = { path = "bricks/automation-hub" }
 app-connectors = { path = "bricks/app-connectors" }
+engine-hub = { path = "bricks/engine-hub" }
+os-bridge = { path = "bricks/os-bridge" }
 catbot-ui = { path = "crates/catbot-ui" }
 catbot-server = { path = "crates/catbot-server" }
