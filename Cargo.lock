@@ -94,6 +94,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "approval-desk"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "approval-port",
+ "async-trait",
+ "tokio",
+ "turn-port",
+ "uuid",
+]
+
+[[package]]
 name = "approval-gate"
 version = "0.1.0-alpha.0"
 dependencies = [
@@ -379,9 +390,11 @@ version = "0.1.0-alpha.0"
 dependencies = [
  "agent-team",
  "app-connectors",
+ "approval-desk",
  "approval-gate",
  "approval-port",
  "asset-bus",
+ "async-trait",
  "automation-hub",
  "axum",
  "base64 0.22.1",
@@ -395,6 +408,7 @@ dependencies = [
  "connector-host",
  "drive-targets",
  "engine-hub",
+ "engine-port",
  "futures-util",
  "gpu-lease",
  "infer-port",
@@ -413,6 +427,8 @@ dependencies = [
  "team-port",
  "tempfile",
  "tokio",
+ "tool-shelf",
+ "turn-port",
  "uuid",
  "voice-engine",
  "voice-port",
@@ -479,28 +495,19 @@ dependencies = [
 name = "chat-hub"
 version = "0.1.0-alpha.0"
 dependencies = [
- "agent-team",
- "app-connectors",
- "approval-gate",
- "approval-port",
  "async-trait",
  "chrono",
- "engine-hub",
+ "context-fit",
+ "engine-port",
  "infer-port",
- "memory-index",
- "os-bridge",
- "project-hub",
- "project-port",
- "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
- "skills-runner",
  "sql-ledger",
- "team-port",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "turn-port",
  "uuid",
  "workspace-tools",
 ]
@@ -627,6 +634,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "context-fit"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -897,6 +911,7 @@ name = "engine-hub"
 version = "0.1.0-alpha.0"
 dependencies = [
  "axum",
+ "engine-port",
  "infer-port",
  "reqwest",
  "serde",
@@ -904,6 +919,21 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "turn-port",
+ "uuid",
+]
+
+[[package]]
+name = "engine-port"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "turn-port",
  "uuid",
 ]
 
@@ -1951,12 +1981,16 @@ dependencies = [
 name = "memory-index"
 version = "0.1.0-alpha.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "rusqlite",
  "serde",
+ "serde_json",
  "sql-ledger",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "turn-port",
  "walkdir",
 ]
 
@@ -3500,6 +3534,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tool-shelf"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "async-trait",
+ "serde_json",
+ "tokio",
+ "turn-port",
+ "uuid",
+]
+
+[[package]]
 name = "tower"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4282,9 +4327,13 @@ name = "workspace-tools"
 version = "0.1.0-alpha.0"
 dependencies = [
  "approval-port",
+ "async-trait",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "turn-port",
  "uuid",
 ]
 

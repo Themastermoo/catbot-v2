@@ -26,6 +26,8 @@ pub struct ThreadCheckpoint {
     pub store: String,
     pub files: Vec<ChangedFile>,
     pub undone: bool,
+    #[serde(default)]
+    pub turn_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -48,6 +50,7 @@ impl SqliteChatHub {
     pub(crate) async fn record_turn_changes(
         &self,
         thread_id: Uuid,
+        turn_id: Uuid,
         bot_id: &str,
         workspace_dir: &Path,
         points: Checkpoints,
@@ -66,8 +69,8 @@ impl SqliteChatHub {
             .connection()
             .execute(
                 "INSERT INTO thread_checkpoints
-                 (thread_id, bot_id, workspace_dir, before_commit, after_commit, created_at, store, files_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (thread_id, bot_id, workspace_dir, before_commit, after_commit, created_at, store, files_json, turn_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     thread_id.to_string(),
                     bot_id,
@@ -77,6 +80,7 @@ impl SqliteChatHub {
                     created_at,
                     store,
                     serde_json::to_string(&files).unwrap_or_else(|_| "[]".into()),
+                    turn_id.to_string(),
                 ],
             )
             .ok()?;
@@ -91,6 +95,7 @@ impl SqliteChatHub {
             store,
             files,
             undone: false,
+            turn_id: Some(turn_id),
         })
     }
 
@@ -98,10 +103,10 @@ impl SqliteChatHub {
     pub fn list_checkpoints(&self, thread_id: Uuid) -> Result<Vec<ThreadCheckpoint>, ChatHubError> {
         let guard = self.ledger.lock().unwrap();
         let mut stmt = guard.connection().prepare(
-            "SELECT id, bot_id, workspace_dir, before_commit, after_commit, created_at, store, files_json, undone
+            "SELECT id, bot_id, workspace_dir, before_commit, after_commit, created_at, store, files_json, undone, turn_id
              FROM thread_checkpoints
              WHERE thread_id = ?1 AND store <> '' AND after_commit IS NOT NULL
-             ORDER BY id DESC LIMIT 20",
+             ORDER BY id DESC LIMIT 200",
         )?;
         let rows = stmt.query_map(params![thread_id.to_string()], |r| {
             Ok(ThreadCheckpoint {
@@ -115,31 +120,105 @@ impl SqliteChatHub {
                 store: r.get(6)?,
                 files: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
                 undone: r.get::<_, i64>(8)? != 0,
+                turn_id: r.get::<_, Option<String>>(9)?.and_then(|s| Uuid::parse_str(&s).ok()),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The checkpoint and its store, checked to belong together.
+    fn points_of(&self, thread_id: Uuid, checkpoint_id: i64, store: &Path) -> Result<(ThreadCheckpoint, Checkpoints), ChatHubError> {
+        let found = self
+            .list_checkpoints(thread_id)?
+            .into_iter()
+            .find(|c| c.id == checkpoint_id)
+            .ok_or_else(|| ChatHubError::Refused("There are no such changes in this chat.".into()))?;
+        let points = Checkpoints::new(store, &found.workspace_dir).map_err(|e| ChatHubError::Refused(e.to_string()))?;
+        if points.store_name() != found.store {
+            return Err(ChatHubError::Refused("This folder has moved since that turn, so it cannot be undone.".into()));
+        }
+        Ok((found, points))
+    }
+
+    /// What one turn changed, as a patch.
+    pub fn checkpoint_patch(&self, thread_id: Uuid, checkpoint_id: i64, store: &Path) -> Result<String, ChatHubError> {
+        let (found, points) = self.points_of(thread_id, checkpoint_id, store)?;
+        points
+            .patch(&found.before_commit, found.after_commit.as_deref().unwrap_or_default())
+            .map_err(|e| ChatHubError::Refused(e.to_string()))
+    }
+
     /// Takes back the newest turn of this chat that changed files and is not undone yet.
     pub fn undo_last_checkpoint(&self, thread_id: Uuid, store: &Path) -> Result<UndoOutcome, ChatHubError> {
-        let refuse = |why: String| ChatHubError::Undo(why);
-        let mut latest = self
+        let latest = self
             .list_checkpoints(thread_id)?
             .into_iter()
             .find(|c| !c.undone)
-            .ok_or_else(|| refuse("There are no file changes to undo in this chat.".into()))?;
-        let points = Checkpoints::new(store, &latest.workspace_dir).map_err(|e| refuse(e.to_string()))?;
-        if points.store_name() != latest.store {
-            return Err(refuse("This folder has moved since that turn, so it cannot be undone.".into()));
+            .ok_or_else(|| ChatHubError::Refused("There are no file changes to undo in this chat.".into()))?;
+        self.undo_checkpoint(thread_id, latest.id, store)
+    }
+
+    /// Takes back what one turn changed, and nothing else.
+    pub fn undo_checkpoint(&self, thread_id: Uuid, checkpoint_id: i64, store: &Path) -> Result<UndoOutcome, ChatHubError> {
+        let (mut found, points) = self.points_of(thread_id, checkpoint_id, store)?;
+        if found.undone {
+            return Err(ChatHubError::Refused("These changes are undone already.".into()));
         }
-        let after = latest.after_commit.clone().unwrap_or_default();
-        let done = points.undo(&latest.before_commit, &after).map_err(|e| refuse(e.to_string()))?;
+        let done = points
+            .undo(&found.before_commit, found.after_commit.as_deref().unwrap_or_default())
+            .map_err(|e| ChatHubError::Refused(e.to_string()))?;
+        self.mark_undone(checkpoint_id, true, Some(&done.undo_point))?;
+        found.undone = true;
+        Ok(UndoOutcome { checkpoint: found, files: done.files, kept: done.kept })
+    }
+
+    /// Puts an undone turn's changes back, again without touching what changed since.
+    pub fn redo_checkpoint(&self, thread_id: Uuid, checkpoint_id: i64, store: &Path) -> Result<UndoOutcome, ChatHubError> {
+        let (mut found, points) = self.points_of(thread_id, checkpoint_id, store)?;
+        if !found.undone {
+            return Err(ChatHubError::Refused("These changes are not undone.".into()));
+        }
+        // Undoing from "after" to "before" is the turn again.
+        let done = points
+            .undo(found.after_commit.as_deref().unwrap_or_default(), &found.before_commit)
+            .map_err(|e| ChatHubError::Refused(e.to_string()))?;
+        self.mark_undone(checkpoint_id, false, None)?;
+        found.undone = false;
+        Ok(UndoOutcome { checkpoint: found, files: done.files, kept: done.kept })
+    }
+
+    fn mark_undone(&self, id: i64, undone: bool, undo_point: Option<&str>) -> Result<(), ChatHubError> {
+        // An undo and then a redo that the bot never heard of cancel out.
         self.ledger.lock().unwrap().connection().execute(
-            "UPDATE thread_checkpoints SET undone = 1, undo_point = ?1 WHERE id = ?2",
-            params![done.undo_point, latest.id],
+            "UPDATE thread_checkpoints SET undone = ?1, undo_point = ?2, untold = 1 - untold WHERE id = ?3",
+            params![undone, undo_point, id],
         )?;
-        latest.undone = true;
-        Ok(UndoOutcome { checkpoint: latest, files: done.files, kept: done.kept })
+        Ok(())
+    }
+
+    /// The undone and redone turns the bot has not heard about, in words, now marked as told.
+    pub(crate) fn tell_undone(&self, thread_id: Uuid) -> Result<Vec<String>, ChatHubError> {
+        let guard = self.ledger.lock().unwrap();
+        let conn = guard.connection();
+        let mut stmt = conn.prepare("SELECT files_json, undone FROM thread_checkpoints WHERE thread_id = ?1 AND untold = 1 ORDER BY id")?;
+        let rows = stmt.query_map(params![thread_id.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?;
+        let mut told = Vec::new();
+        for row in rows {
+            let (files, undone) = row?;
+            let files: Vec<ChangedFile> = serde_json::from_str(&files).unwrap_or_default();
+            let mut names: Vec<&str> = files.iter().take(5).map(|f| f.path.as_str()).collect();
+            if files.len() > 5 {
+                names.push("…");
+            }
+            let names = names.join(", ");
+            told.push(if undone {
+                format!("the person undid your changes to {names}; look at the files again before you change them")
+            } else {
+                format!("the person put back your changes to {names}")
+            });
+        }
+        conn.execute("UPDATE thread_checkpoints SET untold = 0 WHERE thread_id = ?1", params![thread_id.to_string()])?;
+        Ok(told)
     }
 }
 
@@ -178,17 +257,23 @@ mod tests {
         }
         let hub = SqliteChatHub::new(ledger).unwrap();
         assert!(hub.list_checkpoints(thread_id).unwrap().is_empty());
-        assert!(matches!(hub.undo_last_checkpoint(thread_id, &store), Err(ChatHubError::Undo(_))));
+        assert!(matches!(hub.undo_last_checkpoint(thread_id, &store), Err(ChatHubError::Refused(_))));
         assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "mine\n");
 
         let points = Checkpoints::new(&store, &folder).unwrap();
         let before = snapshot(Some(points.clone()), "before").await.unwrap();
-        assert!(hub.record_turn_changes(thread_id, "b", &folder, points.clone(), before.clone()).await.is_none());
+        assert!(hub.record_turn_changes(thread_id, Uuid::new_v4(), "b", &folder, points.clone(), before.clone()).await.is_none());
         std::fs::write(folder.join("a.txt"), "bot\n").unwrap();
-        hub.record_turn_changes(thread_id, "b", &folder, points, before).await.unwrap();
+        hub.record_turn_changes(thread_id, Uuid::new_v4(), "b", &folder, points, before).await.unwrap();
         let undone = hub.undo_last_checkpoint(thread_id, &store).unwrap();
         assert_eq!(undone.files, ["a.txt"]);
         assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "mine\n");
         assert!(hub.undo_last_checkpoint(thread_id, &store).is_err(), "once only");
+        assert!(hub.tell_undone(thread_id).unwrap()[0].contains("undid your changes to a.txt"));
+        assert!(hub.tell_undone(thread_id).unwrap().is_empty());
+        assert!(hub.checkpoint_patch(thread_id, undone.checkpoint.id, &store).unwrap().contains("+bot"));
+        hub.redo_checkpoint(thread_id, undone.checkpoint.id, &store).unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "bot\n");
+        assert!(hub.undo_checkpoint(Uuid::new_v4(), undone.checkpoint.id, &store).is_err(), "only from its own chat");
     }
 }

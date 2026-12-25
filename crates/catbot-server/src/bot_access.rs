@@ -1,0 +1,160 @@
+//! What each bot may reach: folders, notes, and what it is told about them. It joins the bots'
+//! settings (`chat-hub`) to the bricks that keep the rules.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chat_hub::{BotProfile, SqliteChatHub};
+use memory_index::map::{Depth, map_section};
+use memory_index::vault::{self, NoteOwner};
+use memory_index::{CODEX_BANK, MemoryAccess, MemoryReaders};
+use project_hub::SqliteProjectHub;
+use project_port::ProjectRecord;
+use turn_port::ToolContext;
+use workspace_tools::{BotFolders, Folders};
+
+/// Folders in Catbot's own home that a bot may meet. The rest (keys, the database) is hidden even
+/// from a bot whose folder holds all of it.
+const NOT_SECRET: &[&str] = &["bots", "memory", "assets", "pages"];
+
+pub struct BotAccess {
+    pub hub: Arc<SqliteChatHub>,
+    pub projects: Arc<SqliteProjectHub>,
+    pub home: PathBuf,
+    pub codex: Option<PathBuf>,
+    pub vault: Option<PathBuf>,
+}
+
+fn owner(bot: &BotProfile) -> NoteOwner {
+    NoteOwner { name: bot.name.clone(), instructions: bot.instructions.clone() }
+}
+
+impl BotAccess {
+    fn codex_for(&self, bot: &BotProfile) -> Option<&Path> {
+        self.codex.as_deref().filter(|c| bot.codex_access && c.is_dir())
+    }
+
+    fn vault(&self) -> Option<&Path> {
+        self.vault.as_deref().filter(|v| v.is_dir())
+    }
+
+    fn projects_of(&self, bot: &BotProfile) -> (Vec<ProjectRecord>, Vec<ProjectRecord>) {
+        let teams: Vec<String> = bot.team_id.clone().into_iter().collect();
+        let all = self.projects.list_projects().unwrap_or_default();
+        all.into_iter().partition(|p| p.has_bot_access(&bot.bot_id, &teams))
+    }
+
+    /// The folder of a file on the Asset Bus.
+    pub fn asset_folder(&self, asset_id: uuid::Uuid) -> PathBuf {
+        self.home.join("assets").join(asset_id.to_string())
+    }
+
+    pub fn folders_of(&self, bot: &BotProfile, ctx: &ToolContext) -> Folders {
+        let mut roots = vec![ctx.workspace_dir.clone()];
+        roots.extend(self.vault().map(Path::to_path_buf));
+        roots.extend(self.codex_for(bot).map(Path::to_path_buf));
+        let mut read_only = Vec::new();
+        for extra in &bot.extra_folders {
+            if extra.mode.eq_ignore_ascii_case("write") { roots.push(extra.path.clone()) } else { read_only.push(extra.path.clone()) }
+        }
+        roots.extend(self.projects_of(bot).0.into_iter().map(|p| p.root_path));
+        // The files attached in this chat, and no other chat's.
+        let attached = ctx.thread_id.and_then(|t| self.hub.thread_assets(t).ok()).unwrap_or_default();
+        read_only.extend(attached.into_iter().map(|id| self.asset_folder(id)));
+
+        let mut hidden = Vec::new();
+        if let Some(vault) = self.vault() {
+            hidden.extend(vault::hidden_from(vault, &vault::note_name(&bot.name)));
+        }
+        if let Some(codex) = self.codex.as_ref().filter(|c| !bot.codex_access && !ctx.workspace_dir.starts_with(c)) {
+            hidden.push(codex.clone());
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.home) {
+            hidden.extend(entries.flatten().filter(|e| !NOT_SECRET.iter().any(|n| e.file_name() == *n)).map(|e| e.path()));
+        }
+        Folders { folder: ctx.workspace_dir.clone(), roots, read_only, hidden, mode: bot.approval_mode.clone() }
+    }
+
+    /// The same for an account program, which opens files itself and knows no hidden ones: of the
+    /// memory vault it gets only the shared notes. Its own are reached with Catbot's tools.
+    pub fn engine_folders(&self, bot: &BotProfile, ctx: &ToolContext) -> engine_port::Folders {
+        let own = self.folders_of(bot, ctx);
+        let vault = self.vault();
+        let writable = own.roots.iter().skip(1).map(|root| match vault {
+            Some(vault) if root == vault => vault.join("Projects"),
+            _ => root.clone(),
+        });
+        engine_port::Folders { workspace: own.folder.clone(), writable: writable.filter(|p| p.is_dir()).collect(), read_only: own.read_only }
+    }
+
+    /// What a bot is told besides its own instructions.
+    pub fn told(&self, bot: &BotProfile, whole: bool) -> String {
+        let depth = if whole { Depth::Notes } else { Depth::Folders };
+        let mut text = String::new();
+        let list = |write: bool| -> String {
+            let of = bot.extra_folders.iter().filter(|f| f.mode.eq_ignore_ascii_case("write") == write);
+            of.map(|f| f.path.display().to_string()).collect::<Vec<_>>().join(", ")
+        };
+        let (read, write) = (list(false), list(true));
+        if !read.is_empty() {
+            text.push_str(&format!("\n\nYou may also read {read}, but never change anything there: Catbot refuses it."));
+        }
+        if !write.is_empty() {
+            text.push_str(&format!("\n\nYou may also read and change files in {write}."));
+        }
+        let projects: Vec<String> = self.projects_of(bot).0.iter().map(|p| format!("{} (id {}) in {}", p.name, p.project_id, p.root_path.display())).collect();
+        if !projects.is_empty() {
+            text.push_str(&format!("\n\nYour projects: {}.", projects.join("; ")));
+        }
+        let team = bot.team_id.as_ref().and_then(|id| self.hub.list_teams().ok()?.into_iter().find(|t| t.team_id == *id));
+        if let Some(team) = team.filter(|t| !t.instructions.trim().is_empty()) {
+            text.push_str(&format!("\n\nYour team, {}: {}", team.name, team.instructions.trim()));
+        }
+        let codex = self.codex_for(bot);
+        if let Some(codex) = codex {
+            text.push_str(&format!(
+                "\n\nCodex, the shared memory of all the person's bots, is an Obsidian vault of Markdown notes at {}. When a question is \
+                 about the person, their projects or earlier decisions, look there: the map below says what's where, so open only the \
+                 notes the question needs. When you learn something durable that future bots should know, add or update a note there: \
+                 follow the vault's structure and naming, and link related notes with [[wikilinks]]. Say briefly what you're saving \
+                 there and why. Never put passwords, keys or other secrets in it. Before you write or change a Codex note, read the \
+                 vault's AGENTS.md if it has one, and follow it.",
+                codex.display()
+            ));
+            text.push_str(&map_section("Codex", codex, depth, None));
+        }
+        if let Some(dir) = self.vault() {
+            let me = owner(bot);
+            let _ = vault::ensure_bot_note(dir, &me);
+            text.push_str(&vault::prompt(dir, &me, codex.is_some() && vault::has_codex(dir), depth));
+            if whole {
+                text.push_str("\nYour own note and journal are private to you. Read and write them with Catbot's tools (read_file, write_file, edit_file), not your own.");
+            }
+        }
+        text
+    }
+
+    /// Keeps the bot's note with the bot when its name changes.
+    pub fn renamed(&self, before: &BotProfile, after: &BotProfile) {
+        if let Some(dir) = self.vault().filter(|_| before.name != after.name) {
+            let _ = vault::rename_bot(dir, &owner(before), &owner(after));
+        }
+    }
+}
+
+impl BotFolders for BotAccess {
+    fn folders(&self, ctx: &ToolContext) -> Option<Folders> {
+        self.hub.get_bot(&ctx.bot_id).ok().map(|bot| self.folders_of(&bot, ctx))
+    }
+}
+
+impl MemoryReaders for BotAccess {
+    fn access(&self, bot_id: &str) -> Option<MemoryAccess> {
+        let bot = self.hub.get_bot(bot_id).ok()?;
+        let mut denied: Vec<String> = self.projects_of(&bot).1.iter().map(|p| format!("project:{}", p.project_id)).collect();
+        if !bot.codex_access {
+            denied.push(CODEX_BANK.into());
+        }
+        Some(MemoryAccess { bot_id: bot.bot_id, note_name: vault::note_name(&bot.name), teams: bot.team_id.into_iter().collect(), denied_banks: denied })
+    }
+}

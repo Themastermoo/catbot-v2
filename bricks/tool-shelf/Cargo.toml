@@ -1,0 +1,13 @@
+[package]
+name = "tool-shelf"
+description = "Joins the tools of many bricks into one list for bots, on demand for short memories, and through an MCP door for account programs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }

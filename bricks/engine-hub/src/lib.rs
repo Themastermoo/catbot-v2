@@ -9,6 +9,9 @@
 //!    OpenRouter, MiniMax)
 //! 3. **On this computer** (Ollama, LM Studio)
 
+mod stream;
+pub use stream::HubOutcome;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

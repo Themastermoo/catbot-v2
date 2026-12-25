@@ -1,0 +1,9 @@
+[package]
+name = "context-fit"
+description = "Fits a chat request into a model's memory: folds old steps, picks what to summarise, cuts a long result."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }

@@ -1,0 +1,302 @@
+//! The memory vault: a folder of linked Markdown notes the bots keep on this computer.
+//!
+//! ```text
+//! Home.md        what the folder is (written once; the person may edit it)
+//! AGENTS.md      how the bots keep their notes (written once)
+//! Bots/          one note for each bot ("Scout.md"), its own
+//! Projects/      one note for each project, shared by the bots that work on it
+//! Journal/       one note for each bot and day ("2026-11-15 Scout.md"), its own
+//! Codex          a link to the person's Codex vault, not a copy
+//! ```
+//!
+//! The bots write the notes themselves; their instructions ([`prompt`]) tell them how. A bot's own
+//! note and journal are private to it: other bots don't find, list or open them.
+
+use std::path::{Path, PathBuf};
+
+use crate::map::{Depth, map_section};
+
+/// The name of the folder inside the vault that leads to the Codex.
+pub const CODEX_LINK: &str = "Codex";
+
+/// The bot, as far as its notes need to know it.
+#[derive(Debug, Clone, Default)]
+pub struct NoteOwner {
+    pub name: String,
+    pub instructions: String,
+}
+
+/// Whether a note in the vault (its path, with `/`) is another bot's own.
+pub fn belongs_to_another(path: &str, me: &str) -> bool {
+    let stem = |rest: &str| rest.strip_suffix(".md").unwrap_or(rest).to_lowercase();
+    let me = me.to_lowercase();
+    if let Some(rest) = path.strip_prefix("Bots/") {
+        return match rest.split_once('/') {
+            Some((folder, _)) => folder.to_lowercase() != me,
+            None => stem(rest) != me,
+        };
+    }
+    if let Some(rest) = path.strip_prefix("Journal/") {
+        // "2026-11-15 Scout": the date, then whose day it was. Anything else there is shared.
+        let name = stem(rest.rsplit('/').next().unwrap_or(rest));
+        let dated = name.is_char_boundary(10) && name.len() > 11 && name[..10].chars().all(|c| c.is_ascii_digit() || c == '-');
+        return dated && name[10..].trim() != me;
+    }
+    false
+}
+
+/// The other bots' own notes that are there now, for the file tools to keep from this bot.
+pub fn hidden_from(dir: &Path, me: &str) -> Vec<PathBuf> {
+    ["Bots", "Journal"]
+        .iter()
+        .flat_map(|sub| walkdir::WalkDir::new(dir.join(sub)).follow_links(false).into_iter().flatten())
+        .filter(|e| !e.file_type().is_dir())
+        .map(|e| e.into_path())
+        .filter(|p| p.strip_prefix(dir).is_ok_and(|rel| belongs_to_another(&rel.to_string_lossy().replace('\\', "/"), me)))
+        .collect()
+}
+
+/// Makes the vault's folders and starting notes, and its link to the Codex if there is one.
+/// Anything already there is left alone, so the person's edits survive.
+pub fn prepare(dir: &Path, codex: Option<&Path>) -> std::io::Result<()> {
+    for sub in ["Bots", "Projects", "Journal"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    let linked = match codex {
+        Some(codex) => link_codex(dir, codex),
+        None => dir.join(CODEX_LINK).exists(),
+    };
+    write_new(&dir.join("Home.md"), &home_note(linked))?;
+    write_new(&dir.join("AGENTS.md"), AGENTS)?;
+    Ok(())
+}
+
+/// Links `dir/Codex` to the Codex vault. True if the link is there (made now or before).
+fn link_codex(dir: &Path, codex: &Path) -> bool {
+    let link = dir.join(CODEX_LINK);
+    if link.symlink_metadata().is_ok() {
+        return link.is_dir();
+    }
+    if !codex.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(codex, &link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(codex, &link);
+    #[cfg(not(any(unix, windows)))]
+    let made: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+    made.is_ok()
+}
+
+/// Whether the vault leads into the Codex.
+pub fn has_codex(dir: &Path) -> bool {
+    dir.join(CODEX_LINK).is_dir()
+}
+
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    std::fs::write(path, text)
+}
+
+/// A bot's name as a note name: no characters that file names or `[[links]]` can't hold.
+pub fn note_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if "/\\:*?\"<>|[]#^".contains(c) || c.is_control() { '-' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
+    if cleaned.is_empty() { "Bot".into() } else { cleaned }
+}
+
+/// The bot's own note, relative to the vault.
+pub fn bot_note(bot: &NoteOwner) -> String {
+    format!("Bots/{}.md", note_name(&bot.name))
+}
+
+/// Seeds the bot's own note if it has none yet.
+pub fn ensure_bot_note(dir: &Path, bot: &NoteOwner) -> std::io::Result<()> {
+    let path = dir.join(bot_note(bot));
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let created = chrono::Local::now().format("%Y-%m-%d");
+    let instructions = if bot.instructions.trim().is_empty() {
+        "No standing instructions yet.".to_string()
+    } else {
+        bot.instructions.trim().to_string()
+    };
+    let text = format!(
+        "---\ntype: bot\nbot: \"{name}\"\ncreated: {created}\ntags: [catbot, bot]\n---\n\n# {name}\n\n\
+         One of Catbot's bots. Back to [[Home]].\n\n\
+         ## Who I am\n\n{instructions}\n\n\
+         ## Working on\n\n\
+         ## What I've learned\n\n\
+         ## Journal\n",
+        name = bot.name.replace('"', "'"),
+    );
+    std::fs::write(path, text)
+}
+
+/// Keeps the bot's note with the bot when it's renamed: moves the file and updates its name
+/// inside. Links to the old name in other notes stay as they were.
+pub fn rename_bot(dir: &Path, old: &NoteOwner, new: &NoteOwner) -> std::io::Result<()> {
+    let from = dir.join(bot_note(old));
+    let to = dir.join(bot_note(new));
+    if from == to || !from.exists() || to.exists() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&from)?;
+    let text = text
+        .replacen(&format!("bot: \"{}\"", old.name.replace('"', "'")), &format!("bot: \"{}\"", new.name.replace('"', "'")), 1)
+        .replacen(&format!("\n# {}\n", old.name), &format!("\n# {}\n", new.name), 1);
+    std::fs::write(&to, text)?;
+    std::fs::remove_file(&from)
+}
+
+/// What a bot is told about the vault, for its standing instructions: where it is, the start of
+/// the bot's own note (so it needn't read it before answering), how to keep the notes, and a map
+/// as deep as `depth`.
+pub fn prompt(dir: &Path, bot: &NoteOwner, codex: bool, depth: Depth) -> String {
+    let today = chrono::Local::now().format("%Y-%m-%d");
+    let me = note_name(&bot.name);
+    let mut text = format!(
+        "\n\nYour memory vault is {path}: Markdown notes that Catbot's bots keep on this computer, linked to one another \
+         with [[wikilinks]]. The person reads them in Obsidian. The notes in Bots and Journal \
+         under your name are yours alone; Projects are shared. You needn't read anything there before answering: the \
+         start of your own note is below and the map says what's where, so open a note only when the work needs it. \
+         Keep these up to date as you work:\n\
+         - Bots/{me}.md, about you: who you are, what you're working on, what you've learned. Put what matters most at \
+         its top, and rewrite it so it stays current rather than growing forever.\n\
+         - Projects/<project name>.md, one note per project you work on, shared with the other bots: what it is, where \
+         it lives, decisions, current state. Read it before working on a project; add to it, don't overwrite what other \
+         bots wrote.\n\
+         - Journal/{today} {me}.md, today's journal: a few lines per working session (what was asked, what you did, \
+         what's left), linking the projects and notes involved.\n\
+         Before you write or change a note for the first time in a conversation, read the vault's AGENTS.md. Link each \
+         note to the others it relates to. Save what will matter later, not every detail, and say briefly what you \
+         saved. Never put passwords, keys or other secrets in these notes.",
+        path = dir.display(),
+    );
+    if codex {
+        text.push_str(
+            "\nThe vault's Codex folder is the person's Codex itself, not a copy. When a project or subject has a Codex \
+             note, link to it from your notes, like [[Codex/20 Projects/Catbot|Catbot in the Codex]], rather than \
+             copying what it says.",
+        );
+    }
+    match brief(dir, bot) {
+        Some(start) => text.push_str(&format!("\n\nThe start of your note, Bots/{me}.md:\n{start}")),
+        None => text.push_str(&format!("\n\nYou have no note yet: start Bots/{me}.md when you have something worth keeping.")),
+    }
+    text.push_str(&map_section("your memory vault", dir, depth, Some(&me)));
+    text
+}
+
+/// How much of the bot's own note its instructions carry.
+const BRIEF: usize = 500;
+
+/// The start of the bot's own note: its text after the frontmatter and title, up to `BRIEF`
+/// characters (ending at a line or a word), and where the rest is.
+pub fn brief(dir: &Path, bot: &NoteOwner) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(bot_note(bot))).ok()?;
+    let mut body = text.as_str();
+    if let Some(rest) = body.strip_prefix("---\n").or_else(|| body.strip_prefix("---\r\n")) {
+        body = rest.split_once("\n---").map(|(_, after)| after.split_once('\n').map_or("", |(_, b)| b)).unwrap_or(rest);
+    }
+    let body = body.trim_start();
+    let body = match body.strip_prefix("# ") {
+        Some(titled) => titled.split_once('\n').map_or("", |(_, b)| b).trim_start(),
+        None => body,
+    };
+    let body = body.trim_end();
+    if body.is_empty() {
+        return None;
+    }
+    if body.chars().count() <= BRIEF {
+        return Some(body.to_string());
+    }
+    let short: String = body.chars().take(BRIEF).collect();
+    let at = short.rfind('\n').filter(|&at| at > BRIEF / 2).or_else(|| short.rfind(' ')).unwrap_or(short.len());
+    Some(format!("{}\n… (the rest is in the note)", short[..at].trim_end()))
+}
+
+fn home_note(codex: bool) -> String {
+    let codex = if codex {
+        "- **Codex/** — your Codex vault, linked in (not a copy). Notes here point into it, like [[Codex/00 Home|the Codex home]].\n"
+    } else {
+        ""
+    };
+    format!(
+        "---\ntype: home\ntags: [catbot]\n---\n\n# Catbot memory\n\n\
+         The notes Catbot's bots keep on this computer: what each bot is, the projects they work on, and a journal of \
+         their working sessions. The bots write them as they work; you can read and edit them too (in Obsidian, open \
+         this folder as a vault).\n\n\
+         - **Bots/** — one note per bot, named after it.\n\
+         - **Projects/** — one note per project, shared by every bot that works on it.\n\
+         - **Journal/** — one note per bot per day, like `2026-11-15 Scout`.\n\
+         {codex}\n\
+         How the bots keep these notes: [[AGENTS]].\n"
+    )
+}
+
+const AGENTS: &str = "---\ntype: meta\ntags: [catbot]\n---\n\n# How the bots keep this vault\n\n\
+Every note starts with a little frontmatter (`type`, plus `bot` or `project` as fits, `tags`) and a `# Title`.\n\n\
+- **Your note** (`Bots/<your name>.md`): who you are, what you're working on, what you've learned. Keep it short and \
+current; rewrite sections instead of piling on.\n\
+- **Project notes** (`Projects/<project>.md`): shared. Read before you work on a project; add to it rather than \
+overwrite what another bot wrote, and date what you add. Say where the project lives (folders, repos).\n\
+- **Journal** (`Journal/YYYY-MM-DD <your name>.md`): a few lines per working session — what was asked, what you did, \
+what's left — with links to the notes involved.\n\
+- **Links:** link related notes with `[[wikilinks]]` (`[[Projects/Garden]]`, `[[Bots/Scout]]`). If the vault has a \
+`Codex` folder, it is the person's Codex itself: link into it (`[[Codex/20 Projects/Catbot|Catbot]]`) rather than copying \
+it.\n\
+- **Never** store passwords, keys, tokens or other secrets here.\n\
+- Save what will matter in a later conversation; skip the moment-to-moment.\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner(name: &str) -> NoteOwner {
+        NoteOwner { name: name.into(), instructions: "Find things.".into() }
+    }
+
+    #[test]
+    fn other_bots_notes_are_private_and_projects_are_not() {
+        for (path, other) in [
+            ("Bots/Scout.md", false), ("Bots/Mia.md", true), ("Bots/Mia/old.md", true), ("Journal/2026-12-24 Scout.md", false),
+            ("Journal/2026-12-24 Mia.md", true), ("Journal/2026-12-24 Mia Scout.md", true), ("Projects/Garden.md", false),
+            ("Home.md", false), ("Journal/About.md", false),
+        ] {
+            assert_eq!(belongs_to_another(path, "Scout"), other, "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_vault_is_made_once_and_a_bots_note_moves_with_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (vault, codex) = (tmp.path().join("memory"), tmp.path().join("codex"));
+        std::fs::create_dir_all(&codex).unwrap();
+        prepare(&vault, Some(&codex)).unwrap();
+        std::fs::write(vault.join("Home.md"), "mine now").unwrap();
+        prepare(&vault, Some(&codex)).unwrap();
+        assert_eq!(std::fs::read_to_string(vault.join("Home.md")).unwrap(), "mine now");
+        assert!(has_codex(&vault));
+
+        ensure_bot_note(&vault, &owner("Scout")).unwrap();
+        ensure_bot_note(&vault, &owner("Mia")).unwrap();
+        assert_eq!(hidden_from(&vault, "Scout"), [vault.join("Bots/Mia.md")]);
+        rename_bot(&vault, &owner("Scout"), &owner("Ranger")).unwrap();
+        assert!(std::fs::read_to_string(vault.join("Bots/Ranger.md")).unwrap().contains("# Ranger"));
+        let told = prompt(&vault, &owner("Ranger"), false, Depth::Notes);
+        assert!(told.contains("Find things.") && told.contains("- Ranger.md") && !told.contains("Mia"), "{told}");
+        assert!(!told.contains("[[Codex/"), "a bot without the Codex isn't pointed at it");
+    }
+}

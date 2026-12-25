@@ -5,6 +5,13 @@
 //! with shell-wrapper unwrapping, and checkpoints with undo in Catbot's own store.
 
 pub mod checkpoints;
+pub mod command;
+pub mod folders;
+pub mod provider;
+mod reading;
+
+pub use folders::Folders;
+pub use provider::{BotFolders, WorkspaceToolProvider};
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};

@@ -6,12 +6,14 @@ license.workspace = true
 description = "Catbot V2 V1-parity AI engine catalog (CLI/Account, API keys, Local), 0600 secret key store, one-button CLI sign-in, and multi-engine turn runner"
 
 [dependencies]
+engine-port.workspace = true
 infer-port = { path = "../infer-port" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+turn-port.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

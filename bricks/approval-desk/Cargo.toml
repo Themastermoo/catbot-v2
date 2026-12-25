@@ -1,0 +1,13 @@
+[package]
+name = "approval-desk"
+description = "Keeps open questions to the person and wakes the turn that waits (approval.ask/v1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+approval-port = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }

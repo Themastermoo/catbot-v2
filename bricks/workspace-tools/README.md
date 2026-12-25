@@ -2,7 +2,13 @@
 
 **Job:** file and command work confined to a bot's folder, and checkpoints of that folder.
 
-**Contracts:** `tools.exec/v1` (`WorkspaceTools`), `tools.checkpoint/v1` (`checkpoints::Checkpoints`).
+**Contracts:** `bot.tools/v1` (`WorkspaceToolProvider`: read, list, search, write, edit, run), `tools.exec/v1`
+(`WorkspaceTools`), `tools.checkpoint/v1` (`checkpoints::Checkpoints`).
+
+**Needs:** `approval.ask/v1`, and `BotFolders` from the host (which folders a bot may use now).
+
+**Commands** run in the bot's folder but can reach outside it, so they ask unless the bot runs
+everything. "Always" covers a program and its subcommand, never a line that could hide more.
 
 **Tables:** none. The caller keeps the snapshot ids.
 

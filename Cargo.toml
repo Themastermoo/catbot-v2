@@ -12,6 +12,9 @@ members = [
     "bricks/approval-port",
     "bricks/approval-gate",
     "bricks/workspace-tools",
+    "bricks/approval-desk",
+    "bricks/tool-shelf",
+    "bricks/context-fit",
     "bricks/skills-runner",
     "bricks/asset-bus",
     "bricks/comfy-graph",
@@ -31,6 +34,7 @@ members = [
     "bricks/automation-hub",
     "bricks/app-connectors",
     "bricks/engine-hub",
+    "bricks/engine-port",
     "bricks/os-bridge",
     "crates/catbot-server",
     "crates/catbot-ui",
@@ -76,6 +80,9 @@ agent-team = { path = "bricks/agent-team" }
 approval-port = { path = "bricks/approval-port" }
 approval-gate = { path = "bricks/approval-gate" }
 workspace-tools = { path = "bricks/workspace-tools" }
+tool-shelf = { path = "bricks/tool-shelf" }
+approval-desk = { path = "bricks/approval-desk" }
+context-fit = { path = "bricks/context-fit" }
 skills-runner = { path = "bricks/skills-runner" }
 catbot-connector-sdk = { path = "bricks/catbot-connector-sdk" }
 asset-bus = { path = "bricks/asset-bus" }
@@ -94,6 +101,7 @@ chat-hub = { path = "bricks/chat-hub" }
 automation-hub = { path = "bricks/automation-hub" }
 app-connectors = { path = "bricks/app-connectors" }
 engine-hub = { path = "bricks/engine-hub" }
+engine-port = { path = "bricks/engine-port" }
 os-bridge = { path = "bricks/os-bridge" }
 catbot-ui = { path = "crates/catbot-ui" }
 catbot-server = { path = "crates/catbot-server" }

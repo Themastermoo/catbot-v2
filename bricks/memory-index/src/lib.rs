@@ -3,8 +3,8 @@
 //! Indexes Markdown vaults (`VaultCodex`, `CatbotMemory`, and project `docs/` folders) completely
 //! offline into SQLite FTS5, separating per-bot private memory banks from shared-team banks.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 use sql_ledger::{SqlLedger, SqlMigration};
 use thiserror::Error;
 use walkdir::WalkDir;
+
+pub mod map;
+pub mod provider;
+pub mod vault;
+
+pub use provider::{MemoryReaders, MemoryToolProvider};
 
 pub const QUERY_CONTRACT: &str = "memory.query/v1";
 pub const MAP_CONTRACT: &str = "memory.map/v1";
@@ -47,7 +53,51 @@ pub fn migrations() -> Vec<SqlMigration> {
                   body
               );"
             .into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 2,
+        // 0 for older rows: they are read again once, then only when they change.
+        description: "remember each note's time and size, so only changed notes are read again".into(),
+        sql: "ALTER TABLE memory_files ADD COLUMN modified_ns INTEGER NOT NULL DEFAULT 0;
+              ALTER TABLE memory_files ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;"
+            .into(),
     }]
+}
+
+/// The bank that holds the bots' memory vault, where a bot's own notes are private to it.
+pub const VAULT_BANK: &str = "catbot-memory";
+/// The person's Codex vault.
+pub const CODEX_BANK: &str = "codex";
+/// Bigger files are not notes.
+const MOST_NOTE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// What a bot may find.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryAccess {
+    pub bot_id: String,
+    /// The bot's name as its notes are named ([`vault::note_name`]).
+    pub note_name: String,
+    pub teams: Vec<String>,
+    /// Banks this bot has no access to (the Codex, a project that is not its own).
+    pub denied_banks: Vec<String>,
+}
+
+impl MemoryAccess {
+    fn may_read(&self, bank_id: &str, rel_path: &str) -> bool {
+        bank_id != VAULT_BANK || !vault::belongs_to_another(rel_path, &self.note_name)
+    }
+}
+
+/// A bank, and what the look at it gave or why it failed.
+pub type BankLook = (String, Result<Refreshed, String>);
+
+/// What a look at a bank found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Refreshed {
+    pub notes: usize,
+    pub changed: usize,
+    pub removed: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +130,10 @@ pub enum MemoryError {
     Sqlite(#[from] rusqlite::Error),
     #[error("access denied to memory bank '{0}'")]
     AccessDenied(String),
+    #[error("no such note")]
+    NoNote,
+    #[error("couldn't read the notes: {0}")]
+    Io(String),
 }
 
 /// Pure-Rust SQLite FTS5 Markdown indexer with bank-level ACL filtering.
@@ -105,9 +159,12 @@ impl SqliteMemoryIndex {
             BankScope::GlobalReadOnly => ("global", None),
         };
         let guard = self.ledger.lock().unwrap();
+        // Not "OR REPLACE": that would drop the bank's notes with it.
         guard.connection().execute(
-            "INSERT OR REPLACE INTO memory_banks (bank_id, scope, owner_id, root_path, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO memory_banks (bank_id, scope, owner_id, root_path, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(bank_id) DO UPDATE SET scope = excluded.scope, owner_id = excluded.owner_id,
+               root_path = excluded.root_path, updated_at = excluded.updated_at",
             params![
                 bank_id,
                 scope_kind,
@@ -119,109 +176,183 @@ impl SqliteMemoryIndex {
         Ok(())
     }
 
-    /// Scans all `.md` files under `root_path` and refreshes the FTS5 index for `bank_id`.
-    pub fn index_directory(&self, bank_id: &str, root_path: &Path) -> Result<usize, MemoryError> {
-        let mut docs: Vec<(String, String, String, String)> = Vec::new();
-        for entry in WalkDir::new(root_path)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| {
-                let name = e.file_name().to_string_lossy();
-                !name.starts_with('.') && name != "target" && name != "node_modules"
-            })
-            .flatten()
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            if entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let Ok(rel) = entry.path().strip_prefix(root_path) else {
-                continue;
-            };
-            let Ok(body) = std::fs::read_to_string(entry.path()) else {
-                continue;
-            };
-            let rel_s = rel.to_string_lossy().replace('\\', "/");
-            let title = extract_title(&rel_s, &body);
-            let summary = extract_summary(&body);
-            docs.push((rel_s, title, summary, body));
-        }
-
-        let now = Utc::now().to_rfc3339();
-        let mut guard = self.ledger.lock().unwrap();
-        let tx = guard.connection_mut().transaction()?;
-        tx.execute("DELETE FROM memory_files WHERE bank_id = ?1", params![bank_id])?;
-        tx.execute("DELETE FROM memory_fts WHERE bank_id = ?1", params![bank_id])?;
-
-        for (rel_s, title, summary, body) in &docs {
-            tx.execute(
-                "INSERT INTO memory_files (bank_id, rel_path, title, summary, body, indexed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![bank_id, rel_s, title, summary, body, now],
-            )?;
-            tx.execute(
-                "INSERT INTO memory_fts (bank_id, rel_path, title, summary, body)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![bank_id, rel_s, title, summary, body],
-            )?;
-        }
-        tx.commit()?;
-        Ok(docs.len())
+    /// Every bank and its folder.
+    pub fn banks(&self) -> Result<Vec<(String, PathBuf)>, MemoryError> {
+        let guard = self.ledger.lock().unwrap();
+        let mut stmt = guard.connection().prepare("SELECT bank_id, root_path FROM memory_banks ORDER BY bank_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?))))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Searches FTS5 strictly across banks the requesting bot is permitted to read.
-    pub fn query_for_bot(
-        &self,
-        bot_id: &str,
-        bot_teams: &[String],
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<MemoryHit>, MemoryError> {
+    /// Brings the index of one bank up to date; answers how many notes it holds.
+    pub fn index_directory(&self, bank_id: &str, root_path: &Path) -> Result<usize, MemoryError> {
+        Ok(self.refresh(bank_id, root_path)?.notes)
+    }
+
+    /// Reads the notes that are new or changed since the last look, and drops the ones that are
+    /// gone. A folder that can't be read (a disk not mounted) keeps what was known of it.
+    pub fn refresh(&self, bank_id: &str, root_path: &Path) -> Result<Refreshed, MemoryError> {
+        std::fs::read_dir(root_path).map_err(|e| MemoryError::Io(e.to_string()))?;
+        let mut known: HashMap<String, (i64, i64)> = {
+            let guard = self.ledger.lock().unwrap();
+            let mut stmt = guard.connection().prepare("SELECT rel_path, modified_ns, bytes FROM memory_files WHERE bank_id = ?1")?;
+            let rows = stmt.query_map(params![bank_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut found = Refreshed::default();
+        let mut changed = Vec::new();
+        let walk = WalkDir::new(root_path).follow_links(false).into_iter().filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            e.depth() == 0 || !(name.starts_with('.') || name == "target" || name == "node_modules")
+        });
+        for entry in walk.flatten() {
+            if !entry.file_type().is_file() || entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Ok(rel) = entry.path().strip_prefix(root_path) else { continue };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.len() > MOST_NOTE_BYTES {
+                continue;
+            }
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i64);
+            let stamp = (modified, meta.len() as i64);
+            found.notes += 1;
+            let before = known.remove(&rel);
+            if before != Some(stamp) {
+                changed.push((rel, entry.into_path(), stamp, before.is_some()));
+            }
+        }
+        found.changed = changed.len();
+        found.removed = known.len();
+        for rel in known.keys() {
+            self.forget(bank_id, rel)?;
+        }
+        // In small lots, so a first look at a big vault never holds the database for long.
+        for lot in changed.chunks(50) {
+            let read: Vec<_> = lot
+                .iter()
+                .filter_map(|(rel, path, stamp, known)| {
+                    let body = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+                    Some((rel, extract_title(rel, &body), extract_summary(&body), body, stamp, known))
+                })
+                .collect();
+            let now = Utc::now().to_rfc3339();
+            let mut guard = self.ledger.lock().unwrap();
+            let tx = guard.connection_mut().transaction()?;
+            for (rel, title, summary, body, (modified, bytes), known) in read {
+                if *known {
+                    tx.execute("DELETE FROM memory_fts WHERE bank_id = ?1 AND rel_path = ?2", params![bank_id, rel])?;
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO memory_files (bank_id, rel_path, title, summary, body, indexed_at, modified_ns, bytes)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![bank_id, rel, title, summary, body, now, modified, bytes],
+                )?;
+                tx.execute(
+                    "INSERT INTO memory_fts (bank_id, rel_path, title, summary, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![bank_id, rel, title, summary, body],
+                )?;
+            }
+            tx.commit()?;
+        }
+        Ok(found)
+    }
+
+    fn forget(&self, bank_id: &str, rel: &str) -> Result<(), MemoryError> {
+        let mut guard = self.ledger.lock().unwrap();
+        let tx = guard.connection_mut().transaction()?;
+        tx.execute("DELETE FROM memory_files WHERE bank_id = ?1 AND rel_path = ?2", params![bank_id, rel])?;
+        tx.execute("DELETE FROM memory_fts WHERE bank_id = ?1 AND rel_path = ?2", params![bank_id, rel])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Looks at every bank, answering what each one gave.
+    pub fn refresh_all(&self) -> Result<Vec<BankLook>, MemoryError> {
+        Ok(self
+            .banks()?
+            .into_iter()
+            .map(|(bank, root)| {
+                let done = self.refresh(&bank, &root).map_err(|e| e.to_string());
+                (bank, done)
+            })
+            .collect())
+    }
+
+    /// Searches the banks the bot may read, by its id and teams alone.
+    pub fn query_for_bot(&self, bot_id: &str, bot_teams: &[String], query: &str, limit: usize) -> Result<Vec<MemoryHit>, MemoryError> {
+        self.search(&MemoryAccess { bot_id: bot_id.into(), note_name: bot_id.into(), teams: bot_teams.to_vec(), denied_banks: Vec::new() }, query, limit)
+    }
+
+    /// Searches the banks the bot may read, without other bots' own notes.
+    pub fn search(&self, access: &MemoryAccess, query: &str, limit: usize) -> Result<Vec<MemoryHit>, MemoryError> {
         let safe_q = sanitize_fts_query(query);
         if safe_q.is_empty() {
             return Ok(Vec::new());
         }
-
         let guard = self.ledger.lock().unwrap();
         let conn = guard.connection();
-
-        let allowed_banks = permitted_banks(conn, bot_id, bot_teams)?;
-        if allowed_banks.is_empty() {
-            return Ok(Vec::new());
-        }
-
+        let banks = permitted_banks(conn, access)?;
         let mut stmt = conn.prepare(
             "SELECT bank_id, rel_path, title, summary, snippet(memory_fts, 4, '[', ']', '...', 14)
              FROM memory_fts
-             WHERE memory_fts MATCH ?1
-             ORDER BY rank
-             LIMIT ?2",
+             WHERE memory_fts MATCH ?1 AND bank_id IN (SELECT value FROM json_each(?2))
+             ORDER BY rank",
         )?;
-
-        let fetch_limit = (limit.max(1) * 4) as i64;
-        let rows = stmt.query_map(params![safe_q, fetch_limit], |r| {
-            Ok(MemoryHit {
-                bank_id: r.get(0)?,
-                rel_path: r.get(1)?,
-                title: r.get(2)?,
-                summary: r.get(3)?,
-                snippet: r.get(4)?,
-            })
+        let banks = serde_json::to_string(&banks).unwrap_or_else(|_| "[]".into());
+        let rows = stmt.query_map(params![safe_q, banks], |r| {
+            Ok(MemoryHit { bank_id: r.get(0)?, rel_path: r.get(1)?, title: r.get(2)?, summary: r.get(3)?, snippet: r.get(4)? })
         })?;
-
         let mut hits = Vec::new();
-        for row in rows {
-            let hit = row?;
-            if allowed_banks.contains(&hit.bank_id) {
+        for hit in rows {
+            let hit = hit?;
+            if access.may_read(&hit.bank_id, &hit.rel_path) {
                 hits.push(hit);
-                if hits.len() >= limit {
+                if hits.len() >= limit.max(1) {
                     break;
                 }
             }
         }
         Ok(hits)
+    }
+
+    /// One note, from the disk as it is now. `access`: the bot that asks, or none for the person.
+    pub fn read_note(&self, access: Option<&MemoryAccess>, bank_id: &str, rel_path: &str) -> Result<String, MemoryError> {
+        let root = {
+            let guard = self.ledger.lock().unwrap();
+            let conn = guard.connection();
+            if let Some(access) = access
+                && (!permitted_banks(conn, access)?.iter().any(|b| b == bank_id) || !access.may_read(bank_id, rel_path))
+            {
+                return Err(MemoryError::NoNote);
+            }
+            conn.query_row("SELECT root_path FROM memory_banks WHERE bank_id = ?1", params![bank_id], |r| r.get::<_, String>(0))
+                .map_err(|_| MemoryError::NoNote)?
+        };
+        let relative = Path::new(rel_path);
+        let plain = relative.components().all(|c| matches!(c, Component::Normal(_)));
+        if !plain || !rel_path.ends_with(".md") || rel_path.contains('\\') {
+            return Err(MemoryError::NoNote);
+        }
+        // Links are followed only inside the bank's own folder.
+        let root = Path::new(&root).canonicalize().map_err(|_| MemoryError::NoNote)?;
+        let file = root.join(relative).canonicalize().map_err(|_| MemoryError::NoNote)?;
+        let meta = std::fs::metadata(&file).map_err(|_| MemoryError::NoNote)?;
+        if !file.starts_with(&root) || !meta.is_file() || meta.len() > MOST_NOTE_BYTES {
+            return Err(MemoryError::NoNote);
+        }
+        if let (Some(access), Ok(real)) = (access, file.strip_prefix(&root))
+            && !access.may_read(bank_id, &real.to_string_lossy().replace('\\', "/"))
+        {
+            return Err(MemoryError::NoNote);
+        }
+        let bytes = std::fs::read(&file).map_err(|e| MemoryError::Io(e.to_string()))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// Returns a compact folder-only map of indexed Markdown notes for small-context local models.
@@ -246,11 +377,8 @@ impl SqliteMemoryIndex {
     }
 }
 
-fn permitted_banks(
-    conn: &rusqlite::Connection,
-    bot_id: &str,
-    bot_teams: &[String],
-) -> Result<Vec<String>, MemoryError> {
+fn permitted_banks(conn: &rusqlite::Connection, access: &MemoryAccess) -> Result<Vec<String>, MemoryError> {
+    let (bot_id, bot_teams) = (access.bot_id.as_str(), &access.teams);
     let mut stmt = conn.prepare("SELECT bank_id, scope, owner_id FROM memory_banks")?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -270,7 +398,7 @@ fn permitted_banks(
                 .is_some_and(|t| bot_teams.iter().any(|bt| bt == t)),
             _ => false,
         };
-        if ok {
+        if ok && !access.denied_banks.contains(&bank_id) {
             allowed.push(bank_id);
         }
     }
@@ -372,5 +500,62 @@ mod tests {
         let map = idx.folder_map("team-studio").unwrap();
         assert_eq!(map.len(), 1);
         assert_eq!(map[0].note_count, 1);
+    }
+
+    #[test]
+    fn only_changed_notes_are_read_again_and_a_missing_folder_forgets_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("v");
+        std::fs::create_dir_all(root.join(".obsidian")).unwrap();
+        std::fs::write(root.join("a.md"), "# A\napples").unwrap();
+        std::fs::write(root.join("b.md"), "# B\nbananas").unwrap();
+        std::fs::write(root.join(".obsidian/x.md"), "apples").unwrap();
+        let idx = SqliteMemoryIndex::new(Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()))).unwrap();
+        idx.register_bank("v", &BankScope::GlobalReadOnly, &root).unwrap();
+        assert_eq!(idx.refresh("v", &root).unwrap(), Refreshed { notes: 2, changed: 2, removed: 0 });
+        assert_eq!(idx.refresh("v", &root).unwrap(), Refreshed { notes: 2, changed: 0, removed: 0 });
+        std::fs::write(root.join("a.md"), "# A\ncherries now").unwrap();
+        std::fs::remove_file(root.join("b.md")).unwrap();
+        assert_eq!(idx.refresh("v", &root).unwrap(), Refreshed { notes: 1, changed: 1, removed: 1 });
+        let find = |q: &str| idx.query_for_bot("b", &[], q, 5).unwrap().len();
+        assert_eq!((find("apples"), find("bananas"), find("cherries")), (0, 0, 1));
+        std::fs::rename(&root, tmp.path().join("away")).unwrap();
+        assert!(idx.refresh("v", &root).is_err());
+        idx.register_bank("v", &BankScope::GlobalReadOnly, &root).unwrap();
+        assert_eq!(find("cherries"), 1, "registering again at the next start keeps the index");
+    }
+
+    #[test]
+    fn a_bot_finds_and_reads_only_what_it_may() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (vault, codex) = (tmp.path().join("vault"), tmp.path().join("codex"));
+        std::fs::create_dir_all(vault.join("Bots")).unwrap();
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(tmp.path().join("out.md"), "beans").unwrap();
+        for (path, text) in [("Bots/Scout.md", "beans mine"), ("Bots/Mia.md", "beans hers"), ("Home.md", "beans all")] {
+            std::fs::write(vault.join(path), text).unwrap();
+        }
+        std::fs::write(codex.join("Plan.md"), "beans codex").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path().join("out.md"), vault.join("way-out.md")).unwrap();
+        let idx = SqliteMemoryIndex::new(Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()))).unwrap();
+        idx.register_bank(VAULT_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+        idx.register_bank(CODEX_BANK, &BankScope::GlobalReadOnly, &codex).unwrap();
+        idx.refresh_all().unwrap();
+        let mut scout = MemoryAccess { bot_id: "scout".into(), note_name: "Scout".into(), ..Default::default() };
+        let find = |who: &MemoryAccess| {
+            let mut paths: Vec<String> = idx.search(who, "beans", 10).unwrap().into_iter().map(|h| h.rel_path).collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(find(&scout), ["Bots/Scout.md", "Home.md", "Plan.md"]);
+        scout.denied_banks = vec![CODEX_BANK.into()];
+        assert_eq!(find(&scout), ["Bots/Scout.md", "Home.md"]);
+        assert!(idx.read_note(Some(&scout), VAULT_BANK, "Bots/Scout.md").is_ok());
+        for (bank, path) in [(CODEX_BANK, "Plan.md"), (VAULT_BANK, "Bots/Mia.md"), (VAULT_BANK, "../out.md"), (VAULT_BANK, "way-out.md"), ("none", "x.md")] {
+            assert!(idx.read_note(Some(&scout), bank, path).is_err(), "{path}");
+        }
+        assert!(idx.read_note(None, VAULT_BANK, "Bots/Mia.md").is_ok(), "the person reads all notes");
+        assert!(idx.read_note(None, VAULT_BANK, "../out.md").is_err());
     }
 }

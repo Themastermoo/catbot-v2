@@ -3,6 +3,10 @@
 //! Exposes typed `/rpc/v1/*` routes and live `/stream/v1/events` SSE backed by `AssembledHost`.
 
 pub mod assembly;
+pub mod bot_access;
+pub mod bot_tools;
+pub mod chat_link;
+pub mod engine_link;
 pub mod home_door;
 pub mod routes;
 
@@ -72,10 +76,6 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/bots/import-v1-history", post(import_v1_history))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
-        .route("/rpc/v1/threads/{id}/checkpoints", get(list_thread_checkpoints))
-        .route("/rpc/v1/threads/{id}/undo", post(undo_thread_checkpoint))
-        .route("/rpc/v1/chat/send", post(send_chat_turn))
-        .route("/rpc/v1/chat/stop", post(stop_chat_turn))
         .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/folder", get(list_projects_folder))
@@ -163,10 +163,6 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/teams", get(list_bot_teams))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
-        .route("/rpc/v1/threads/{id}/checkpoints", get(list_thread_checkpoints))
-        .route("/rpc/v1/threads/{id}/undo", post(undo_thread_checkpoint))
-        .route("/rpc/v1/chat/send", post(send_chat_turn))
-        .route("/rpc/v1/chat/stop", post(stop_chat_turn))
         .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/folder", get(list_projects_folder))
@@ -490,10 +486,14 @@ async fn upsert_bot(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
     bot.v2_customized = true;
+    let before = host.chat_hub.get_bot(&bot.bot_id).ok();
     let saved = host
         .chat_hub
         .upsert_bot(bot)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    if let Some(before) = before {
+        host.bot_access.renamed(&before, &saved);
+    }
     Ok(Json(json!({ "bot": saved })))
 }
 
@@ -618,37 +618,8 @@ async fn os_execute_action(
     Ok(Json(json!({ "result": res })))
 }
 
-async fn list_bot_tools() -> Json<Value> {
-    Json(json!({ "tools": chat_hub::build_tool_specs() }))
-}
-
-async fn list_thread_checkpoints(
-    Path(id): Path<Uuid>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let checkpoints = host
-        .chat_hub
-        .list_checkpoints(id)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "checkpoints": checkpoints })))
-}
-
-async fn undo_thread_checkpoint(
-    headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let _ = check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized".into()))?;
-    if !host.active_turn_cancels.lock().unwrap().is_empty() {
-        return Err((StatusCode::CONFLICT, "Wait for the bot to finish first.".into()));
-    }
-    let undo = tokio::task::spawn_blocking(move || {
-        host.chat_hub.undo_last_checkpoint(id, &host.home_dir.join("checkpoints"))
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "restored": undo.checkpoint, "files": undo.files, "kept": undo.kept })))
+async fn list_bot_tools(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "tools": host.tools_for_page().await }))
 }
 
 async fn list_bot_teams(
@@ -867,138 +838,6 @@ async fn list_thread_messages(
         .list_messages(id, 100)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "messages": messages })))
-}
-
-#[derive(Deserialize)]
-struct SendChatBody {
-    bot_id: String,
-    #[serde(default)]
-    thread_id: Option<Uuid>,
-    #[serde(default)]
-    engine_id: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    slot_id: Option<String>,
-    text: String,
-}
-
-#[derive(Deserialize)]
-struct StopChatBody {
-    bot_id: String,
-}
-
-async fn stop_chat_turn(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<StopChatBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let _ = check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized".into()))?;
-    let stopped = if let Some(tx) = host.active_turn_cancels.lock().unwrap().get(&body.bot_id) {
-        let _ = tx.send(true);
-        true
-    } else {
-        false
-    };
-    Ok(Json(json!({ "ok": true, "bot_id": body.bot_id, "stopped": stopped })))
-}
-
-async fn send_chat_turn(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<SendChatBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let remote_dev =
-        check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
-    let op_id = parse_operation_id(&headers);
-    if let (Some(dev), Some(oid)) = (&remote_dev, op_id)
-        && let Ok(Some(cached)) = host
-            .remote_door
-            .deduplicate_operation(oid, dev.device_id, "")
-        && !cached.is_empty()
-        && let Ok(val) = serde_json::from_str::<Value>(&cached)
-    {
-        return Ok(Json(val));
-    }
-
-    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    host.active_turn_cancels
-        .lock()
-        .unwrap()
-        .insert(body.bot_id.clone(), cancel_tx);
-
-    let (engine_ov, model_ov) = match (body.engine_id, body.model, body.slot_id) {
-        (Some(e), m, _) => (Some(e), m),
-        (None, Some(m), _) => (None, Some(m)),
-        (None, None, Some(slot)) => {
-            if let Some(m) = slot.strip_prefix("ollama:") {
-                (Some("ollama".into()), Some(m.into()))
-            } else {
-                (None, None)
-            }
-        }
-        _ => (None, None),
-    };
-
-    let host_ev = Arc::clone(&host);
-    let outcome_res = chat_hub::run_bot_turn_v2(
-        &host.chat_hub,
-        &body.bot_id,
-        body.thread_id,
-        engine_ov,
-        model_ov,
-        &body.text,
-        &host.home_dir,
-        &host.engine_hub,
-        &host.os_bridge,
-        &host.memory_index,
-        &host.project_hub,
-        &host.agent_team,
-        &host.approval_gate,
-        &host.app_connectors,
-        &host.skills_runner,
-        cancel_rx,
-        move |ev| {
-            host_ev
-                .foundation
-                .lock()
-                .unwrap()
-                .registry
-                .event_bus()
-                .publish(FoundationEvent {
-                    topic: ev.kind,
-                    source_brick: "chat-hub".into(),
-                    payload: ev.payload,
-                });
-        },
-    )
-    .await;
-
-    host.active_turn_cancels.lock().unwrap().remove(&body.bot_id);
-    let outcome = outcome_res.map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-
-    host.foundation
-        .lock()
-        .unwrap()
-        .registry
-        .event_bus()
-        .publish(FoundationEvent {
-            topic: "chat.reply".into(),
-            source_brick: "chat-hub".into(),
-            payload: json!({
-                "thread_id": outcome.thread_id,
-                "bot_id": outcome.bot_id,
-                "slot_id": outcome.slot_id
-            }),
-        });
-
-    let payload = json!({ "outcome": outcome });
-    if let (Some(dev), Some(oid)) = (&remote_dev, op_id) {
-        let _ = host
-            .remote_door
-            .deduplicate_operation(oid, dev.device_id, &payload.to_string());
-    }
-    Ok(Json(payload))
 }
 
 #[derive(Deserialize)]
@@ -1248,7 +1087,7 @@ async fn search_memory(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let hits = host
         .memory_index
-        .query_for_bot(&q.bot_id, &[], &q.q, q.limit.unwrap_or(10))
+        .search(&host.memory_access(&q.bot_id), &q.q, q.limit.unwrap_or(10))
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "hits": hits })))
 }
@@ -2469,6 +2308,7 @@ pub async fn serve_with_remote(
     let listen: SocketAddr = config.listen_addr;
     let host = AssembledHost::boot(config, false, None)?;
     spawn_automation_runner(Arc::clone(&host));
+    host.start_chat();
     let home_app = build_router(Arc::clone(&host));
     let home_listener = tokio::net::TcpListener::bind(listen).await?;
 
@@ -2481,6 +2321,7 @@ pub async fn serve_with_remote(
     } else {
         axum::serve(home_listener, home_app).await?;
     }
+    host.close_chat().await;
     host.shutdown()?;
     Ok(())
 }
@@ -2534,6 +2375,7 @@ pub async fn prepare_embedded_server(
         *host.studio_key.lock().unwrap() = Some(studio_key);
     }
     spawn_automation_runner(Arc::clone(&host));
+    host.start_chat();
     let home_app = build_router(Arc::clone(&host));
 
     let serve_fut = async move {
@@ -2577,6 +2419,7 @@ pub async fn prepare_embedded_server(
             } => {}
         }
 
+        host.close_chat().await;
         host.shutdown()?;
         Ok(())
     };
@@ -2615,7 +2458,16 @@ fn spawn_automation_runner(host: Arc<AssembledHost>) {
         .event_bus()
         .subscribe();
     tokio::spawn(async move {
-        while let Ok(ev) = rx.recv().await {
+        loop {
+            let ev = match rx.recv().await {
+                Ok(ev) => ev,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            };
+            // A turn's words as they come: many, and never a trigger's business.
+            if ev.topic == "turn.event" {
+                continue;
+            }
             let payload_str = ev.payload.to_string();
             if let Ok(fired) = trig_host
                 .automation_hub
@@ -2655,7 +2507,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 20);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 23);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

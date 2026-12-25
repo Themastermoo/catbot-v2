@@ -6,7 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use approval_port::{
-    ApprovalDecision, ApprovalError, ApprovalPort, ApprovalRequest, ApprovalScope,
+    ASK_EACH_TIME, ApprovalDecision, ApprovalError, ApprovalPort, ApprovalRequest, ApprovalRulesPort,
+    ApprovalScope, KIND_JOIN,
 };
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
@@ -290,9 +291,107 @@ impl ApprovalPort for SqliteApprovalGate {
     }
 }
 
+impl SqliteApprovalGate {
+    fn has(&self, sql: &str, values: &[&str]) -> bool {
+        let guard = self.ledger.lock().unwrap();
+        guard.connection().query_row(sql, rusqlite::params_from_iter(values), |r| r.get(0)).unwrap_or(false)
+    }
+}
+
+impl ApprovalRulesPort for SqliteApprovalGate {
+    fn allowed(&self, turn_id: Uuid, bot_id: &str, action_kind: &str) -> Option<ApprovalScope> {
+        let kinds: Vec<&str> = action_kind.split(KIND_JOIN).collect();
+        if kinds.iter().any(|k| k.trim().is_empty() || k.ends_with(ASK_EACH_TIME)) {
+            return None;
+        }
+        let turn = turn_id.to_string();
+        let mut for_good = true;
+        for kind in kinds {
+            if self.has("SELECT EXISTS(SELECT 1 FROM approval_rules WHERE bot_id = ?1 AND action_kind = ?2)", &[bot_id, kind]) {
+                continue;
+            }
+            for_good = false;
+            if !self.has(
+                "SELECT EXISTS(SELECT 1 FROM approval_turn_grants WHERE turn_id = ?1 AND bot_id = ?2 AND action_kind = ?3)",
+                &[&turn, bot_id, kind],
+            ) {
+                return None;
+            }
+        }
+        Some(if for_good {
+            ApprovalScope::AlwaysForBot { bot_id: bot_id.into(), action_kind: action_kind.into() }
+        } else {
+            ApprovalScope::ForThisRequest { turn_id }
+        })
+    }
+
+    fn remember(&self, bot_id: &str, action_kind: &str, scope: &ApprovalScope) -> bool {
+        let kinds: Vec<&str> = action_kind.split(KIND_JOIN).collect();
+        if kinds.iter().any(|k| k.trim().is_empty() || k.ends_with(ASK_EACH_TIME)) {
+            return false;
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut guard = self.ledger.lock().unwrap();
+        let Ok(tx) = guard.connection_mut().transaction() else { return false };
+        for kind in kinds {
+            let saved = match scope {
+                ApprovalScope::AlwaysForBot { .. } => tx.execute(
+                    "INSERT OR IGNORE INTO approval_rules (bot_id, action_kind, created_at) VALUES (?1, ?2, ?3)",
+                    params![bot_id, kind, now],
+                ),
+                ApprovalScope::ForThisRequest { turn_id } => tx.execute(
+                    "INSERT OR IGNORE INTO approval_turn_grants (turn_id, bot_id, action_kind, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![turn_id.to_string(), bot_id, kind, now],
+                ),
+                _ => return false,
+            };
+            if saved.is_err() {
+                return false;
+            }
+        }
+        tx.commit().is_ok()
+    }
+
+    fn forget_turn(&self, turn_id: Uuid) {
+        self.expire_turn(turn_id);
+    }
+
+    fn record(&self, request_id: Uuid, bot_id: &str, action_kind: &str, summary: &str, decision: &str) -> bool {
+        self.ledger
+            .lock()
+            .unwrap()
+            .connection()
+            .execute(
+                "INSERT INTO approval_audit_log (request_id, bot_id, action_kind, summary, decision, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![request_id.to_string(), bot_id, action_kind, summary, decision, Utc::now().to_rfc3339()],
+            )
+            .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_several_commands_needs_a_rule_for_each_and_some_are_never_remembered() {
+        let gate = SqliteApprovalGate::new(Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()))).unwrap();
+        let turn = Uuid::new_v4();
+        let always = ApprovalScope::AlwaysForBot { bot_id: "b".into(), action_kind: String::new() };
+        assert!(gate.remember("b", "command:ls", &always));
+        assert!(gate.allowed(turn, "b", "command:ls").is_some());
+        assert!(gate.allowed(turn, "other", "command:ls").is_none());
+        assert!(gate.allowed(turn, "b", "command:ls + command:rm").is_none());
+        assert!(gate.remember("b", "command:rm", &ApprovalScope::ForThisRequest { turn_id: turn }));
+        assert_eq!(gate.allowed(turn, "b", "command:ls + command:rm"), Some(ApprovalScope::ForThisRequest { turn_id: turn }));
+        assert!(gate.allowed(Uuid::new_v4(), "b", "command:ls + command:rm").is_none());
+        gate.forget_turn(turn);
+        assert!(gate.allowed(turn, "b", "command:rm").is_none());
+        assert!(!gate.remember("b", "command:sudo!", &always));
+        gate.grant_always("b", "command:sudo!");
+        assert!(gate.allowed(turn, "b", "command:sudo!").is_none());
+    }
 
     #[test]
     fn enforces_turn_grants_budgeted_caps_and_append_only_audit() {

@@ -17,3 +17,7 @@ Apache License, Version 2.0):
   Catbot V1 and OpenMausBot's driver conventions (Apache-2.0).
 - Home Door loopback Host/Origin defense (`crates/catbot-server/src/home_door.rs`)
   follows Catbot V1's REQ-107 (stage 44.1) security guard.
+- How chats are named (`bricks/chat-hub/src/titles.rs`), how a turn on a chat API goes
+  (`bricks/chat-hub/src/runner/`) and how checkpoints are kept
+  (`bricks/workspace-tools/src/checkpoints.rs`) come from Catbot V1, which adapted them from
+  OpenMausBot's thread titles, openai-chat driver and checkpoints.

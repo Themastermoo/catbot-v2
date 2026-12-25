@@ -7,13 +7,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_team::SqliteAgentTeam;
+use approval_desk::ApprovalDesk;
 use app_connectors::SqliteAppConnectors;
 use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use asset_bus::AssetBusPort;
 use automation_hub::AutomationHub;
-use catbot_foundation::{Brick, BrickManifest, Foundation, FoundationError, HostConfig};
-use chat_hub::SqliteChatHub;
+use catbot_foundation::{Brick, BrickManifest, EventBus, Foundation, FoundationError, FoundationEvent, HostConfig};
+use chat_hub::{RunnerLinks, RunnerSettings, SqliteChatHub, TurnRunner, TurnRunnerHandle};
 use cloud_drivers::CloudProviderConfig;
 use computer_drive::ComputerDriveCoordinator;
 use connector_host::ConnectorHost;
@@ -33,10 +34,17 @@ use skills_runner::SqliteSkillsRunner;
 use sql_ledger::SqlLedger;
 use stage_port::WorkspaceLayout;
 use team_port::TeamBusPort;
+use tool_shelf::{OnDemand, ToolDoor, ToolShelf};
+use turn_port::{ApprovalAskPort, ToolProviderPort, TurnRunnerPort};
 use voice_engine::{
     KokoroHttpOrCliAdapter, SyntheticTtsDriver, TtsDriver, VoiceEngineCoordinator, VoicePaths,
     VoiceStore, WhisperSttAdapter,
 };
+
+use crate::bot_access::BotAccess;
+use crate::bot_tools::{AppTools, OsTools, WorkTools};
+use crate::chat_link::{ChatLink, DeskLink};
+use crate::engine_link::EngineLink;
 
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
 const BOARD_LAYOUT_SETTING_KEY: &str = "ui.board_layout_2d";
@@ -333,7 +341,7 @@ impl Brick for ChatHubBrick {
             id: "chat-hub".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             required: true,
-            provides: vec![chat_hub::CONTRACT.into()],
+            provides: vec![chat_hub::CONTRACT.into(), turn_port::RUN_CONTRACT.into()],
             requires: vec![
                 sql_ledger::CONTRACT.into(),
                 infer_port::CONTRACT.into(),
@@ -372,6 +380,25 @@ impl Brick for OsBridgeBrick {
     }
 }
 
+/// A brick with nothing to start or stop by itself.
+struct PlainBrick {
+    id: &'static str,
+    provides: &'static [&'static str],
+    requires: &'static [&'static str],
+}
+impl Brick for PlainBrick {
+    fn manifest(&self) -> BrickManifest {
+        let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect();
+        BrickManifest {
+            id: self.id.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: words(self.provides),
+            requires: words(self.requires),
+        }
+    }
+}
+
 /// Fully assembled headless Catbot V2 runtime.
 pub struct AssembledHost {
     pub foundation: Mutex<Foundation>,
@@ -381,7 +408,16 @@ pub struct AssembledHost {
     pub local_infer: Arc<LocalInferEngine>,
     pub engine_hub: Arc<EngineHub>,
     pub os_bridge: Arc<OsBridge>,
-    pub active_turn_cancels: Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    pub approval_desk: Arc<ApprovalDesk>,
+    /// Every brick's tools for bots. A brick puts its own here at the start.
+    pub tool_shelf: Arc<ToolShelf>,
+    pub tool_door: Arc<ToolDoor>,
+    pub turn_runner: Arc<TurnRunner>,
+    pub bot_access: Arc<BotAccess>,
+    chat_link: Arc<ChatLink>,
+    bus: EventBus,
+    listen_addr: std::net::SocketAddr,
+    closing: Arc<std::sync::atomic::AtomicBool>,
     pub home_dir: PathBuf,
     pub memory_index: Arc<SqliteMemoryIndex>,
     pub project_hub: Arc<SqliteProjectHub>,
@@ -440,10 +476,11 @@ impl AssembledHost {
         {
             let _ = memory_index.register_bank("codex", &BankScope::GlobalReadOnly, codex);
         }
-        if let Some(ref mem) = config.memory_vault
-            && mem.exists()
-        {
-            let _ = memory_index.register_bank("catbot-memory", &BankScope::GlobalReadOnly, mem);
+        // The bots' memory vault: the person's, or one in Catbot's own folder.
+        let memory_vault = config.memory_vault.clone().unwrap_or_else(|| config.home_dir.join("memory"));
+        let memory_vault = memory_index::vault::prepare(&memory_vault, config.codex_vault.as_deref()).is_ok().then_some(memory_vault);
+        if let Some(ref mem) = memory_vault {
+            let _ = memory_index.register_bank(memory_index::VAULT_BANK, &BankScope::GlobalReadOnly, mem);
         }
 
         // 3. Build GPU lease broker and dual-GPU local inference engine.
@@ -581,6 +618,47 @@ impl AssembledHost {
         let os_bridge = Arc::new(OsBridge::new(Arc::clone(&approval_port)));
         let home_dir = config.home_dir.clone();
 
+        // Chat: questions, tools and turns.
+        let bus = foundation.registry.event_bus().clone();
+        let approval_desk = Arc::new(ApprovalDesk::new(approval_gate.clone(), Arc::new(DeskLink(bus.clone()))));
+        let asks: Arc<dyn ApprovalAskPort> = approval_desk.clone();
+        let bot_access = Arc::new(BotAccess {
+            hub: chat_hub.clone(),
+            projects: project_hub.clone(),
+            home: config.home_dir.clone(),
+            codex: config.codex_vault.clone(),
+            vault: memory_vault,
+        });
+        let tool_shelf = Arc::new(ToolShelf::new());
+        tool_shelf.add(Arc::new(workspace_tools::WorkspaceToolProvider::new(bot_access.clone(), asks.clone())));
+        tool_shelf.add(Arc::new(memory_index::MemoryToolProvider::new(memory_index.clone(), bot_access.clone())));
+        tool_shelf.add(Arc::new(OsTools { bridge: os_bridge.clone(), asks: asks.clone() }));
+        tool_shelf.add(Arc::new(WorkTools { access: bot_access.clone(), team: agent_team.clone() }));
+        tool_shelf.add(Arc::new(AppTools { apps: app_connectors.clone(), skills: skills_runner.clone(), asks: asks.clone(), http: http_client.clone() }));
+        let tool_door = Arc::new(ToolDoor::new(tool_shelf.clone()));
+        let chat_link = Arc::new(ChatLink {
+            bus: bus.clone(),
+            access: bot_access.clone(),
+            assets: connector_host.clone(),
+            desk: approval_desk.clone(),
+            door: tool_door.clone(),
+            address: std::sync::OnceLock::new(),
+        });
+        let turn_runner = TurnRunner::new(
+            chat_hub.clone(),
+            RunnerLinks {
+                engine: Arc::new(EngineLink::new(engine_hub.clone())),
+                tools: tool_shelf.clone(),
+                tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools"])),
+                asks: asks.clone(),
+                host: chat_link.clone(),
+            },
+            RunnerSettings::new(config.home_dir.clone()),
+        );
+        let runner_port: Arc<dyn TurnRunnerPort> = Arc::new(TurnRunnerHandle(turn_runner.clone()));
+        foundation.services.insert(asks);
+        foundation.services.insert(runner_port);
+
         // 5. Register services into the Foundation's typed container.
         let project_port: Arc<dyn ProjectWorkspacePort> = project_hub.clone();
         let infer_port: Arc<dyn InferencePort> = local_infer.clone();
@@ -614,6 +692,17 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(AppConnectorsBrick))?;
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "approval-desk",
+            provides: &[turn_port::ASK_CONTRACT],
+            requires: &[approval_port::CONTRACT],
+        }))?;
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "tool-shelf",
+            provides: &[turn_port::TOOLS_CONTRACT],
+            requires: &[],
+        }))?;
+        foundation.registry.register(Arc::new(PlainBrick { id: "context-fit", provides: &[], requires: &[] }))?;
         foundation.boot()?;
 
         Ok(Arc::new(Self {
@@ -624,7 +713,15 @@ impl AssembledHost {
             local_infer,
             engine_hub,
             os_bridge,
-            active_turn_cancels: Mutex::new(std::collections::HashMap::new()),
+            approval_desk,
+            tool_shelf,
+            tool_door,
+            turn_runner,
+            bot_access,
+            chat_link,
+            bus,
+            listen_addr: config.listen_addr,
+            closing: Arc::default(),
             home_dir,
             memory_index,
             project_hub,
@@ -717,6 +814,63 @@ impl AssembledHost {
             .map_err(|e| e.to_string())?;
         *self.chief_bot_id.lock().unwrap() = cleaned.clone();
         Ok(cleaned)
+    }
+
+    pub fn publish(&self, topic: &str, source_brick: &str, payload: serde_json::Value) {
+        self.bus.publish(FoundationEvent { topic: topic.into(), source_brick: source_brick.into(), payload });
+    }
+
+    /// Once the home door listens: goes on with what waited, and keeps the notes' index fresh.
+    pub fn start_chat(self: &Arc<Self>) {
+        let _ = self.chat_link.address.set(format!("http://{}", self.listen_addr));
+        if let Err(e) = self.turn_runner.resume() {
+            eprintln!("catbot: the waiting messages could not be read ({e})");
+        }
+        let (index, closing) = (self.memory_index.clone(), self.closing.clone());
+        std::thread::spawn(move || {
+            while !closing.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = index.refresh_all();
+                // Half a minute, in short sleeps so that closing doesn't wait for it.
+                for _ in 0..60 {
+                    if closing.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            }
+        });
+    }
+
+    /// Before shutdown: every question is denied, and running turns stop and are saved.
+    pub async fn close_chat(&self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.approval_desk.close();
+        self.turn_runner.close(std::time::Duration::from_secs(4)).await;
+    }
+
+    /// What a bot may find in the notes. A name nobody has gets only what every bot gets.
+    pub fn memory_access(&self, bot_id: &str) -> memory_index::MemoryAccess {
+        use memory_index::MemoryReaders;
+        self.bot_access.access(bot_id).unwrap_or_else(|| memory_index::MemoryAccess {
+            bot_id: bot_id.into(),
+            note_name: bot_id.into(),
+            teams: Vec::new(),
+            denied_banks: vec![memory_index::CODEX_BANK.into()],
+        })
+    }
+
+    /// The tools as the Chief, or the first bot, is offered them.
+    pub async fn tools_for_page(&self) -> Vec<turn_port::ToolDef> {
+        let bots = self.chat_hub.list_bots().unwrap_or_default();
+        let Some(bot) = self.get_chief_bot_id().or_else(|| bots.first().map(|b| b.bot_id.clone())) else { return Vec::new() };
+        let ctx = turn_port::ToolContext {
+            bot_id: bot,
+            thread_id: None,
+            turn_id: uuid::Uuid::nil(),
+            approval_mode: "plan".into(),
+            workspace_dir: self.home_dir.clone(),
+        };
+        self.tool_shelf.tools(&ctx).await
     }
 
     pub fn shutdown(&self) -> Result<(), FoundationError> {

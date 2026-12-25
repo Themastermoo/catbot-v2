@@ -23,7 +23,7 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | | `bricks/project-hub` | Persistent SQLite `project` block: Save/Open Projects, `.catbot-project.toml` + user-standard Markdown docs, checkbox ownership, and tasks. |
 | | `bricks/approval-gate` | Persistent SQLite `approval` block: fail-closed rules, turn-scoped and budgeted-run grants, and trigger-protected append-only audit log. |
 | | `bricks/memory-index` | Pure-Rust Markdown indexer + SQLite FTS5 `memory` block with private-bot and shared-team bank ACLs and compact folder maps. |
-| | `bricks/workspace-tools` | Path-confined file ops, zero-nag thread attachment reads, shell-wrapper unwrapping, and git checkpoints with Undo. |
+| | `bricks/workspace-tools` | Path-confined file ops, zero-nag thread attachment reads, `bot.tools/v1` file and command tools, and checkpoints with undo in Catbot's own store (never the folder's own git). |
 | | `bricks/agent-team` | Persistent SQLite `team` block: typed envelopes, scoped blackboard, versioned room plans, concurrent hand-offs, steering, `/btw`, and unified Inbox. |
 | | `bricks/skills-runner` | Persistent SQLite `skills` block: resumable Script Skill Burgers, `wrap-api` HTTP-to-MCP generator, and Skill Finder with batched approval. |
 | | `bricks/connector-host` | Persistent SQLite `connector` block: `expansion.v2` registry, hashed loopback tokens & instant revocation, GPU lease brokering, and SHA-256 verified cross-studio Asset Bus catalog. |
@@ -33,7 +33,10 @@ Catbot V2 separates a thin host **Foundation** from independent, versioned **Rus
 | | `bricks/drive-targets` | Real `DriveTargetPort` backends (`drive.targets/v1`): argv-safe `DockerVirtualDesktopTarget`, read-only `KdeWaylandLiveTarget` (`kscreen-doctor` / `qdbus6` / `spectacle`), and `DriveFrameBuffer` dirty-frame previews. |
 | | `bricks/remote-door` | Paired-device Tailscale Funnel auth (`remote.door/v1`): 10-minute single-use pairing codes, SHA-256 device keys, instant revocation, and idempotent `operation_id` dedup. |
 | | `bricks/cloud-drivers` | Concrete Anthropic, OpenAI, Gemini, and Grok HTTP adapters (`HttpCloudDriver`, redacted keys, `Retry-After` hints) behind `EscalatingInferRouter` with automatic return to local models. |
-| | `bricks/chat-hub` | Persistent SQLite `chat` block (`chat.hub/v1`): bot profiles, chat threads/messages, live agentic tool-calling loop (`memory_search`, `project_*`, `team_delegate`), and read-only Catbot V1 bot importer. |
+| | `bricks/approval-desk` | Open questions to the person; wakes the turn that waits (`approval.ask/v1`). |
+| | `bricks/tool-shelf` | Every brick's tools as one list, on demand for short memories, and through an MCP door for account programs. |
+| | `bricks/context-fit` | Fits a chat request into a model's memory (a calculation). |
+| | `bricks/chat-hub` | Persistent SQLite `chat` block (`chat.hub/v1`): bot profiles, chat threads/messages, the turn runner with its queue (`turn.run/v1`), and read-only Catbot V1 bot importer. |
 | | `bricks/automation-hub` | Persistent SQLite `automation` block (`automation.hub/v1`, `team.channels/v1`): Team Chat channels with bounded anti-loop Burst Mode fan-out, cooldown-protected event triggers, and transactional scheduled jobs. |
 | | `bricks/app-connectors` | Persistent SQLite `apps` block (`apps.mcp/v1`, `apps.pages/v1`, `apps.email/v1`): MCP server registry with JSON-RPC `tools/list` + `tools/call`, sandboxed Published Pages at `/pages/{slug}`, and approval-gated Email drafts/outbox (env-var secrets only). |
 | | `bricks/engine-hub` | V1-parity AI Engine Catalog (`engine.hub/v1`): all **31 engines** grouped under **Signed in with an account** (Claude Code, Codex, ChatGPT plan, Antigravity, Grok CLI, Copilot, Cursor, OpenCode, Qwen, Kimi, Droid, Cline, Kiro, Hermes, DeepSeek Harness, Muse Code, Pi, OMP, Command Code), **API keys** (Anthropic, OpenAI, Gemini, Grok, Groq, Mistral, Cerebras, DeepSeek, OpenRouter, MiniMax), and **On this computer** (Ollama, LM Studio), with `0600` Home-PC secret store, one-button CLI login, ordered fallback chains, strict local privacy, and instant cancellation. |

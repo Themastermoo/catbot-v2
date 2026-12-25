@@ -6,6 +6,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# chat, turns and questions
+approval-desk = { workspace = true }
+async-trait = { workspace = true }
+engine-port = { workspace = true }
+tool-shelf = { workspace = true }
+turn-port = { workspace = true }
+
 agent-team = { workspace = true }
 app-connectors = { workspace = true }
 approval-gate = { workspace = true }

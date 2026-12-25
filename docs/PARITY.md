@@ -54,9 +54,12 @@ Events on `/stream/v1/events`:
 | `PUT /rpc/v1/threads/{id}/draft` `{text}` | Keeps unsent words on every device |
 | `POST /rpc/v1/messages/{id}/react` `{emoji}` | Toggle a reaction |
 | `GET /rpc/v1/chats/search?q=` | Search all chats |
+| `GET /rpc/v1/threads/{id}/checkpoints` · `.../{checkpoint}/patch` · `POST .../{checkpoint}/undo` · `/redo` | What each turn changed, as a list and a patch; take it back or put it back: `{restored, files, kept}` |
 | `POST /rpc/v1/assets/upload` (raw body, `x-file-name`, `content-type`) | `{asset}` for a message's attachments |
 
-Messages gain `attachments: [{asset_id, name, mime, bytes}]`, `reactions: [emoji]`, `turn_id`, `stopped_early`.
+Event `thread.compacted` `{thread_id, bot_id, ok, error?}` ends a compact.
+
+Messages gain `attachments: [{asset_id, name, mime, bytes}]`, `notices: [text]`, `reactions: [emoji]`, `turn_id`, `stopped_early`.
 
 ### AIs (`routes/engines.rs`)
 

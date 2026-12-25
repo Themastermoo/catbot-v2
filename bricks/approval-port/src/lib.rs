@@ -52,6 +52,27 @@ pub trait ApprovalPort: Send + Sync {
     fn decide(&self, req: &ApprovalRequest) -> Result<ApprovalDecision, ApprovalError>;
 }
 
+pub const RULES_CONTRACT: &str = "approval.rules/v1";
+
+/// The remembered rules and the audit log, for whoever puts questions to the person.
+///
+/// An action kind can hold several, joined by [`KIND_JOIN`] (a command line that runs two
+/// programs): it is allowed only when each of them is. A kind that ends in [`ASK_EACH_TIME`] is
+/// never remembered.
+pub trait ApprovalRulesPort: Send + Sync {
+    /// The rule that already allows this, if there is one.
+    fn allowed(&self, turn_id: Uuid, bot_id: &str, action_kind: &str) -> Option<ApprovalScope>;
+    /// Remembers a yes for the turn or for good. False: it was not saved.
+    fn remember(&self, bot_id: &str, action_kind: &str, scope: &ApprovalScope) -> bool;
+    /// Drops what was allowed for one turn.
+    fn forget_turn(&self, turn_id: Uuid);
+    /// Writes one line of the audit log. False: it was not written.
+    fn record(&self, request_id: Uuid, bot_id: &str, action_kind: &str, summary: &str, decision: &str) -> bool;
+}
+
+pub const KIND_JOIN: &str = " + ";
+pub const ASK_EACH_TIME: char = '!';
+
 const SHELL_WRAPPERS: &[&str] = &[
     "stdbuf",
     "setsid",
