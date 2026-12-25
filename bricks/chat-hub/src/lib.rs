@@ -4,9 +4,11 @@
 //! multi-step local-model turns with VaultCodex memory search, confined project file reads,
 //! project task creation, typed team hand-offs, and fail-closed approval checks.
 
+mod turn_changes;
 pub mod v2_runtime;
+pub use turn_changes::{ThreadCheckpoint, UndoOutcome};
 pub use v2_runtime::{
-    FolderAccess, ThreadCheckpoint, TurnStreamEvent, build_tool_specs,
+    FolderAccess, TurnStreamEvent, build_tool_specs,
     compact_messages_for_context, resolve_bot_path, run_bot_turn_v2,
 };
 
@@ -133,6 +135,18 @@ pub fn migrations() -> Vec<SqlMigration> {
               );
               CREATE INDEX IF NOT EXISTS idx_thread_checkpoints_thread
                   ON thread_checkpoints(thread_id, id);"
+            .into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 5,
+        // Older rows keep store = '': their ids are commits in the person's own repository, so
+        // an undo must never use them.
+        description: "keep checkpoints in Catbot's own store, with what changed and undo state".into(),
+        sql: "ALTER TABLE thread_checkpoints ADD COLUMN store TEXT NOT NULL DEFAULT '';
+              ALTER TABLE thread_checkpoints ADD COLUMN files_json TEXT NOT NULL DEFAULT '[]';
+              ALTER TABLE thread_checkpoints ADD COLUMN undone INTEGER NOT NULL DEFAULT 0;
+              ALTER TABLE thread_checkpoints ADD COLUMN undo_point TEXT;"
             .into(),
     }]
 }
@@ -301,6 +315,8 @@ pub enum ChatHubError {
     Infer(#[from] infer_port::InferError),
     #[error("engine error: {0}")]
     Engine(String),
+    #[error("{0}")]
+    Undo(String),
     #[error("v1 database not found at '{0}'")]
     V1NotFound(String),
 }
@@ -496,72 +512,6 @@ impl SqliteChatHub {
             )
             .optional()?
             .ok_or_else(|| ChatHubError::UnknownBot(bot_id.to_string()))
-    }
-
-    pub fn record_checkpoint(
-        &self,
-        thread_id: Uuid,
-        bot_id: &str,
-        workspace_dir: &Path,
-        before_commit: &str,
-        after_commit: Option<&str>,
-    ) -> Result<i64, ChatHubError> {
-        let guard = self.ledger.lock().unwrap();
-        guard.connection().execute(
-            "INSERT INTO thread_checkpoints
-             (thread_id, bot_id, workspace_dir, before_commit, after_commit, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                thread_id.to_string(),
-                bot_id,
-                workspace_dir.display().to_string(),
-                before_commit,
-                after_commit,
-                Utc::now().to_rfc3339()
-            ],
-        )?;
-        Ok(guard.connection().last_insert_rowid())
-    }
-
-    pub fn list_checkpoints(&self, thread_id: Uuid) -> Result<Vec<ThreadCheckpoint>, ChatHubError> {
-        let guard = self.ledger.lock().unwrap();
-        let mut stmt = guard.connection().prepare(
-            "SELECT id, thread_id, bot_id, workspace_dir, before_commit, after_commit, created_at
-             FROM thread_checkpoints WHERE thread_id = ?1 ORDER BY id DESC LIMIT 20",
-        )?;
-        let rows = stmt.query_map(params![thread_id.to_string()], |r| {
-            Ok(ThreadCheckpoint {
-                id: r.get(0)?,
-                thread_id: Uuid::parse_str(&r.get::<_, String>(1)?).unwrap_or(thread_id),
-                bot_id: r.get(2)?,
-                workspace_dir: PathBuf::from(r.get::<_, String>(3)?),
-                before_commit: r.get(4)?,
-                after_commit: r.get(5)?,
-                created_at: r.get(6)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
-    }
-
-    pub fn undo_last_checkpoint(
-        &self,
-        thread_id: Uuid,
-        approval: Arc<dyn ApprovalPort>,
-    ) -> Result<ThreadCheckpoint, ChatHubError> {
-        let cps = self.list_checkpoints(thread_id)?;
-        let latest = cps
-            .into_iter()
-            .next()
-            .ok_or_else(|| ChatHubError::Engine("no checkpoint available to undo".into()))?;
-        let ws = WorkspaceTools::new(latest.workspace_dir.clone(), latest.bot_id.clone(), approval)
-            .map_err(|e| ChatHubError::Engine(e.to_string()))?;
-        ws.restore_checkpoint(&latest.before_commit)
-            .map_err(|e| ChatHubError::Engine(e.to_string()))?;
-        Ok(latest)
     }
 
     pub fn list_teams(&self) -> Result<Vec<BotTeam>, ChatHubError> {

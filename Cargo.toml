@@ -7,6 +7,7 @@ members = [
     "bricks/local-infer",
     "bricks/gpu-lease",
     "bricks/team-port",
+    "bricks/turn-port",
     "bricks/agent-team",
     "bricks/approval-port",
     "bricks/approval-gate",
@@ -70,6 +71,7 @@ infer-port = { path = "bricks/infer-port" }
 local-infer = { path = "bricks/local-infer" }
 gpu-lease = { path = "bricks/gpu-lease" }
 team-port = { path = "bricks/team-port" }
+turn-port = { path = "bricks/turn-port" }
 agent-team = { path = "bricks/agent-team" }
 approval-port = { path = "bricks/approval-port" }
 approval-gate = { path = "bricks/approval-gate" }

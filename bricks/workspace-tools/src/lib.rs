@@ -1,8 +1,10 @@
-//! Confined Workspace Tools and Git Checkpoints (`tools.exec/v1`, `tools.checkpoint/v1`).
+//! Confined Workspace Tools and Checkpoints (`tools.exec/v1`, `tools.checkpoint/v1`).
 //!
 //! Enforces strict root path confinement (blocking `..` and symlink/dangling-symlink escapes),
 //! zero-nag reads for files explicitly attached to the active thread, fail-closed approval checks
-//! with shell-wrapper unwrapping, and exact pre/post-turn git checkpoints with Undo.
+//! with shell-wrapper unwrapping, and checkpoints with undo in Catbot's own store.
+
+pub mod checkpoints;
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -37,12 +39,6 @@ pub struct ShellResult {
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckpointRef {
-    pub commit_hash: String,
-    pub label: String,
 }
 
 /// Resolves `rel_or_abs` strictly inside `root`, blocking `..` and symlink escapes (even dangling ones).
@@ -90,7 +86,7 @@ pub fn confine_path(root: &Path, candidate: &Path) -> Result<PathBuf, WorkspaceE
     Ok(resolved)
 }
 
-/// Confined file, shell, and checkpoint executor for one bot workspace.
+/// Confined file and shell executor for one bot workspace.
 pub struct WorkspaceTools {
     root: PathBuf,
     bot_id: String,
@@ -201,45 +197,6 @@ impl WorkspaceTools {
         })
     }
 
-    /// Initializes a local git checkpoint repo inside `root` if absent, and commits a snapshot.
-    pub fn create_checkpoint(&self, label: &str) -> Result<CheckpointRef, WorkspaceError> {
-        self.ensure_git_repo()?;
-        git_run(&self.root, &["add", "-A"])?;
-        // Allow empty commit so pre/post turn checkpoints are always paired cleanly.
-        git_run(
-            &self.root,
-            &[
-                "-c",
-                "user.name=Catbot Checkpoint",
-                "-c",
-                "user.email=checkpoint@catbot.local",
-                "commit",
-                "--allow-empty",
-                "-m",
-                label,
-            ],
-        )?;
-        let hash = git_stdout(&self.root, &["rev-parse", "HEAD"])?;
-        Ok(CheckpointRef {
-            commit_hash: hash.trim().to_string(),
-            label: label.to_string(),
-        })
-    }
-
-    /// Restores exact workspace bytes to a prior checkpoint commit.
-    pub fn restore_checkpoint(&self, commit_hash: &str) -> Result<(), WorkspaceError> {
-        git_run(&self.root, &["reset", "--hard", commit_hash])?;
-        git_run(&self.root, &["clean", "-fd"])?;
-        Ok(())
-    }
-
-    fn ensure_git_repo(&self) -> Result<(), WorkspaceError> {
-        if !self.root.join(".git").exists() {
-            git_run(&self.root, &["init", "-q"])?;
-        }
-        Ok(())
-    }
-
     fn require_approval(
         &self,
         action_kind: &str,
@@ -263,26 +220,6 @@ impl WorkspaceTools {
             Err(e) => Err(WorkspaceError::Denied(e.to_string())),
         }
     }
-}
-
-fn git_run(dir: &Path, args: &[&str]) -> Result<(), WorkspaceError> {
-    let out = Command::new("git").args(args).current_dir(dir).output()?;
-    if !out.status.success() {
-        return Err(WorkspaceError::Git(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
-    }
-    Ok(())
-}
-
-fn git_stdout(dir: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
-    let out = Command::new("git").args(args).current_dir(dir).output()?;
-    if !out.status.success() {
-        return Err(WorkspaceError::Git(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 #[cfg(test)]
@@ -335,34 +272,5 @@ mod tests {
             tools.write_file(Path::new("new.txt"), "hi", ApprovalScope::Once),
             Err(WorkspaceError::Denied(_))
         ));
-    }
-
-    #[test]
-    fn git_checkpoint_restores_exact_pre_turn_bytes_on_undo() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("code.rs");
-        std::fs::write(&file, "fn main() { println!(\"v1\"); }\n").unwrap();
-
-        let tools = WorkspaceTools::new(
-            tmp.path().to_path_buf(),
-            "codemonkey".into(),
-            Arc::new(StaticApproval(true)),
-        )
-        .unwrap();
-
-        let pre = tools.create_checkpoint("pre-turn").unwrap();
-        tools
-            .write_file(Path::new("code.rs"), "fn main() { panic!(); }\n", ApprovalScope::Once)
-            .unwrap();
-        tools
-            .write_file(Path::new("extra.tmp"), "garbage", ApprovalScope::Once)
-            .unwrap();
-
-        tools.restore_checkpoint(&pre.commit_hash).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "fn main() { println!(\"v1\"); }\n"
-        );
-        assert!(!tmp.path().join("extra.tmp").exists());
     }
 }

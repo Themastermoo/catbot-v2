@@ -4,6 +4,7 @@
 
 pub mod assembly;
 pub mod home_door;
+pub mod routes;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -139,6 +140,7 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/rpc/v1/board", get(get_board_layout).put(put_board_layout))
         .route("/stream/v1/events", get(event_stream))
+        .merge(routes::home())
         .with_state(host)
         .layer(middleware::from_fn(home_door::guard))
 }
@@ -210,6 +212,7 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/rpc/v1/board", get(get_board_layout).put(put_board_layout))
         .route("/stream/v1/events", get(event_stream))
+        .merge(routes::remote())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&host),
             require_remote_bearer,
@@ -636,12 +639,16 @@ async fn undo_thread_checkpoint(
     State(host): State<Arc<AssembledHost>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let _ = check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized".into()))?;
-    let approval_dyn: Arc<dyn approval_port::ApprovalPort> = host.approval_gate.clone();
-    let restored = host
-        .chat_hub
-        .undo_last_checkpoint(id, approval_dyn)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "restored": restored })))
+    if !host.active_turn_cancels.lock().unwrap().is_empty() {
+        return Err((StatusCode::CONFLICT, "Wait for the bot to finish first.".into()));
+    }
+    let undo = tokio::task::spawn_blocking(move || {
+        host.chat_hub.undo_last_checkpoint(id, &host.home_dir.join("checkpoints"))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "restored": undo.checkpoint, "files": undo.files, "kept": undo.kept })))
 }
 
 async fn list_bot_teams(

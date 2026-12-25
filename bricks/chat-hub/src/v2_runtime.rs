@@ -22,8 +22,9 @@ use skills_runner::SqliteSkillsRunner;
 use team_port::{AgentEnvelope, TeamBusPort};
 use tokio::sync::watch;
 use uuid::Uuid;
-use workspace_tools::{WorkspaceTools, confine_path};
+use workspace_tools::{checkpoints::Checkpoints, confine_path};
 
+use crate::turn_changes::snapshot;
 use crate::{
     BotProfile, BotTurnOutcome, ChatHubError, PendingToolApproval, SqliteChatHub, ToolTraceItem,
     extract_tool_call,
@@ -39,17 +40,6 @@ pub struct FolderAccess {
 
 fn default_read_mode() -> String {
     "read".to_string()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadCheckpoint {
-    pub id: i64,
-    pub thread_id: Uuid,
-    pub bot_id: String,
-    pub workspace_dir: PathBuf,
-    pub before_commit: String,
-    pub after_commit: Option<String>,
-    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -459,13 +449,9 @@ where
         .unwrap_or_else(|| default_workspace_root.join("bots").join(&bot.bot_id));
     let _ = std::fs::create_dir_all(&workspace_dir);
 
-    // Take a pre-turn git checkpoint inside the bot's workspace when possible.
-    let approval_dyn: Arc<dyn ApprovalPort> = approval.clone();
-    let ws_tools = WorkspaceTools::new(workspace_dir.clone(), bot.bot_id.clone(), approval_dyn).ok();
-    let before_commit = ws_tools
-        .as_ref()
-        .and_then(|w| w.create_checkpoint("pre-turn").ok())
-        .map(|c| c.commit_hash);
+    // The folder as it was before the turn, to show and undo what the turn changes.
+    let checkpoints = Checkpoints::new(&default_workspace_root.join("checkpoints"), &workspace_dir).ok();
+    let before = snapshot(checkpoints.clone(), "before a turn").await;
 
     // Persist incoming user message.
     let zero_usage = TokenUsage {
@@ -710,13 +696,8 @@ where
         final_text = format!("[{note}]\n\n{final_text}");
     }
 
-    // Record post-turn git checkpoint if workspace had a pre-turn commit.
-    if let Some(before) = before_commit {
-        let after = ws_tools
-            .as_ref()
-            .and_then(|w| w.create_checkpoint("post-turn").ok())
-            .map(|c| c.commit_hash);
-        let _ = hub.record_checkpoint(thread.thread_id, &bot.bot_id, &workspace_dir, &before, after.as_deref());
+    if let (Some(points), Some(before)) = (checkpoints, before) {
+        let _ = hub.record_turn_changes(thread.thread_id, &bot.bot_id, &workspace_dir, points, before).await;
     }
 
     let reply = hub.append_message(
