@@ -18,3 +18,13 @@ pub fn home() -> Router<Arc<AssembledHost>> {
 pub fn remote() -> Router<Arc<AssembledHost>> {
     chat::remote().merge(engines::remote()).merge(team::remote()).merge(tools::remote())
 }
+
+/// Served at the remote door without a device's key: each route checks a key of its own.
+pub fn public() -> Router<Arc<AssembledHost>> {
+    team::public()
+}
+
+/// Served at the remote door without a key: published pages, which anyone with the link may see.
+pub fn remote_open() -> Router<Arc<AssembledHost>> {
+    tools::remote_open()
+}

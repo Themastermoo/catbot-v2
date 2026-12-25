@@ -151,6 +151,16 @@ impl SqliteChatHub {
         Ok(())
     }
 
+    /// The AI ended without a conversation that can go on: its next turn starts a new one.
+    pub(crate) fn forget_session(&self, thread_id: Uuid, engine_id: &str) -> Result<(), ChatHubError> {
+        self.ledger
+            .lock()
+            .unwrap()
+            .connection()
+            .execute("DELETE FROM chat_sessions WHERE thread_id = ?1 AND engine_id = ?2", params![thread_id.to_string(), engine_id])?;
+        Ok(())
+    }
+
     // ---- the summary, and how full the chat is ----
 
     /// The chat's summary and the last message it covers.

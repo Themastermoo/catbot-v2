@@ -1,0 +1,21 @@
+[package]
+name = "team-runner"
+description = "Runs the hand-offs between bots: a queue with a cap for each bot, reports back to the bot that asked, limits, stop and steer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+crew-port = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+team-port = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+agent-team = { workspace = true }
+crew-port = { workspace = true, features = ["stand-in"] }
+sql-ledger = { workspace = true }

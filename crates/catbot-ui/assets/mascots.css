@@ -1,6 +1,6 @@
 /* Life for Catbot's bot pictures: body motion, blinking, glancing and pointer-following.
  *
- * The motion approach and its numbers are after OpenMausBot's mascot-motion.ts (MOTION,
+ * The motion approach and its numbers are after mascot-motion.ts (MOTION,
  * bodyTransform), CursorAvatar.tsx (BLINK, blinkScale) and Avatar.tsx (POINTER_GAZE):
  * Apache-2.0, see NOTICE. The cats themselves are Catbot's own art (src/mascots.rs).
  *

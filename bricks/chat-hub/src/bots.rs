@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{ChatHubError, SqliteChatHub, parse_dt};
 
@@ -78,6 +79,9 @@ pub struct BotProfile {
     /// "Memory per chat" for a model on this computer, in tokens. None: Catbot's own size.
     #[serde(default)]
     pub context_tokens: Option<u32>,
+    /// The person's own picture for it, on the Asset Bus. None: the drawn `mark`.
+    #[serde(default)]
+    pub picture: Option<Uuid>,
     pub source: String,
     pub updated_at: DateTime<Utc>,
 }
@@ -168,6 +172,7 @@ impl SqliteChatHub {
                 backups: Vec::new(),
                 v2_customized: false,
                 context_tokens: None,
+                picture: None,
                 source: "v2-default".into(),
                 updated_at: Utc::now(),
             })?;
@@ -196,8 +201,8 @@ impl SqliteChatHub {
                  (bot_id, name, title, instructions, default_slot_id, color, mark,
                   engine_id, model, effort, approval_mode, workspace_dir,
                   extra_folders_json, codex_access, backups_json, v2_customized,
-                  source, updated_at, context_tokens)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, NULLIF(?19, 0))
+                  source, updated_at, context_tokens, picture_asset)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, NULLIF(?19, 0), ?20)
                  ON CONFLICT(bot_id) DO UPDATE SET
                    name = excluded.name,
                    title = excluded.title,
@@ -216,6 +221,7 @@ impl SqliteChatHub {
                    v2_customized = excluded.v2_customized,
                    context_tokens = CASE WHEN ?19 IS NULL THEN bot_profiles.context_tokens ELSE excluded.context_tokens END,
                    source = excluded.source,
+                   picture_asset = excluded.picture_asset,
                    updated_at = excluded.updated_at",
                 params![
                     bot.bot_id,
@@ -237,7 +243,8 @@ impl SqliteChatHub {
                     bot.source,
                     bot.updated_at.to_rfc3339(),
                     // None keeps what is set; 0 clears it.
-                    bot.context_tokens
+                    bot.context_tokens,
+                    bot.picture.map(|p| p.to_string())
                 ],
             )?;
         }
@@ -259,7 +266,7 @@ impl SqliteChatHub {
                     (SELECT m.team_id FROM bot_team_members m WHERE m.bot_id = b.bot_id LIMIT 1) AS team_id,
                     b.engine_id, b.model, b.effort, b.approval_mode, b.workspace_dir,
                     b.extra_folders_json, b.codex_access, b.backups_json, b.v2_customized,
-                    b.source, b.updated_at, b.context_tokens
+                    b.source, b.updated_at, b.context_tokens, b.picture_asset
              FROM bot_profiles b ORDER BY b.name COLLATE NOCASE ASC",
         )?;
         let rows = stmt.query_map([], map_bot_row)?;
@@ -279,7 +286,7 @@ impl SqliteChatHub {
                         (SELECT m.team_id FROM bot_team_members m WHERE m.bot_id = b.bot_id LIMIT 1) AS team_id,
                         b.engine_id, b.model, b.effort, b.approval_mode, b.workspace_dir,
                         b.extra_folders_json, b.codex_access, b.backups_json, b.v2_customized,
-                        b.source, b.updated_at, b.context_tokens
+                        b.source, b.updated_at, b.context_tokens, b.picture_asset
                  FROM bot_profiles b WHERE b.bot_id = ?1",
                 params![bot_id],
                 map_bot_row,
@@ -411,6 +418,7 @@ fn map_bot_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotProfile> {
         backups: serde_json::from_str(&backups_raw).unwrap_or_default(),
         v2_customized: r.get::<_, i64>(16)? != 0,
         context_tokens: r.get(19)?,
+        picture: r.get::<_, Option<String>>(20)?.and_then(|p| Uuid::parse_str(&p).ok()),
         source: r.get(17)?,
         updated_at: parse_dt(&r.get::<_, String>(18)?),
     })

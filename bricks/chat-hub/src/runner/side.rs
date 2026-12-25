@@ -25,6 +25,8 @@ pub(crate) struct Asked<'a> {
     pub bot: &'a BotProfile,
     pub engine_id: &'a str,
     pub model: &'a str,
+    /// Small work, for the AI's small model where it has one.
+    pub small: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -42,7 +44,7 @@ pub struct ContextView {
 impl TurnRunner {
     /// Asks an AI one thing, with nothing in its reach.
     pub(crate) async fn ask_bare(&self, asked: &Asked<'_>, system: String, messages: Vec<EngineMessage>, patience: Duration) -> Result<String, String> {
-        let Asked { bot, engine_id, model } = *asked;
+        let Asked { bot, engine_id, model, small } = *asked;
         let traits = self.links.engine.traits(engine_id);
         if !traits.answers_bare {
             return Err(format!("{} can't be asked without its tools", traits.name));
@@ -51,7 +53,8 @@ impl TurnRunner {
         let nowhere = self.settings.home.join("one-off");
         std::fs::create_dir_all(&nowhere).map_err(|e| e.to_string())?;
         let mut turn = EngineTurn::new(Uuid::new_v4(), &bot.bot_id, nowhere);
-        turn.model = model.into();
+        turn.model = traits.small_model.clone().filter(|_| small).unwrap_or_else(|| model.into());
+        turn.bare = true;
         turn.mode = ApprovalMode::Plan;
         turn.instructions = system;
         turn.messages = messages;
@@ -69,9 +72,18 @@ impl TurnRunner {
         if text.is_empty() { Err(format!("{} wrote nothing", traits.name)) } else { Ok(text) }
     }
 
+    /// One question from another brick, counted as this bot's: no tools, no files, no fallback.
+    pub async fn ask_once(&self, bot_id: &str, engine_id: &str, system: &str, question: &str, patience: Duration) -> Result<String, String> {
+        let bot = self.hub.get_bot(bot_id).map_err(|e| e.to_string())?;
+        let model = self.model_for(&bot, engine_id, None);
+        let asked = Asked { bot: &bot, engine_id, model: &model, small: false };
+        self.ask_bare(&asked, system.into(), vec![EngineMessage::user(question)], patience).await
+    }
+
     /// A better name than the first words, after a new chat's first turn.
     pub(crate) async fn name_chat(&self, turn: &QueuedTurn) {
-        let (Ok(bot), Ok(messages)) = (self.hub.get_bot(&turn.bot_id), self.hub.list_messages(turn.thread_id, 3)) else { return };
+        let (Ok(bot), Ok(mut messages)) = (self.hub.get_bot(&turn.bot_id), self.hub.list_messages(turn.thread_id, 20)) else { return };
+        messages.retain(|m| m.role != "note");
         let [first, _] = &messages[..] else { return };
         if first.role != "user" || first.content.trim().is_empty() {
             return;
@@ -83,7 +95,7 @@ impl TurnRunner {
         let engine_id = turn.engine_id.clone().unwrap_or_else(|| bot.engine_id.clone());
         let model = self.model_for(&bot, &engine_id, turn.model.as_deref());
         let ask = vec![EngineMessage::user(titles::prompt(&first.content))];
-        let said = self.ask_bare(&Asked { bot: &bot, engine_id: &engine_id, model: &model }, titles::NAMER.into(), ask, Duration::from_secs(60)).await;
+        let said = self.ask_bare(&Asked { bot: &bot, engine_id: &engine_id, model: &model, small: true }, titles::NAMER.into(), ask, Duration::from_secs(60)).await;
         if let Some(name) = said.ok().and_then(|s| titles::clean(&s))
             && self.hub.auto_name(turn.thread_id, &name).unwrap_or(false)
         {
@@ -98,7 +110,8 @@ impl TurnRunner {
         let traits = self.links.engine.traits(&bot.engine_id);
         let summary = self.hub.summary(thread_id)?;
         let after = summary.as_ref().map_or(0, |(_, through)| *through);
-        let messages = self.hub.messages_after(thread_id, after, 200)?;
+        let mut messages = self.hub.messages_after(thread_id, after, 200)?;
+        messages.retain(|m| m.role != "note");
         // About four characters a token.
         let guess = |bytes: usize| (bytes / 4) as u64;
         let ctx = self.context_for(&bot, thread_id, Uuid::nil());
@@ -170,7 +183,9 @@ impl TurnRunner {
         if messages.is_empty() {
             return Err("there is nothing new to summarise".into());
         }
-        if !traits.answers_bare {
+        // A program that can shorten the conversation it keeps knows more of it than Catbot does.
+        let kept = traits.compacts_itself && self.hub.session(thread_id, &bot.engine_id).map_err(wrong)?.is_some();
+        if kept || !traits.answers_bare {
             return self.compact_by_program(bot, &traits.name, traits.compacts_itself, thread_id, &model).await;
         }
         let end = if messages.len() > KEPT_WHOLE + 2 { messages.len() - KEPT_WHOLE } else { messages.len() };
@@ -185,7 +200,7 @@ impl TurnRunner {
         }
         older.extend(messages[..end].iter().map(|m| json!({ "role": m.role, "content": m.content })));
         let fit = Fit::new(u64::from(self.window_for(bot, &traits).unwrap_or(super::turn::CLOUD_WINDOW)));
-        let summary = self.summarise(&Asked { bot, engine_id: &bot.engine_id, model: &model }, &fit, &older, (fit.window / 8).clamp(256, 2048)).await?;
+        let summary = self.summarise(&Asked { bot, engine_id: &bot.engine_id, model: &model, small: true }, &fit, &older, (fit.window / 8).clamp(256, 2048)).await?;
         self.hub.save_summary(thread_id, &summary, through).map_err(wrong)?;
         Ok(format!("Compacted: {} carries on from a summary of the older part of this chat.", bot.name))
     }

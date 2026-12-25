@@ -12,16 +12,15 @@ use app_connectors::SqliteAppConnectors;
 use approval_gate::SqliteApprovalGate;
 use approval_port::ApprovalPort;
 use asset_bus::AssetBusPort;
-use automation_hub::AutomationHub;
 use catbot_foundation::{Brick, BrickManifest, EventBus, Foundation, FoundationError, FoundationEvent, HostConfig};
 use chat_hub::{RunnerLinks, RunnerSettings, SqliteChatHub, TurnRunner, TurnRunnerHandle};
-use cloud_drivers::CloudProviderConfig;
 use computer_drive::ComputerDriveCoordinator;
 use connector_host::ConnectorHost;
 use drive_targets::{
     DockerSandboxConfig, DockerVirtualDesktopTarget, DriveFrameBuffer, KdeWaylandLiveTarget,
 };
-use engine_hub::EngineHub;
+use engine_hub::{EngineHub, Homes, HubParts};
+use engine_usage::EngineUsageBook;
 use gpu_lease::{GpuDevice, GpuLeasePort, InMemoryGpuBroker, discover_local_gpus};
 use infer_port::InferencePort;
 use local_infer::LocalInferEngine;
@@ -42,13 +41,19 @@ use voice_engine::{
 };
 
 use crate::bot_access::BotAccess;
-use crate::bot_tools::{AppTools, OsTools, WorkTools};
-use crate::chat_link::{ChatLink, DeskLink};
+use crate::bot_tools::{OsTools, WorkTools};
+use crate::chat_link::{ChatLink, DeskLink, pictures_for_the_door};
 use crate::engine_link::EngineLink;
+/// The first call in every `main` that boots this host. True: this process was only the helper that
+/// carries an AI program's questions, and is done. Without it, account programs can't ask.
+pub use engine_bridge::run_if_asked as run_helper_if_asked;
+use crate::mail_watch::{self, MailWatch};
+use crate::team_desk::{TeamDesk, TeamParts};
+use crate::team_links::HostSteer;
+use crate::tool_wiring::{Around, ToolBricks, pictures::ClaudeOnce};
 
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
 const BOARD_LAYOUT_SETTING_KEY: &str = "ui.board_layout_2d";
-const CLOUD_SLOTS_SETTING_KEY: &str = "cloud.provider_slots";
 const CHIEF_BOT_SETTING_KEY: &str = "ui.chief_bot_id";
 
 struct LedgerBrick;
@@ -278,7 +283,7 @@ impl Brick for AutomationHubBrick {
                 automation_hub::HUB_CONTRACT.into(),
                 automation_hub::CHANNELS_CONTRACT.into(),
             ],
-            requires: vec![sql_ledger::CONTRACT.into(), team_port::ENVELOPE_CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into(), crew_port::JOB_CONTRACT.into()],
         }
     }
 }
@@ -290,12 +295,8 @@ impl Brick for AppConnectorsBrick {
             id: "app-connectors".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             required: false,
-            provides: vec![
-                app_connectors::MCP_CONTRACT.into(),
-                app_connectors::PAGES_CONTRACT.into(),
-                app_connectors::EMAIL_CONTRACT.into(),
-            ],
-            requires: vec![sql_ledger::CONTRACT.into(), approval_port::CONTRACT.into()],
+            provides: vec![app_connectors::PAGES_CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
         }
     }
 }
@@ -367,6 +368,19 @@ impl Brick for EngineHubBrick {
     }
 }
 
+struct EngineUsageBrick;
+impl Brick for EngineUsageBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "engine-usage".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![engine_usage::CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
 struct OsBridgeBrick;
 impl Brick for OsBridgeBrick {
     fn manifest(&self) -> BrickManifest {
@@ -399,6 +413,111 @@ impl Brick for PlainBrick {
     }
 }
 
+// Teamwork and automation: assembled in `team_desk.rs`.
+struct TeamRunnerBrick;
+impl Brick for TeamRunnerBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "team-runner".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![team_runner::CONTRACT.into()],
+            requires: vec![team_port::ENVELOPE_CONTRACT.into()],
+        }
+    }
+}
+
+struct JobRunsBrick;
+impl Brick for JobRunsBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "job-runs".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![crew_port::JOB_CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct SchedulesBrick;
+impl Brick for SchedulesBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "schedules".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![schedules::JOBS_CONTRACT.into(), schedules::MESSAGES_CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into(), crew_port::JOB_CONTRACT.into()],
+        }
+    }
+}
+
+struct InboxBrick;
+impl Brick for InboxBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "inbox".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![inbox::CONTRACT.into(), crew_port::NEWS_CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct TaskBoardBrick;
+impl Brick for TaskBoardBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "task-board".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![task_board::CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct BurstBrick;
+impl Brick for BurstBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "burst".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![burst::CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct ReviewCheckBrick;
+impl Brick for ReviewCheckBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "review-check".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![review_check::CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into()],
+        }
+    }
+}
+
+struct ChiefBrick;
+impl Brick for ChiefBrick {
+    fn manifest(&self) -> BrickManifest {
+        BrickManifest {
+            id: "chief".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            required: false,
+            provides: vec![chief::CONTRACT.into()],
+            requires: vec![sql_ledger::CONTRACT.into(), crew_port::JOB_CONTRACT.into()],
+        }
+    }
+}
+
 /// Fully assembled headless Catbot V2 runtime.
 pub struct AssembledHost {
     pub foundation: Mutex<Foundation>,
@@ -407,6 +526,8 @@ pub struct AssembledHost {
     pub gpu_broker: Arc<dyn GpuLeasePort>,
     pub local_infer: Arc<LocalInferEngine>,
     pub engine_hub: Arc<EngineHub>,
+    /// None when its table couldn't be opened: AIs still answer, and nothing is counted.
+    pub engine_usage: Option<Arc<EngineUsageBook>>,
     pub os_bridge: Arc<OsBridge>,
     pub approval_desk: Arc<ApprovalDesk>,
     /// Every brick's tools for bots. A brick puts its own here at the start.
@@ -417,6 +538,10 @@ pub struct AssembledHost {
     chat_link: Arc<ChatLink>,
     bus: EventBus,
     listen_addr: std::net::SocketAddr,
+    /// When Ollama was last asked for its models.
+    models_looked: tokio::sync::Mutex<Option<std::time::Instant>>,
+    /// A check or a test: it asks an Ollama only at an address it was given.
+    in_memory: bool,
     closing: Arc<std::sync::atomic::AtomicBool>,
     pub home_dir: PathBuf,
     pub memory_index: Arc<SqliteMemoryIndex>,
@@ -429,17 +554,17 @@ pub struct AssembledHost {
     pub chat_hub: Arc<SqliteChatHub>,
     pub voice_paths: VoicePaths,
     pub voice_engine: Arc<VoiceEngineCoordinator>,
-    pub automation_hub: Arc<AutomationHub>,
+    pub team: Arc<TeamDesk>,
     pub app_connectors: Arc<SqliteAppConnectors>,
+    pub tools: ToolBricks,
     pub kde_target: Arc<KdeWaylandLiveTarget>,
     pub drive_frame_buffer: Mutex<DriveFrameBuffer>,
-    pub cloud_slots: Mutex<Vec<CloudProviderConfig>>,
     pub http_client: reqwest::Client,
     pub studio_endpoint: Mutex<String>,
     pub studio_key: Mutex<Option<String>>,
     pub projects_dir: PathBuf,
     pub layout: Mutex<WorkspaceLayout>,
-    pub chief_bot_id: Mutex<Option<String>>,
+    pub chief_bot_id: Arc<Mutex<Option<String>>>,
 }
 
 impl AssembledHost {
@@ -508,12 +633,20 @@ impl AssembledHost {
                 let _ = chat_hub.import_v1_bots(&v1_db);
             }
         }
-        let automation_hub = Arc::new(AutomationHub::new(Arc::clone(&ledger))?);
         let app_connectors = Arc::new(SqliteAppConnectors::new(
             Arc::clone(&ledger),
-            Arc::clone(&approval_port),
             config.home_dir.join("pages"),
         )?);
+        let tools = ToolBricks::build(Around {
+            ledger: &ledger,
+            home_dir: &config.home_dir,
+            pages: &app_connectors,
+            skills: &skills_runner,
+            gpus: &gpu_broker,
+            assets: &connector_host,
+            events: foundation.registry.event_bus().clone(),
+            outside: !in_memory,
+        });
         let voice_paths = VoicePaths::default_user_dir();
         {
             let mut guard = ledger.lock().unwrap();
@@ -546,14 +679,6 @@ impl AssembledHost {
         let _ = DockerVirtualDesktopTarget::new(DockerSandboxConfig::default());
         let kde_target = Arc::new(KdeWaylandLiveTarget::new());
         let drive_frame_buffer = Mutex::new(DriveFrameBuffer::new(16));
-        let cloud_slots = ledger
-            .lock()
-            .unwrap()
-            .get_setting(CLOUD_SLOTS_SETTING_KEY)
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str::<Vec<CloudProviderConfig>>(&s).ok())
-            .unwrap_or_default();
         let http_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
             .build()?;
@@ -614,34 +739,65 @@ impl AssembledHost {
             }
         };
 
-        let engine_hub = Arc::new(EngineHub::new(config.home_dir.clone()));
+        // In memory it is a check or a test: it leaves the person's own AI programs and sign-ins alone.
+        let engine_hub = Arc::new(if in_memory {
+            EngineHub::with(HubParts::at(Homes::at(&config.home_dir, &config.home_dir)))
+        } else {
+            EngineHub::new(config.home_dir.clone())
+        });
+        let engine_usage = EngineUsageBook::new(Arc::clone(&ledger)).ok().map(Arc::new);
+        if let Some(book) = &engine_usage {
+            engine_hub.set_usage_sink(book.clone());
+        }
         let os_bridge = Arc::new(OsBridge::new(Arc::clone(&approval_port)));
+        let chief_bot_id = Arc::new(Mutex::new(chief_bot_id));
+        let team = Arc::new(TeamDesk::new(TeamParts {
+            ledger: Arc::clone(&ledger),
+            bus: foundation.registry.event_bus().clone(),
+            agent_team: Arc::clone(&agent_team),
+            chat_hub: Arc::clone(&chat_hub),
+            engine_hub: Arc::clone(&engine_hub),
+            chief_bot_id: Arc::clone(&chief_bot_id),
+        }));
         let home_dir = config.home_dir.clone();
 
         // Chat: questions, tools and turns.
         let bus = foundation.registry.event_bus().clone();
-        let approval_desk = Arc::new(ApprovalDesk::new(approval_gate.clone(), Arc::new(DeskLink(bus.clone()))));
+        let own_door = format!(":{}", config.listen_addr.port());
+        let named = own_door.clone();
+        // The person sees each email before it goes. And a call to Catbot's own door could answer a
+        // question or change a setting. No rule and no earlier yes stands for these.
+        let approval_desk = Arc::new(
+            ApprovalDesk::new(approval_gate.clone(), Arc::new(DeskLink(bus.clone())))
+                .showing_each_time(Box::new(move |a| a.action_kind.starts_with("email.send:") || a.detail.contains(&named))),
+        );
         let asks: Arc<dyn ApprovalAskPort> = approval_desk.clone();
         let bot_access = Arc::new(BotAccess {
             hub: chat_hub.clone(),
             projects: project_hub.clone(),
             home: config.home_dir.clone(),
+            own_door: own_door.clone(),
             codex: config.codex_vault.clone(),
             vault: memory_vault,
         });
         let tool_shelf = Arc::new(ToolShelf::new());
         tool_shelf.add(Arc::new(workspace_tools::WorkspaceToolProvider::new(bot_access.clone(), asks.clone())));
         tool_shelf.add(Arc::new(memory_index::MemoryToolProvider::new(memory_index.clone(), bot_access.clone())));
-        tool_shelf.add(Arc::new(OsTools { bridge: os_bridge.clone(), asks: asks.clone() }));
-        tool_shelf.add(Arc::new(WorkTools { access: bot_access.clone(), team: agent_team.clone() }));
-        tool_shelf.add(Arc::new(AppTools { apps: app_connectors.clone(), skills: skills_runner.clone(), asks: asks.clone(), http: http_client.clone() }));
-        let tool_door = Arc::new(ToolDoor::new(tool_shelf.clone()));
+        tool_shelf.add(Arc::new(OsTools { bridge: os_bridge.clone(), asks: asks.clone(), own_door }));
+        tool_shelf.add(Arc::new(WorkTools { access: bot_access.clone() }));
+        tools.ask.connect(asks.clone());
+        for provider in tools.providers().into_iter().chain(team.tool_providers()) {
+            tool_shelf.add(provider);
+        }
+        let tool_door = Arc::new(ToolDoor::new(tool_shelf.clone()).with_pictures(pictures_for_the_door(connector_host.clone(), bot_access.clone())));
         let chat_link = Arc::new(ChatLink {
             bus: bus.clone(),
             access: bot_access.clone(),
             assets: connector_host.clone(),
             desk: approval_desk.clone(),
             door: tool_door.clone(),
+            skills: tools.skills.library.clone(),
+            team: Arc::downgrade(&team),
             address: std::sync::OnceLock::new(),
         });
         let turn_runner = TurnRunner::new(
@@ -655,6 +811,16 @@ impl AssembledHost {
             },
             RunnerSettings::new(config.home_dir.clone()),
         );
+        team.watch(&turn_runner);
+        let (hub, chief) = (chat_hub.clone(), chief_bot_id.clone());
+        tools.svg.connect(Arc::new(ClaudeOnce {
+            engines: engine_hub.clone(),
+            runner: turn_runner.clone(),
+            bot: Box::new(move || {
+                let chosen = chief.lock().unwrap().clone();
+                chosen.or_else(|| hub.list_bots().ok()?.first().map(|b| b.bot_id.clone()))
+            }),
+        }));
         let runner_port: Arc<dyn TurnRunnerPort> = Arc::new(TurnRunnerHandle(turn_runner.clone()));
         foundation.services.insert(asks);
         foundation.services.insert(runner_port);
@@ -687,9 +853,13 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(RemoteDoorBrick))?;
         foundation.registry.register(Arc::new(ChatHubBrick))?;
         foundation.registry.register(Arc::new(EngineHubBrick))?;
+        foundation.registry.register(Arc::new(EngineUsageBrick))?;
         foundation.registry.register(Arc::new(OsBridgeBrick))?;
         foundation.registry.register(Arc::new(AutomationHubBrick))?;
         foundation.registry.register(Arc::new(AppConnectorsBrick))?;
+        for brick in tools.bricks() {
+            foundation.registry.register(brick)?;
+        }
         foundation.registry.register(Arc::new(ConnectorHostBrick))?;
         foundation.registry.register(Arc::new(ArtifactStageBrick))?;
         foundation.registry.register(Arc::new(PlainBrick {
@@ -703,6 +873,14 @@ impl AssembledHost {
             requires: &[],
         }))?;
         foundation.registry.register(Arc::new(PlainBrick { id: "context-fit", provides: &[], requires: &[] }))?;
+        foundation.registry.register(Arc::new(TeamRunnerBrick))?;
+        foundation.registry.register(Arc::new(JobRunsBrick))?;
+        foundation.registry.register(Arc::new(SchedulesBrick))?;
+        foundation.registry.register(Arc::new(InboxBrick))?;
+        foundation.registry.register(Arc::new(TaskBoardBrick))?;
+        foundation.registry.register(Arc::new(BurstBrick))?;
+        foundation.registry.register(Arc::new(ReviewCheckBrick))?;
+        foundation.registry.register(Arc::new(ChiefBrick))?;
         foundation.boot()?;
 
         Ok(Arc::new(Self {
@@ -712,6 +890,7 @@ impl AssembledHost {
             gpu_broker,
             local_infer,
             engine_hub,
+            engine_usage,
             os_bridge,
             approval_desk,
             tool_shelf,
@@ -721,6 +900,8 @@ impl AssembledHost {
             chat_link,
             bus,
             listen_addr: config.listen_addr,
+            models_looked: tokio::sync::Mutex::new(None),
+            in_memory,
             closing: Arc::default(),
             home_dir,
             memory_index,
@@ -733,17 +914,17 @@ impl AssembledHost {
             chat_hub,
             voice_paths,
             voice_engine,
-            automation_hub,
+            team,
             app_connectors,
+            tools,
             kde_target,
             drive_frame_buffer,
-            cloud_slots: Mutex::new(cloud_slots),
             http_client,
             studio_endpoint: Mutex::new(studio_endpoint),
             studio_key: Mutex::new(studio_key),
             projects_dir,
             layout: Mutex::new(layout),
-            chief_bot_id: Mutex::new(chief_bot_id),
+            chief_bot_id,
         }))
     }
 
@@ -777,22 +958,6 @@ impl AssembledHost {
             .map_err(|e| e.to_string())
     }
 
-    pub fn save_cloud_slot(&self, cfg: CloudProviderConfig) -> Result<Vec<CloudProviderConfig>, String> {
-        cfg.validate().map_err(|e| e.to_string())?;
-        let mut guard = self.cloud_slots.lock().unwrap();
-        guard.retain(|c| c.slot_id != cfg.slot_id);
-        guard.push(cfg);
-        let list = guard.clone();
-        drop(guard);
-        let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
-        self.ledger
-            .lock()
-            .unwrap()
-            .set_setting(CLOUD_SLOTS_SETTING_KEY, &json)
-            .map_err(|e| e.to_string())?;
-        Ok(list)
-    }
-
     pub fn get_chief_bot_id(&self) -> Option<String> {
         self.chief_bot_id.lock().unwrap().clone()
     }
@@ -820,12 +985,65 @@ impl AssembledHost {
         self.bus.publish(FoundationEvent { topic: topic.into(), source_brick: source_brick.into(), payload });
     }
 
-    /// Once the home door listens: goes on with what waited, and keeps the notes' index fresh.
-    pub fn start_chat(self: &Arc<Self>) {
+    /// Once the home door listens: connects chat and the team, goes on with what waited, and
+    /// starts the work that comes round again. Call it once, inside the runtime.
+    pub fn start(self: &Arc<Self>) {
         let _ = self.chat_link.address.set(format!("http://{}", self.listen_addr));
-        if let Err(e) = self.turn_runner.resume() {
-            eprintln!("catbot: the waiting messages could not be read ({e})");
+        let runner = self.turn_runner.clone();
+        self.team.connect(Arc::new(TurnRunnerHandle(runner.clone())), self.approval_desk.clone(), Some(Arc::new(HostSteer(runner.clone()))));
+        self.team.start_with(|| {
+            for ask in self.approval_desk.open() {
+                self.publish("ask.opened", "approval-desk", serde_json::json!({ "ask": ask }));
+            }
+            if let Err(e) = runner.resume() {
+                eprintln!("catbot: the waiting messages could not be read ({e})");
+            }
+        });
+        self.watch_mail();
+        self.keep_notes_indexed();
+    }
+
+    /// Asks Ollama which models it has, so that the list is right when a page shows it: Ollama can
+    /// start after Catbot, and models come and go. At most every ten seconds.
+    pub async fn look_for_local_models(&self) {
+        const USUAL: &str = "http://127.0.0.1:11434";
+        let Ok(ollama) = self.engine_hub.describe_engine("ollama", &[]) else { return };
+        let at = ollama.base_url.trim_end_matches('/').trim_end_matches("/v1").to_string();
+        if self.in_memory && at == USUAL {
+            return;
         }
+        let mut looked = self.models_looked.lock().await;
+        if looked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
+            return;
+        }
+        // An Ollama that is off is no problem to report here: its row says that it isn't ready.
+        let _ = self.local_infer.discover_ollama_slots(&at).await;
+        *looked = Some(std::time::Instant::now());
+    }
+
+    fn watch_mail(&self) {
+        let Some(watch) = self.mail_watch() else { return };
+        let closing = self.closing.clone();
+        tokio::spawn(async move {
+            while !closing.load(std::sync::atomic::Ordering::SeqCst) {
+                watch.look().await;
+                tokio::time::sleep(mail_watch::EVERY).await;
+            }
+        });
+    }
+
+    /// None when the mailboxes or the triggers are off.
+    pub fn mail_watch(&self) -> Option<MailWatch> {
+        Some(MailWatch {
+            mail: self.tools.mail.clone()?,
+            triggers: self.team.triggers.clone()?,
+            news: self.team.inbox.clone().map(|i| i as Arc<dyn crew_port::NewsPort>),
+            ledger: self.ledger.clone(),
+            failed: Mutex::default(),
+        })
+    }
+
+    fn keep_notes_indexed(&self) {
         let (index, closing) = (self.memory_index.clone(), self.closing.clone());
         std::thread::spawn(move || {
             while !closing.load(std::sync::atomic::Ordering::SeqCst) {
@@ -874,6 +1092,7 @@ impl AssembledHost {
     }
 
     pub fn shutdown(&self) -> Result<(), FoundationError> {
+        self.team.shut_down();
         self.foundation.lock().unwrap().shutdown()
     }
 }

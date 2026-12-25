@@ -12,6 +12,13 @@ use super::TurnView;
 use crate::links::ChatHost;
 use crate::threads::ToolTraceItem;
 
+/// A turn on this computer can run for days, so what is kept of it has limits: the newest steps, the
+/// newest thinking, and the first and the newest notices. The events themselves go out whole.
+const MOST_TOOLS: usize = 1_000;
+const MOST_THINKING: usize = 200_000;
+const MOST_NOTICES: usize = 100;
+const MOST_ARG: usize = 2_000;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveTool {
     pub call_id: String,
@@ -63,6 +70,7 @@ impl Live {
             text: state.text.clone(),
             thinking: state.thinking.clone(),
             tools: state.tools.clone(),
+            notices: state.notices.clone(),
         }
     }
 
@@ -72,11 +80,6 @@ impl Live {
 
     pub fn text_len(&self) -> usize {
         self.state().text.len()
-    }
-
-    /// The words since a place in the text.
-    pub fn text_from(&self, at: usize) -> String {
-        self.state().text.get(at..).unwrap_or_default().to_string()
     }
 
     /// The next words are a new paragraph.
@@ -111,28 +114,60 @@ impl Live {
     }
 }
 
+/// The arguments with long texts cut: a file that was written is on the disk already.
+fn clipped(args: &Value) -> Value {
+    match args {
+        Value::String(text) if text.len() > MOST_ARG => {
+            let short: String = text.chars().take(MOST_ARG).collect();
+            json!(format!("{short}… ({} bytes)", text.len()))
+        }
+        Value::Object(all) => all.iter().map(|(k, v)| (k.clone(), clipped(v))).collect(),
+        Value::Array(all) => all.iter().map(clipped).collect(),
+        other => other.clone(),
+    }
+}
+
 impl TurnObserver for Live {
     fn on_event(&self, event: TurnEvent) {
         // The lock is held while the event goes out, so events leave in the order of their numbers.
         let mut state = self.state();
         match &event {
             TurnEvent::Text { delta } => state.text.push_str(delta),
-            TurnEvent::Thinking { delta } => state.thinking.push_str(delta),
-            TurnEvent::ToolStarted { call_id, tool, summary, args } => state.tools.push(LiveTool {
-                call_id: call_id.clone(),
-                tool: tool.clone(),
-                summary: summary.clone(),
-                args: args.clone(),
-                state: "running",
-                preview: String::new(),
-            }),
+            TurnEvent::Thinking { delta } => {
+                state.thinking.push_str(delta);
+                if state.thinking.len() > MOST_THINKING {
+                    let mut cut = state.thinking.len() - MOST_THINKING / 2;
+                    while !state.thinking.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    state.thinking.drain(..cut);
+                }
+            }
+            TurnEvent::ToolStarted { call_id, tool, summary, args } => {
+                if state.tools.len() >= MOST_TOOLS {
+                    state.tools.remove(0);
+                }
+                state.tools.push(LiveTool {
+                    call_id: call_id.clone(),
+                    tool: tool.clone(),
+                    summary: summary.clone(),
+                    args: clipped(args),
+                    state: "running",
+                    preview: String::new(),
+                });
+            }
             TurnEvent::ToolFinished { call_id, ok, preview } => {
                 if let Some(tool) = state.tools.iter_mut().rev().find(|t| t.call_id == *call_id) {
                     tool.state = if *ok { "ok" } else { "failed" };
                     tool.preview = preview.clone();
                 }
             }
-            TurnEvent::Notice { text } => state.notices.push(text.clone()),
+            TurnEvent::Notice { text } => {
+                if state.notices.len() >= MOST_NOTICES {
+                    state.notices.remove(MOST_NOTICES / 2);
+                }
+                state.notices.push(text.clone());
+            }
             TurnEvent::Usage { .. } => {}
         }
         state.seq += 1;

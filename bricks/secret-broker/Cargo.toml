@@ -1,0 +1,22 @@
+[package]
+name = "secret-broker"
+description = "Secrets from 1Password, handed into a command or file unseen (secrets.broker/v1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+keys-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

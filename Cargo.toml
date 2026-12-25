@@ -8,6 +8,16 @@ members = [
     "bricks/gpu-lease",
     "bricks/team-port",
     "bricks/turn-port",
+    "bricks/keys-port",
+    "bricks/key-box",
+    "bricks/mcp-client",
+    "bricks/composio-client",
+    "bricks/email-box",
+    "bricks/comfy-client",
+    "bricks/picture-maker",
+    "bricks/secret-broker",
+    "bricks/bot-computers",
+    "bricks/blender-link",
     "bricks/agent-team",
     "bricks/approval-port",
     "bricks/approval-gate",
@@ -29,13 +39,31 @@ members = [
     "bricks/computer-drive",
     "bricks/drive-targets",
     "bricks/remote-door",
-    "bricks/cloud-drivers",
     "bricks/chat-hub",
     "bricks/automation-hub",
     "bricks/app-connectors",
     "bricks/engine-hub",
     "bricks/engine-port",
+    "bricks/engine-kit",
+    "bricks/engine-api",
+    "bricks/engine-bridge",
+    "bricks/engine-claude",
+    "bricks/engine-codex",
+    "bricks/engine-acp",
+    "bricks/engine-pi",
+    "bricks/engine-setup",
+    "bricks/engine-usage",
     "bricks/os-bridge",
+    # Teamwork and automation
+    "bricks/crew-port",
+    "bricks/team-runner",
+    "bricks/job-runs",
+    "bricks/inbox",
+    "bricks/schedules",
+    "bricks/burst",
+    "bricks/task-board",
+    "bricks/review-check",
+    "bricks/chief",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -76,6 +104,17 @@ local-infer = { path = "bricks/local-infer" }
 gpu-lease = { path = "bricks/gpu-lease" }
 team-port = { path = "bricks/team-port" }
 turn-port = { path = "bricks/turn-port" }
+keys-port = { path = "bricks/keys-port" }
+key-box = { path = "bricks/key-box" }
+mcp-client = { path = "bricks/mcp-client" }
+composio-client = { path = "bricks/composio-client" }
+email-box = { path = "bricks/email-box" }
+comfy-client = { path = "bricks/comfy-client" }
+picture-maker = { path = "bricks/picture-maker" }
+secret-broker = { path = "bricks/secret-broker" }
+bot-computers = { path = "bricks/bot-computers" }
+blender-link = { path = "bricks/blender-link" }
+comfy-graph = { path = "bricks/comfy-graph" }
 agent-team = { path = "bricks/agent-team" }
 approval-port = { path = "bricks/approval-port" }
 approval-gate = { path = "bricks/approval-gate" }
@@ -96,12 +135,33 @@ voice-engine = { path = "bricks/voice-engine" }
 computer-drive = { path = "bricks/computer-drive" }
 drive-targets = { path = "bricks/drive-targets" }
 remote-door = { path = "bricks/remote-door" }
-cloud-drivers = { path = "bricks/cloud-drivers" }
 chat-hub = { path = "bricks/chat-hub" }
 automation-hub = { path = "bricks/automation-hub" }
 app-connectors = { path = "bricks/app-connectors" }
 engine-hub = { path = "bricks/engine-hub" }
 engine-port = { path = "bricks/engine-port" }
+engine-kit = { path = "bricks/engine-kit" }
+engine-api = { path = "bricks/engine-api" }
+engine-bridge = { path = "bricks/engine-bridge" }
+engine-claude = { path = "bricks/engine-claude" }
+engine-codex = { path = "bricks/engine-codex" }
+engine-acp = { path = "bricks/engine-acp" }
+engine-pi = { path = "bricks/engine-pi" }
+engine-setup = { path = "bricks/engine-setup" }
+engine-usage = { path = "bricks/engine-usage" }
 os-bridge = { path = "bricks/os-bridge" }
 catbot-ui = { path = "crates/catbot-ui" }
 catbot-server = { path = "crates/catbot-server" }
+
+# Teamwork and automation
+crew-port = { path = "bricks/crew-port" }
+team-runner = { path = "bricks/team-runner" }
+job-runs = { path = "bricks/job-runs" }
+inbox = { path = "bricks/inbox" }
+schedules = { path = "bricks/schedules" }
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
+burst = { path = "bricks/burst" }
+task-board = { path = "bricks/task-board" }
+review-check = { path = "bricks/review-check" }
+chief = { path = "bricks/chief" }

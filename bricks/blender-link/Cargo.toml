@@ -1,0 +1,23 @@
+[package]
+name = "blender-link"
+description = "Blender on this computer for the bots a person chooses (blender.link/v1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+approval-port = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+keys-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

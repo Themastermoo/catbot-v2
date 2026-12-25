@@ -12,6 +12,8 @@ use super::{ask, def};
 pub struct OsTools {
     pub bridge: Arc<OsBridge>,
     pub asks: Arc<dyn ApprovalAskPort>,
+    /// Catbot's own address: an app sent there is asked about each time.
+    pub own_door: String,
 }
 
 fn action(tool: &str, args: &Value) -> Option<OsAction> {
@@ -68,7 +70,7 @@ impl ToolProviderPort for OsTools {
         if changes || matches!(action, OsAction::ClipboardRead) {
             let detail = if args.as_object().is_some_and(|a| !a.is_empty()) { args.to_string() } else { tool.to_string() };
             let summary = format!("{} {}", tool.trim_start_matches("os_").replace('_', " "), detail.chars().take(100).collect::<String>());
-            if let Err(why) = ask(&self.asks, ctx, kind.into(), summary, detail).await {
+            if let Err(why) = ask(&self.asks, detail.contains(&self.own_door), ctx, kind.into(), summary, detail).await {
                 return ToolOutput::failed(why);
             }
         }

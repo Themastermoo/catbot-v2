@@ -164,5 +164,17 @@ pub fn migrations() -> Vec<SqlMigration> {
               );
               CREATE INDEX idx_chat_turn_queue_thread ON chat_turn_queue(thread_id, seq);"
             .into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 7,
+        description: "what a line in a chat is about".into(),
+        sql: "ALTER TABLE chat_messages ADD COLUMN detail_json TEXT;".into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 8,
+        description: "a bot's own picture".into(),
+        sql: "ALTER TABLE bot_profiles ADD COLUMN picture_asset TEXT;".into(),
     }]
 }

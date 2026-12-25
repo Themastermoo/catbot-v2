@@ -235,7 +235,8 @@ pub struct BrickRegistry {
 
 impl Default for BrickRegistry {
     fn default() -> Self {
-        Self::new(EventBus::new(256))
+        // An answer that streams is hundreds of events in a moment.
+        Self::new(EventBus::new(4096))
     }
 }
 

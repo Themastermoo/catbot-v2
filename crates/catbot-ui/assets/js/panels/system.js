@@ -1,0 +1,104 @@
+// Catbot itself: pages it published, its voice, how it looks, devices, the audit log, and V1.
+import { h, fill, options, reconcile } from "../dom.js";
+import { state, watch, load } from "../store.js";
+import { get, post, put, del, id, hasDeviceKey, setDeviceKey } from "../api.js";
+import { attempt, confirmDialog, showLoaded, openDialog } from "../dialogs.js";
+import { shortWhen } from "../words.js";
+import { devicesView } from "../dock.js";
+import { speak } from "../voice.js";
+import { THEMES, theme, setTheme } from "../theme.js";
+import { lead, card, row, small, botTag, toggle, form, pill } from "./parts.js";
+
+export const pagesPanel = {
+  id: "pages", group: "Tools", icon: "🌐", title: "Published pages",
+  mount(body) {
+    const list = h("div", { class: "stack" });
+    fill(body, lead("Pages, games and reports your bots published. Each runs closed off from Catbot."), list);
+    const draw = () => {
+      reconcile(list, state.pages, (p) => p.slug, (p) => JSON.stringify([p.title, p.updated_at]), (p) => card(row(h("strong", null, p.title), botTag(p.bot_id)), small(`/pages/${p.slug} · ${shortWhen(p.updated_at)}`),
+        h("div", { class: "chat-banner-row" }, h("button", { class: "btn btn-sm btn-accent", data: { openStagePage: p.slug } }, "▶ On the Stage"), h("a", { class: "btn btn-sm", href: `/pages/${id(p.slug)}`, target: "_blank", rel: "noopener" }, "↗ Open"),
+          h("button", { class: "btn btn-sm btn-danger", onclick: async (e) => { const b = e.currentTarget; if (await confirmDialog(`Take down "${p.title}"?`, "Its address stops working.", "Take down") && await attempt(() => del(`/rpc/v1/pages/${id(p.slug)}`), { button: b, failed: "Still up" })) load("pages"); } }, "Take down"))));
+      if (!state.pages.length) fill(list, small("No pages yet."));
+    };
+    load("pages");
+    draw();
+    return watch(["pages", "bots"], draw);
+  },
+};
+
+export const voicePanel = {
+  id: "voice", group: "Catbot", icon: "🔊", title: "Voice",
+  mount(body) {
+    const out = h("div", { class: "stack" });
+    fill(body, lead("How Catbot listens and speaks. Kokoro, Piper and Whisper run on this computer."), out);
+    showLoaded(out, "Voice", async () => {
+      const { settings: s } = await get("/rpc/v1/voice/settings");
+      const save = async (change) => { Object.assign(s, (await put("/rpc/v1/voice/settings", { ...s, ...change })).settings || change); };
+      const line = (label, key) => h("label", null, h("span", null, label), h("input", { type: "text", name: key, value: s[key] ?? "" }));
+      return [
+        card(toggle("Listen: write what I say", s.listen_enabled, (listen_enabled) => save({ listen_enabled })), toggle("Speak: read replies aloud", s.reply_enabled, (reply_enabled) => save({ reply_enabled }))),
+        card(form([line("Listening engine", "listen_engine"), line("Listening model", "listen_model"), line("Speaking engine", "reply_engine"), line("Voice", "default_voice")], "Save", (v) => save(v), { done: "Voice saved." }), h("button", { class: "btn btn-sm self-start", onclick: () => speak("Hello. This is how I sound now.") }, "🔊 Hear it")),
+      ];
+    });
+  },
+};
+
+export const looksPanel = {
+  id: "appearance", group: "Catbot", icon: "🌗", title: "Appearance",
+  mount(body) {
+    fill(body, card(h("label", { class: "card-row" }, h("strong", null, "Light or dark"), h("select", { onchange: (e) => setTheme(e.target.value) }, options(THEMES, theme()))), small("This choice is for this device only.")));
+  },
+};
+
+export const devicesPanel = {
+  id: "devices", group: "Catbot", icon: "📱", title: "Devices",
+  mount(body) {
+    const out = h("div");
+    const draw = () => fill(out, hasDeviceKey()
+      ? card(h("strong", null, "This device is paired."), small("Pair more devices on the home computer."), h("button", { class: "btn btn-sm btn-danger self-start", onclick: () => { setDeviceKey(""); location.reload(); } }, "Forget the key on this device"))
+      : devicesView(draw));
+    fill(body, lead("Use Catbot from your phone or another computer. Each device has a key of its own, and Unpair ends it at once."), out);
+    load("devices");
+    draw();
+    return watch("devices", draw);
+  },
+};
+
+export const auditPanel = {
+  id: "audit", group: "Catbot", icon: "🧾", title: "Audit log",
+  mount(body) {
+    let query = "";
+    const list = h("div", { class: "stack" });
+    const draw = () => {
+      const q = query.toLowerCase();
+      const rows = state.audit.filter((a) => !q || `${a.bot_id} ${a.action_kind} ${a.summary} ${a.decision}`.toLowerCase().includes(q));
+      reconcile(list, rows, (a) => a.id, () => "", (a) => card(row(h("strong", null, a.action_kind), pill(a.decision)), h("div", { class: "plain" }, a.summary), row(botTag(a.bot_id), small(shortWhen(a.recorded_at)))));
+      if (!rows.length) fill(list, small(q ? "Nothing matches." : "The log is empty."));
+    };
+    fill(body, lead("Every step a bot asked for, and what was answered. The log only grows; nobody can change it."), h("input", { type: "search", class: "filter-input", placeholder: "Filter...", "aria-label": "Filter the log", oninput: (e) => { query = e.target.value; draw(); } }), list);
+    load("audit");
+    draw();
+    return watch(["audit", "bots"], draw);
+  },
+};
+
+export async function syncV1(button) {
+  const done = await attempt(() => post("/rpc/v1/bots/import-v1"), { button, failed: "Nothing came from Catbot V1" });
+  if (!done) return;
+  await load("bots", "teams", "engines", "chief");
+  const s = done.summary || {};
+  openDialog({ title: "Synced with Catbot V1", body: [h("p", { class: "dialog-words" }, `${s.bots_imported ?? 0} bots and ${s.teams_imported ?? 0} teams came across. V1 itself did not change.`)] });
+}
+export const v1Panel = {
+  id: "v1", group: "Catbot", icon: "⬇", title: "Catbot V1",
+  mount(body) {
+    fill(body, lead("Brings your bots, teams and old chats from Catbot V1. It only reads V1, and can run again later."), card(h("div", { class: "chat-banner-row" }, h("button", { class: "btn btn-accent", onclick: (e) => syncV1(e.currentTarget) }, "⬇ Sync bots and teams"),
+      h("button", { class: "btn", onclick: async (e) => {
+        const r = await attempt(() => post("/rpc/v1/bots/import-v1-history"), { button: e.currentTarget, failed: "The old chats did not come" });
+        if (!r) return;
+        const s = r.summary || {};
+        openDialog({ title: "Old chats are here", body: [h("p", { class: "dialog-words" }, `${s.threads_imported} new chats (${s.threads_skipped_existing} were here already), ${s.messages_imported} messages, ${s.attachments_imported} of ${s.attachments_found} files.`)] });
+        load("assets");
+      } }, "⬇ Bring the old chats"))));
+  },
+};

@@ -1,0 +1,13 @@
+[package]
+name = "engine-usage"
+description = "What each bot used on each AI, by day."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+engine-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sql-ledger = { workspace = true }

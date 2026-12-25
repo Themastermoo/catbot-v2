@@ -2,6 +2,11 @@
 //!
 //! Catches unknown node classes, mismatched socket types, missing links, and uninstalled models
 //! in pure Rust before ComfyUI ever executes a workflow.
+//!
+//! [`convert`] turns a workflow as ComfyUI's editor saves it into the form ComfyUI runs, and
+//! changes its words, seeds and sizes.
+
+pub mod convert;
 
 use std::collections::{BTreeMap, HashSet};
 

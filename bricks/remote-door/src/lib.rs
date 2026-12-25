@@ -294,6 +294,17 @@ impl SqliteRemoteDoor {
         .map_err(|e| RemoteDoorError::Db(e.to_string()))?;
         Ok(None)
     }
+
+    /// The answer to an operation that [`deduplicate_operation`](Self::deduplicate_operation)
+    /// recorded before its answer was known. None: it came to nothing, so it may be sent again.
+    pub fn finish_operation(&self, operation_id: Uuid, response_json: Option<&str>) {
+        let guard = self.ledger.lock().unwrap();
+        let id = operation_id.to_string();
+        let _ = match response_json {
+            Some(answer) => guard.connection().execute("UPDATE remote_operation_dedup SET response_json = ?2 WHERE operation_id = ?1", params![id, answer]),
+            None => guard.connection().execute("DELETE FROM remote_operation_dedup WHERE operation_id = ?1", params![id]),
+        };
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

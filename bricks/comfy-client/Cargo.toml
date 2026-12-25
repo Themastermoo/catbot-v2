@@ -1,0 +1,27 @@
+[package]
+name = "comfy-client"
+description = "ComfyUI on this computer for the bots a person chooses: saved workflows, started and stopped by itself (comfy.run/v1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+approval-port = { workspace = true }
+comfy-graph = { workspace = true }
+futures-util = { workspace = true }
+gpu-lease = { workspace = true }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }

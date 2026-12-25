@@ -17,6 +17,8 @@ pub struct Folders {
     pub read_only: Vec<PathBuf>,
     /// Files and folders it may not even read, wherever they are (another bot's own notes).
     pub hidden: Vec<PathBuf>,
+    /// Words that make a command ask every time, at any approval level: Catbot's own address.
+    pub each_time: Vec<String>,
     /// `default`, `acceptEdits`, `auto`, `plan` or `bypassPermissions`, as it is set now.
     pub mode: String,
 }
@@ -53,13 +55,19 @@ impl Folders {
         Hider(self.hidden.iter().filter_map(|p| p.canonicalize().ok()).collect())
     }
 
-    /// Whether a command's words name one of the read-only folders (as given, or with links followed).
-    pub fn names_read_only(&self, command: &str) -> bool {
-        self.read_only.iter().any(|root| {
-            let given = root.to_string_lossy();
-            let real = root.canonicalize().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-            (!given.is_empty() && command.contains(given.trim_end_matches('/'))) || (!real.is_empty() && command.contains(&real))
-        })
+    /// Whether a command names a read-only or a hidden place (as given, with links followed, or
+    /// from the home folder), or something it is asked about every time. It looks at the words
+    /// only: a script can still get there.
+    pub fn names_guarded(&self, command: &str) -> bool {
+        let home = std::env::var("HOME").unwrap_or_default();
+        self.each_time.iter().any(|w| command.contains(w.as_str()))
+            || self.read_only.iter().chain(&self.hidden).any(|root| {
+                let given = root.to_string_lossy().trim_end_matches('/').to_string();
+                let real = root.canonicalize().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+                let short = given.strip_prefix(home.trim_end_matches('/')).filter(|rest| !home.is_empty() && rest.starts_with('/'));
+                [given.as_str(), real.as_str()].iter().any(|p| p.len() > 1 && command.contains(p))
+                    || short.is_some_and(|rest| ["~", "$HOME", "${HOME}"].iter().any(|h| command.contains(&format!("{h}{rest}"))))
+            })
     }
 
     /// The path made absolute and tidied, and where it really leads.

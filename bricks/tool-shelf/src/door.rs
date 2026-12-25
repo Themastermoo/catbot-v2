@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use turn_port::{ToolContext, ToolProviderPort};
@@ -19,8 +20,15 @@ struct Grant {
 
 type Grants = Arc<Mutex<HashMap<String, Arc<Grant>>>>;
 
+/// A picture on the Asset Bus: its kind (`image/png`) and its bytes. None: not a picture, or too big.
+pub type ReadPicture = Arc<dyn Fn(Uuid) -> Option<(String, Vec<u8>)> + Send + Sync>;
+
+/// The most pictures one answer carries.
+const MOST_PICTURES: usize = 4;
+
 pub struct ToolDoor {
     tools: Arc<dyn ToolProviderPort>,
+    pictures: Option<ReadPicture>,
     grants: Grants,
 }
 
@@ -73,7 +81,25 @@ fn locked(grants: &Grants) -> MutexGuard<'_, HashMap<String, Arc<Grant>>> {
 
 impl ToolDoor {
     pub fn new(tools: Arc<dyn ToolProviderPort>) -> Self {
-        Self { tools, grants: Grants::default() }
+        Self { tools, pictures: None, grants: Grants::default() }
+    }
+
+    /// Lets the program's AI see the pictures that a tool made, not only read about them.
+    pub fn with_pictures(mut self, read: ReadPicture) -> Self {
+        self.pictures = Some(read);
+        self
+    }
+
+    async fn content(&self, text: String, assets: &[Uuid]) -> Value {
+        let mut content = vec![json!({ "type": "text", "text": text })];
+        if let Some(read) = self.pictures.clone().filter(|_| !assets.is_empty()) {
+            let ids = assets.to_vec();
+            let seen = tokio::task::spawn_blocking(move || ids.into_iter().filter_map(|id| read(id)).take(MOST_PICTURES).collect::<Vec<_>>());
+            for (mime, bytes) in seen.await.unwrap_or_default() {
+                content.push(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mimeType": mime }));
+            }
+        }
+        Value::Array(content)
     }
 
     pub fn open(&self, ctx: ToolContext) -> DoorPass {
@@ -120,7 +146,7 @@ impl ToolDoor {
                     _ = ended.wait_for(|over| *over) => return DoorAnswer::NoKey,
                 };
                 grant.assets.lock().unwrap_or_else(|e| e.into_inner()).extend(&output.assets);
-                json!({ "content": [{ "type": "text", "text": output.text }], "isError": !output.ok })
+                json!({ "content": self.content(output.text, &output.assets).await, "isError": !output.ok })
             }
             other => {
                 return DoorAnswer::Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("no method {other}") } }));

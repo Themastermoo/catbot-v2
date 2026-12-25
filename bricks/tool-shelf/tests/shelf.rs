@@ -90,3 +90,18 @@ async fn the_door_speaks_mcp_and_its_key_dies_with_the_turn() {
     assert_eq!(slow.await.unwrap(), DoorAnswer::NoKey);
     assert_eq!(door.answer(&key, &ask("tools/list", json!({}))).await, DoorAnswer::NoKey);
 }
+
+#[tokio::test]
+async fn a_picture_that_a_tool_made_comes_as_a_picture() {
+    for (found, parts) in [(Some(("image/png".to_string(), vec![1, 2, 3])), 2), (None, 1)] {
+        let door = ToolDoor::new(shelf()).with_pictures(Arc::new(move |_| found.clone()));
+        let pass = door.open(who("mia"));
+        let call = json!({ "id": 1, "method": "tools/call", "params": { "name": "mail_search" } });
+        let DoorAnswer::Json(done) = door.answer(pass.key(), &call).await else { panic!() };
+        let content = done["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), parts);
+        if parts == 2 {
+            assert_eq!(content[1], json!({ "type": "image", "data": "AQID", "mimeType": "image/png" }));
+        }
+    }
+}

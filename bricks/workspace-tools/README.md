@@ -8,7 +8,9 @@
 **Needs:** `approval.ask/v1`, and `BotFolders` from the host (which folders a bot may use now).
 
 **Commands** run in the bot's folder but can reach outside it, so they ask unless the bot runs
-everything. "Always" covers a program and its subcommand, never a line that could hide more.
+everything. One that names a read-only or hidden place, or a word in `each_time` (Catbot's own
+address), asks every time, at full access too. That reads the words only: a script can still get
+there. "Always" covers a program and its subcommand, never a line that could hide more.
 
 **Tables:** none. The caller keeps the snapshot ids.
 

@@ -11,8 +11,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sql_ledger::{SqlLedger, SqlMigration};
-use team_port::{AgentEnvelope, RoomPlanRevision, TeamBusPort, TeamPortError};
+use team_port::{AgentEnvelope, HandoffKind, HandoffStorePort, NewHandoff, RoomPlanRevision, TeamBusPort, TeamPortError};
 use uuid::Uuid;
+
+mod handoffs;
 
 pub const INBOX_CONTRACT: &str = "team.inbox/v1";
 pub const SQL_BLOCK_ID: &str = "team";
@@ -74,7 +76,8 @@ pub fn migrations() -> Vec<SqlMigration> {
                   created_at TEXT NOT NULL
               );"
             .into(),
-    }]
+    },
+    handoffs::migration()]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,19 +110,25 @@ pub struct InboxItem {
 /// Persistent typed agent-team coordinator.
 pub struct SqliteAgentTeam {
     ledger: Arc<Mutex<SqlLedger>>,
-    max_concurrent_per_bot: usize,
+    /// Told when a hand-off comes in, so that the runner need not look for it.
+    on_new: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl SqliteAgentTeam {
+    /// `max_concurrent_per_bot` is the cap until the person sets another.
     pub fn new(
         ledger: Arc<Mutex<SqlLedger>>,
         max_concurrent_per_bot: usize,
     ) -> Result<Self, sql_ledger::LedgerError> {
         ledger.lock().unwrap().apply_migrations(&migrations())?;
-        Ok(Self {
-            ledger,
-            max_concurrent_per_bot: max_concurrent_per_bot.max(1),
-        })
+        let team = Self { ledger, on_new: Mutex::new(None) };
+        team.seed_rules(max_concurrent_per_bot.max(1) as u32)?;
+        Ok(team)
+    }
+
+    /// Calls `told` after each new hand-off.
+    pub fn when_new(&self, told: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_new.lock().unwrap() = Some(told);
     }
 
     pub fn active_branches_for_bot(&self, bot_id: &str) -> usize {
@@ -127,7 +136,8 @@ impl SqliteAgentTeam {
         guard
             .connection()
             .query_row(
-                "SELECT COUNT(*) FROM team_branches WHERE to_bot = ?1 AND status = 'running'",
+                "SELECT COUNT(*) FROM team_branches
+                 WHERE to_bot = ?1 AND status IN ('queued', 'running', 'waiting_for_yes')",
                 params![bot_id],
                 |r| r.get::<_, usize>(0),
             )
@@ -174,7 +184,7 @@ impl SqliteAgentTeam {
             .connection()
             .execute(
                 "UPDATE team_branches SET status = 'stopped', updated_at = ?1
-                 WHERE task_id = ?2 AND status = 'running'",
+                 WHERE task_id = ?2 AND status IN ('queued', 'running', 'waiting_for_yes')",
                 params![now, task_id.to_string()],
             )
             .unwrap_or(0);
@@ -363,26 +373,22 @@ impl TeamBusPort for SqliteAgentTeam {
                 context_slice,
                 ..
             } => {
-                if self.active_branches_for_bot(&to_bot) >= self.max_concurrent_per_bot {
-                    return Err(TeamPortError::ConcurrencyCapReached(to_bot));
-                }
-                let guard = self.ledger.lock().unwrap();
-                let conn = guard.connection();
-                let _ = conn.execute(
-                    "INSERT INTO team_branches (task_id, from_bot, to_bot, goal, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?5)",
-                    params![task_id.to_string(), from_bot, to_bot, goal, now],
-                );
-                let _ = conn.execute(
-                    "INSERT INTO team_inbox (kind, ref_id, title, status, created_at)
-                     VALUES ('handoff', ?1, ?2, 'running', ?3)",
-                    params![
-                        task_id.to_string(),
-                        format!("{from_bot} -> {to_bot}: {goal}"),
-                        now
-                    ],
-                );
-                drop(guard);
+                // The chat it was asked in, when the caller says so: the report goes back there.
+                let id_in = |key: &str| context_slice[key].as_str().and_then(|s| Uuid::parse_str(s).ok());
+                self.add(NewHandoff {
+                    task_id,
+                    kind: HandoffKind::Delegate,
+                    from_bot: from_bot.clone(),
+                    to_bot,
+                    goal,
+                    context: context_slice.clone(),
+                    from_thread: id_in("from_thread"),
+                    from_turn: id_in("from_turn"),
+                    parent_id: None,
+                    root_id: id_in("from_turn").unwrap_or(task_id),
+                    depth: 1,
+                    thread_id: None,
+                })?;
                 self.put_blackboard(&task_id.to_string(), "context_slice", &from_bot, context_slice);
             }
             AgentEnvelope::Consult {
@@ -425,8 +431,9 @@ impl TeamBusPort for SqliteAgentTeam {
                     let guard = self.ledger.lock().unwrap();
                     let conn = guard.connection();
                     let _ = conn.execute(
-                        "UPDATE team_branches SET status = 'done', summary = ?1, updated_at = ?2
-                         WHERE task_id = ?3",
+                        "UPDATE team_branches SET status = CASE WHEN turn_id IS NULL THEN 'done' ELSE status END,
+                             summary = ?1, updated_at = ?2
+                         WHERE task_id = ?3 AND status NOT IN ('done', 'failed', 'stopped')",
                         params![summary, now, task_id.to_string()],
                     );
                     let _ = conn.execute(
@@ -444,6 +451,7 @@ impl TeamBusPort for SqliteAgentTeam {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use team_port::HandoffChange;
 
     #[test]
     fn enforces_concurrency_cap_blackboard_plans_steering_and_per_branch_stop() {
@@ -466,18 +474,18 @@ mod tests {
             .unwrap();
         }
 
-        // Third concurrent delegation to codemonkey exceeds cap of 2.
-        let err = team
-            .dispatch(AgentEnvelope::Delegate {
-                task_id: t3,
-                from_bot: "gamewright".into(),
-                to_bot: "codemonkey".into(),
-                goal: "Extra job".into(),
-                context_slice: serde_json::json!({}),
-                max_steps: None,
-            })
-            .unwrap_err();
-        assert_eq!(err, TeamPortError::ConcurrencyCapReached("codemonkey".into()));
+        // A third one waits in the queue. It is not refused.
+        team.dispatch(AgentEnvelope::Delegate {
+            task_id: t3,
+            from_bot: "gamewright".into(),
+            to_bot: "codemonkey".into(),
+            goal: "Extra job".into(),
+            context_slice: serde_json::json!({}),
+            max_steps: None,
+        })
+        .unwrap();
+        assert_eq!(team.claim(2).iter().map(|h| h.task_id).collect::<Vec<_>>(), vec![t1, t2]);
+        assert!(team.claim(2).is_empty());
 
         // Mid-turn steer + isolated /btw + versioned room plans.
         team.queue_steer(t1, "Use warm palette instead");
@@ -492,7 +500,10 @@ mod tests {
 
         // Stopping t1 frees a slot while t2 keeps running.
         assert!(team.stop_branch(t1));
+        assert_eq!(team.claim(2).iter().map(|h| h.task_id).collect::<Vec<_>>(), vec![t3]);
+        assert!(team.stop_branch(t3));
         assert_eq!(team.active_branches_for_bot("codemonkey"), 1);
+        team.change(t2, HandoffChange { turn_id: Some(None), ..HandoffChange::default() });
 
         team.dispatch(AgentEnvelope::SignalComplete {
             task_id: t2,
@@ -503,6 +514,6 @@ mod tests {
         .unwrap();
         assert_eq!(team.active_branches_for_bot("codemonkey"), 0);
         assert!(!team.read_blackboard(&t2.to_string()).is_empty());
-        assert_eq!(team.inbox_items(10).len(), 2);
+        assert_eq!(team.inbox_items(10).len(), 3);
     }
 }

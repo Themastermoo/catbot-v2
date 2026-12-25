@@ -1,101 +1,17 @@
 //! Chat through the home door, with a stand-in for Ollama on 127.0.0.1.
 
-use std::collections::VecDeque;
-use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+mod stand_in;
+
 use std::time::Duration;
 
-use axum::{Json, Router, extract::State, routing::post};
-use catbot_foundation::HostConfig;
-use catbot_server::{AssembledHost, build_router};
 use serde_json::{Value, json};
+use stand_in::{Home, call, say, write};
 use turn_port::ToolContext;
-
-#[derive(Clone, Default)]
-struct Ollama {
-    says: Arc<Mutex<VecDeque<Value>>>,
-    asked: Arc<Mutex<Vec<Value>>>,
-}
-
-async fn chat(State(ollama): State<Ollama>, Json(body): Json<Value>) -> Json<Value> {
-    ollama.asked.lock().unwrap().push(body);
-    let message = ollama.says.lock().unwrap().pop_front().unwrap_or_else(|| json!({ "content": "A fine name" }));
-    Json(json!({ "message": message, "prompt_eval_count": 50, "eval_count": 5 }))
-}
-
-async fn listen(app: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    addr
-}
-
-struct Home {
-    tmp: tempfile::TempDir,
-    host: Arc<AssembledHost>,
-    ollama: Ollama,
-    base: String,
-    http: reqwest::Client,
-}
-
-fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
-
-impl Home {
-    async fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        write(&tmp.path().join("codex/Plan.md"), "# Plan\nbeans in the codex");
-        write(&tmp.path().join("vault/Bots/Palette.md"), "beans, privately");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let config = HostConfig {
-            home_dir: tmp.path().join("home"),
-            listen_addr: addr,
-            codex_vault: Some(tmp.path().join("codex")),
-            memory_vault: Some(tmp.path().join("vault")),
-        };
-        let host = AssembledHost::boot(config, true, Some(vec![])).unwrap();
-        let ollama = Ollama::default();
-        let ai = listen(Router::new().route("/api/chat", post(chat)).with_state(ollama.clone())).await;
-        host.engine_hub.set_url_override("ollama", format!("http://{ai}"));
-        host.start_chat();
-        let app = build_router(host.clone());
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        Self { tmp, host, ollama, base: format!("http://{addr}"), http: reqwest::Client::builder().no_proxy().build().unwrap() }
-    }
-
-    async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let answer = self.http.request(method.parse().unwrap(), format!("{}{path}", self.base)).json(&body).send().await.unwrap();
-        (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
-    }
-
-    async fn get(&self, path: &str) -> Value {
-        self.http.get(format!("{}{path}", self.base)).send().await.unwrap().json().await.unwrap()
-    }
-
-    async fn until(&self, path: &str, done: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..600 {
-            let answer = self.get(path).await;
-            if done(&answer) {
-                return answer;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("{path} never got there: {}", self.get(path).await);
-    }
-}
-
-fn call(tool: &str, arguments: Value) -> Value {
-    json!({ "content": "", "tool_calls": [{ "function": { "name": tool, "arguments": arguments } }] })
-}
 
 #[tokio::test]
 async fn a_message_a_question_an_answer_and_an_undo_over_http() {
     let home = Home::new().await;
-    home.ollama.says.lock().unwrap().extend([call("write_file", json!({ "path": "hi.txt", "content": "hello" })), json!({ "content": "Written." })]);
+    home.ollama.will("Moxie", vec![call("write_file", json!({ "path": "hi.txt", "content": "hello" })), say("Written.")]);
     let (status, sent) = home.send("POST", "/rpc/v1/turns", json!({ "bot_id": "moxie", "text": "write a file" })).await;
     assert_eq!((status, sent["queued"].as_bool()), (200, Some(false)), "{sent}");
     let chat = sent["thread_id"].as_str().unwrap().to_string();
@@ -148,11 +64,11 @@ async fn files_chats_and_the_older_route_over_http() {
     assert_eq!(upload("x", vec![]).await.unwrap().status(), 400);
 
     let attached = home.tmp.path().join("home/assets").join(asset["asset"]["asset_id"].as_str().unwrap()).join("notes 1.txt");
-    home.ollama.says.lock().unwrap().extend([
+    home.ollama.will("Moxie", vec![
         call("read_file", json!({ "path": attached })),
         call("write_file", json!({ "path": attached, "content": "x" })),
         call("read_file", json!({ "path": home.tmp.path().join("home/secrets.json") })),
-        json!({ "content": "Beans." }),
+        say("Beans."),
     ]);
     let (status, done) =
         home.send("POST", "/rpc/v1/chat/send", json!({ "bot_id": "moxie", "text": "read it", "attachments": [asset["asset"]["asset_id"]] })).await;

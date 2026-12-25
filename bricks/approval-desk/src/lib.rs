@@ -54,15 +54,25 @@ struct Desk {
     closed: bool,
 }
 
+/// Says which questions the person sees each time, whatever was allowed before.
+pub type ShownEachTime = Box<dyn Fn(&ApprovalAsk) -> bool + Send + Sync>;
+
 pub struct ApprovalDesk {
     rules: Arc<dyn ApprovalRulesPort>,
     events: Arc<dyn DeskEvents>,
+    each_time: ShownEachTime,
     desk: Mutex<Desk>,
 }
 
 impl ApprovalDesk {
     pub fn new(rules: Arc<dyn ApprovalRulesPort>, events: Arc<dyn DeskEvents>) -> Self {
-        Self { rules, events, desk: Mutex::default() }
+        Self { rules, events, each_time: Box::new(|_| false), desk: Mutex::default() }
+    }
+
+    /// No rule answers these questions, and a wider yes to one counts once.
+    pub fn showing_each_time(mut self, which: ShownEachTime) -> Self {
+        self.each_time = which;
+        self
     }
 
     /// The open questions, oldest first.
@@ -87,6 +97,7 @@ impl ApprovalDesk {
             desk.open.remove(&ask_id).ok_or(AnswerError::Gone)?
         };
         let ask = open.ask.clone();
+        let answer = if answer.allows() && (self.each_time)(&ask) { ApprovalAnswer::AllowOnce } else { answer };
         let scope = match &answer {
             ApprovalAnswer::AllowTurn => Some(ApprovalScope::ForThisRequest { turn_id: ask.turn_id }),
             ApprovalAnswer::Always => {
@@ -161,7 +172,7 @@ impl ApprovalDesk {
     }
 
     fn rule_for(&self, ask: &ApprovalAsk) -> Option<ApprovalAnswer> {
-        if !ask.choices.is_empty() {
+        if !ask.choices.is_empty() || (self.each_time)(ask) {
             return None;
         }
         self.rules.allowed(ask.turn_id, &ask.bot_id, &ask.action_kind).map(|scope| match scope {

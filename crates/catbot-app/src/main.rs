@@ -283,6 +283,9 @@ fn open_external_url(url: &str) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if catbot_server::assembly::run_helper_if_asked() {
+        return Ok(());
+    }
     let cfg = load_desktop_config()?;
     install_panic_log(&cfg.home_dir);
 

@@ -152,6 +152,9 @@ pub struct EngineTurn {
     pub max_tokens: Option<u32>,
     /// How many tokens the model may hold, where the driver can set it (Ollama).
     pub max_context: Option<u32>,
+    /// A one-off question of Catbot's own (a chat's name, a summary): the AI gets no tools, reads no
+    /// files and asks nobody. A driver that can't promise that refuses.
+    pub bare: bool,
 }
 
 impl EngineTurn {
@@ -172,6 +175,7 @@ impl EngineTurn {
             session: None,
             max_tokens: None,
             max_context: None,
+            bare: false,
         }
     }
 
@@ -291,8 +295,11 @@ pub struct EngineOutcome {
     pub session: Option<EngineSession>,
     /// The model that answered, as far as the AI says.
     pub model: String,
+    /// `stop`, `length`, `refusal`, …; `stalled`: it said what it would do next and never did it.
     pub stop_reason: Option<String>,
     pub cost_usd: Option<f64>,
+    /// The model reads only text, so it was not shown the turn's pictures.
+    pub pictures_left_out: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,14 +327,22 @@ pub struct EngineFailure {
     pub message: String,
     /// When a limit lifts, if the AI said.
     pub lifts_at: Option<DateTime<Utc>>,
+    /// For `TooLong`: how many tokens the model holds, if the AI said.
+    pub holds_tokens: Option<u32>,
+    /// The conversation as far as it got (a stop, a late error): the next turn can carry it on.
+    pub session: Option<EngineSession>,
 }
 
 impl EngineFailure {
     pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), lifts_at: None }
+        Self { kind, message: message.into(), lifts_at: None, holds_tokens: None, session: None }
     }
     pub fn cancelled() -> Self {
         Self::new(FailureKind::Cancelled, "stopped")
+    }
+    pub fn with_session(mut self, session: Option<EngineSession>) -> Self {
+        self.session = session;
+        self
     }
 }
 

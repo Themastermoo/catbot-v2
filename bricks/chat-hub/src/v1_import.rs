@@ -176,6 +176,7 @@ impl SqliteChatHub {
                 backups,
                 v2_customized: false,
                 context_tokens: None,
+                picture: None,
                 source: "v1-import".into(),
                 updated_at: Utc::now(),
             })?;

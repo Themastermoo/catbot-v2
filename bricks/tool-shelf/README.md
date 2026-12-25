@@ -8,6 +8,7 @@
   listed whole; the rest are a line each in `catbot_tool`, looked up with `catbot_tool_details`.
 - `ToolDoor`: the same tools for account programs, as MCP over HTTP (JSON-RPC by POST). `open`
   makes a random key for one turn; dropping the `DoorPass` ends the key and what it was running.
-  The host serves `ToolDoor::answer` on the home door only.
+  The host serves `ToolDoor::answer` on the home door only. `with_pictures`: pictures that a tool
+  made go along as pictures, at most four.
 
 **Tables:** none. **To remove it:** give chat-hub another `ToolProviderPort`, and no door.

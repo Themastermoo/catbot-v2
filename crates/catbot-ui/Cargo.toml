@@ -1,6 +1,6 @@
 [package]
 name = "catbot-ui"
-description = "Catbot V2 composable UI shell: Stardock Fences-inspired card/widget workspace, swappable & drag-resizable 3-panel layout, native Projects, GPU Deck, and sandboxed Artifact/Simulator Stage."
+description = "Catbot V2's page: the dockable board, chat, questions and panels, as plain ES modules built into the app."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

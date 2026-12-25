@@ -51,6 +51,7 @@ impl Bot {
             roots: vec![at("bot"), at("vault")],
             read_only: vec![at("bot/locked")],
             hidden: vec![at("vault/Bots/Other.md")],
+            each_time: vec![":8798".into()],
             mode: mode.into(),
         };
         Self { tmp, folders }
@@ -99,11 +100,15 @@ async fn no_path_or_link_leads_outside_and_read_only_stays_so_at_full_access() {
     }
     assert!(bot.call(&me, "read_file", json!({ "path": "locked/rules.txt" })).await.ok);
     assert_eq!(fs::read_dir(bot.at("elsewhere")).unwrap().count(), 1);
-    // Full access runs commands without asking, unless one names a read-only folder.
+    // Full access runs commands without asking, unless one names a guarded place.
     assert!(bot.call(&me, "run_command", json!({ "command": "echo hi" })).await.text.contains("hi"));
     assert!(me.asked.lock().unwrap().is_empty());
     bot.call(&me, "run_command", json!({ "command": format!("ls {}", bot.at("bot/locked").display()) })).await;
-    assert_eq!(me.asked.lock().unwrap()[0].0, "command!");
+    // Nor one that names what the bot may not read, or Catbot's own address.
+    bot.call(&me, "run_command", json!({ "command": format!("wc {}", bot.at("vault/Bots/Other.md").display()) })).await;
+    bot.call(&me, "run_command", json!({ "command": "echo http://127.0.0.1:8798/rpc" })).await;
+    let kinds: Vec<String> = me.asked.lock().unwrap().iter().map(|(kind, _)| kind.clone()).collect();
+    assert_eq!(kinds, ["command!"; 3]);
 }
 
 #[tokio::test]

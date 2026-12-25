@@ -130,8 +130,8 @@ impl TurnBody {
     }
 }
 
-async fn new_turn(State(host): Host, Json(body): Json<TurnBody>) -> Answer {
-    Ok(Json(json!(host.turn_runner.submit(body.turn())?)))
+async fn new_turn(headers: HeaderMap, State(host): Host, Json(body): Json<TurnBody>) -> Answer {
+    once(&host, &headers, async { Ok(Json(json!(host.turn_runner.submit(body.turn())?))) }).await
 }
 
 async fn turns(State(host): Host) -> Answer {
@@ -170,34 +170,38 @@ async fn answer_ask(State(host): Host, Path(id): Path<Uuid>, Json(answer): Json<
     }
 }
 
+/// A paired device that sends the same request again, because the answer got lost on its way,
+/// gets the first answer, and the bot is not asked twice.
+async fn once(host: &Arc<AssembledHost>, headers: &HeaderMap, work: impl Future<Output = Answer>) -> Answer {
+    let device = crate::check_origin_or_remote(headers, host).map_err(|s| Wrong(s, "This device may not do that.".into()))?;
+    let Some((device, id)) = device.zip(crate::parse_operation_id(headers)) else { return work.await };
+    if let Ok(Some(before)) = host.remote_door.deduplicate_operation(id, device.device_id, "") {
+        return serde_json::from_str(&before).map(Json).map_err(|_| Wrong(StatusCode::CONFLICT, "The bot is still working on that message.".into()));
+    }
+    let answer = work.await;
+    host.remote_door.finish_operation(id, answer.as_ref().ok().map(|a| a.0.to_string()).as_deref());
+    answer
+}
+
 /// The older way: answers when the turn is done. It goes on when the caller hangs up.
 async fn send_and_wait(headers: HeaderMap, State(host): Host, Json(body): Json<TurnBody>) -> Answer {
-    // A paired device that sends the same request again gets the first answer.
-    let device = crate::check_origin_or_remote(&headers, &host).map_err(|s| Wrong(s, "This device may not do that.".into()))?;
-    let operation = device.as_ref().zip(crate::parse_operation_id(&headers));
-    if let Some((device, id)) = operation
-        && let Ok(Some(before)) = host.remote_door.deduplicate_operation(id, device.device_id, "")
-        && let Ok(answer) = serde_json::from_str::<Value>(&before)
-    {
-        return Ok(Json(answer));
-    }
-    let (runner, turn) = (host.turn_runner.clone(), body.turn());
-    let bot_id = turn.bot_id.clone();
-    let done = tokio::spawn(async move { runner.send_and_wait(turn).await }).await;
-    let (outcome, reply) = match done {
-        Ok(Ok(done)) => done,
-        Ok(Err(e @ (TurnError::UnknownBot(_) | TurnError::UnknownThread(_)))) => return Err(Wrong(StatusCode::NOT_FOUND, e.to_string())),
-        Ok(Err(e)) => return Err(Wrong(StatusCode::BAD_GATEWAY, e.to_string())),
-        Err(_) => return Err(Wrong(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong inside Catbot.".into())),
-    };
-    let answer = json!({ "outcome": {
-        "thread_id": outcome.thread_id, "bot_id": bot_id, "slot_id": reply.slot_id,
-        "tool_trace": reply.tool_trace, "reply": reply, "pending_approval": null,
-    } });
-    if let Some((device, id)) = operation {
-        let _ = host.remote_door.deduplicate_operation(id, device.device_id, &answer.to_string());
-    }
-    Ok(Json(answer))
+    // In a task of its own, so the answer is kept for a device that hung up.
+    let work = tokio::spawn(async move {
+        let turn = body.turn();
+        let bot_id = turn.bot_id.clone();
+        once(&host, &headers, async {
+            let (outcome, reply) = host.turn_runner.send_and_wait(turn).await.map_err(|e| match e {
+                TurnError::UnknownBot(_) | TurnError::UnknownThread(_) => Wrong(StatusCode::NOT_FOUND, e.to_string()),
+                e => Wrong(StatusCode::BAD_GATEWAY, e.to_string()),
+            })?;
+            Ok(Json(json!({ "outcome": {
+                "thread_id": outcome.thread_id, "bot_id": bot_id, "slot_id": reply.slot_id,
+                "tool_trace": reply.tool_trace, "reply": reply, "pending_approval": null,
+            } })))
+        })
+        .await
+    });
+    work.await.unwrap_or_else(|_| Err(Wrong(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong inside Catbot.".into())))
 }
 
 #[derive(Deserialize)]

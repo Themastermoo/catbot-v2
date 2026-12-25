@@ -1,0 +1,19 @@
+[package]
+name = "job-runs"
+description = "Runs a saved job (a schedule, a trigger, the daily brief) in a chat of its own, one run at a time, and keeps the list of runs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+crew-port = { workspace = true }
+rusqlite = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+crew-port = { workspace = true, features = ["stand-in"] }

@@ -4,6 +4,14 @@
 //! transactionally in SQLite, pauses only on human-decision gates or step failure, and resumes
 //! directly from the failed step ("Go on from the failed step") without re-running prior steps.
 //! Includes `wrap-api` (HTTP API -> local MCP skill definition) and batched install approvals.
+//!
+//! - `library`: written skills (`SKILL.md` folders), which bots use them, and the `/name` command.
+//! - `steps`: runs one step of a script skill.
+//! - `tools`: the bots' side (`bot.tools/v1`): read a skill, offer one, run a script skill.
+
+mod library;
+mod steps;
+mod tools;
 
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +23,9 @@ use serde_json::Value;
 use sql_ledger::{SqlLedger, SqlMigration};
 use thiserror::Error;
 use uuid::Uuid;
+
+pub use library::{SkillLibrary, WrittenSkill};
+pub use tools::SkillTools;
 
 pub const RUN_CONTRACT: &str = "skills.run/v1";
 pub const CATALOG_CONTRACT: &str = "skills.catalog/v1";
@@ -54,6 +65,20 @@ pub fn migrations() -> Vec<SqlMigration> {
                   PRIMARY KEY (run_id, step_index)
               );"
             .into(),
+    },
+    SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 2,
+        description: "written skills, and which bots get each skill".into(),
+        sql: "CREATE TABLE skills_library (
+                  name TEXT PRIMARY KEY,
+                  enabled INTEGER NOT NULL DEFAULT 0,
+                  source TEXT NOT NULL DEFAULT '',
+                  bots_json TEXT NOT NULL DEFAULT '[]'
+              );
+              ALTER TABLE skills_registry ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+              ALTER TABLE skills_registry ADD COLUMN bots_json TEXT NOT NULL DEFAULT '[]';"
+            .into(),
     }]
 }
 
@@ -62,6 +87,7 @@ pub struct SkillStep {
     pub name: String,
     pub action: String,
     /// When true, the runner pauses for explicit human judgement before running this step.
+    #[serde(default)]
     pub human_gate: bool,
 }
 
@@ -71,7 +97,15 @@ pub struct SkillDefinition {
     pub name: String,
     pub description: String,
     pub steps: Vec<SkillStep>,
+    #[serde(default)]
     pub usage_count: u64,
+}
+
+/// Which bots a script skill was given to, and whether it is on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Given {
+    pub enabled: bool,
+    pub bot_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +214,11 @@ impl SqliteSkillsRunner {
             Err(e) => return Err(SkillsError::ApprovalDenied(e.to_string())),
         }
 
+        self.save_scripts(skills)
+    }
+
+    /// Saves script skills the person made themselves.
+    pub fn save_scripts(&self, skills: &[SkillDefinition]) -> Result<usize, SkillsError> {
         let now = Utc::now().to_rfc3339();
         let mut guard = self.ledger.lock().unwrap();
         let tx = guard
@@ -189,12 +228,11 @@ impl SqliteSkillsRunner {
         for s in skills {
             let steps_json =
                 serde_json::to_string(&s.steps).map_err(|e| SkillsError::Db(e.to_string()))?;
+            // Not REPLACE: that would forget the skill's bots and its past runs.
             tx.execute(
-                "INSERT OR REPLACE INTO skills_registry
-                 (skill_id, name, description, steps_json, usage_count, installed_at)
-                 VALUES (?1, ?2, ?3, ?4,
-                         COALESCE((SELECT usage_count FROM skills_registry WHERE skill_id = ?1), 0),
-                         ?5)",
+                "INSERT INTO skills_registry (skill_id, name, description, steps_json, installed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(skill_id) DO UPDATE SET name = ?2, description = ?3, steps_json = ?4, installed_at = ?5",
                 params![s.skill_id, s.name, s.description, steps_json, now],
             )
             .map_err(|e| SkillsError::Db(e.to_string()))?;
@@ -389,7 +427,69 @@ impl SqliteSkillsRunner {
         })
     }
 
-    fn load_skill(&self, skill_id: &str) -> Result<SkillDefinition, SkillsError> {
+    pub fn given(&self, skill_id: &str) -> Result<Given, SkillsError> {
+        let guard = self.ledger.lock().unwrap();
+        guard
+            .connection()
+            .query_row("SELECT enabled, bots_json FROM skills_registry WHERE skill_id = ?1", params![skill_id], |r| {
+                Ok(Given { enabled: r.get::<_, i64>(0)? != 0, bot_ids: serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default() })
+            })
+            .optional()
+            .map_err(|e| SkillsError::Db(e.to_string()))?
+            .ok_or_else(|| SkillsError::NotFound(skill_id.to_string()))
+    }
+
+    pub fn set_given(&self, skill_id: &str, given: &Given) -> Result<(), SkillsError> {
+        let bots = serde_json::to_string(&given.bot_ids).unwrap_or_default();
+        self.change("UPDATE skills_registry SET enabled = ?2, bots_json = ?3 WHERE skill_id = ?1", params![skill_id, given.enabled, bots], skill_id)
+    }
+
+    /// Removes a script skill and the notes of its runs.
+    pub fn remove_script(&self, skill_id: &str) -> Result<(), SkillsError> {
+        {
+            let guard = self.ledger.lock().unwrap();
+            let _ = guard.connection().execute("DELETE FROM skills_step_state WHERE run_id IN (SELECT run_id FROM skills_runs WHERE skill_id = ?1)", params![skill_id]);
+            let _ = guard.connection().execute("DELETE FROM skills_runs WHERE skill_id = ?1", params![skill_id]);
+        }
+        self.change("DELETE FROM skills_registry WHERE skill_id = ?1", params![skill_id], skill_id)
+    }
+
+    fn change(&self, sql: &str, values: impl rusqlite::Params, skill_id: &str) -> Result<(), SkillsError> {
+        match self.ledger.lock().unwrap().connection().execute(sql, values) {
+            Ok(0) => Err(SkillsError::NotFound(skill_id.to_string())),
+            Ok(_) => Ok(()),
+            Err(e) => Err(SkillsError::Db(e.to_string())),
+        }
+    }
+
+    /// Whose run it is, of which skill, the next step, and whether it can go on.
+    pub(crate) fn run_info(&self, run_id: Uuid) -> Result<(String, String, usize, bool), SkillsError> {
+        let guard = self.ledger.lock().unwrap();
+        guard
+            .connection()
+            .query_row("SELECT bot_id, skill_id, current_step, status FROM skills_runs WHERE run_id = ?1", params![run_id.to_string()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, matches!(r.get::<_, String>(3)?.as_str(), "failed" | "waiting_for_human")))
+            })
+            .optional()
+            .map_err(|e| SkillsError::Db(e.to_string()))?
+            .ok_or(SkillsError::RunNotFound(run_id))
+    }
+
+    /// What each finished step of a run said.
+    pub(crate) fn outputs(&self, run_id: Uuid) -> String {
+        let guard = self.ledger.lock().unwrap();
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let mut stmt = guard.connection().prepare("SELECT step_name, output_json FROM skills_step_state WHERE run_id = ?1 AND status = 'completed' ORDER BY step_index")?;
+            stmt.query_map(params![run_id.to_string()], |r| {
+                let output: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default();
+                Ok(format!("{}:\n{}", r.get::<_, String>(0)?, output["output"].as_str().unwrap_or_default()))
+            })?
+            .collect()
+        };
+        read().unwrap_or_default().join("\n\n")
+    }
+
+    pub(crate) fn load_skill(&self, skill_id: &str) -> Result<SkillDefinition, SkillsError> {
         let guard = self.ledger.lock().unwrap();
         let row = guard
             .connection()

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use context_fit::{Fit, request_bytes, too_long};
-use engine_port::{ApprovalMode, EngineFailure, EngineSession, EngineToolCall, EngineTurn, EngineUsage, FailureKind, Steering, TurnLinks};
+use engine_port::{ApprovalMode, EngineFailure, EngineSession, EngineToolCall, EngineTurn, EngineUsage, FailureKind, Steering, TurnImage, TurnLinks};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use turn_port::{ToolContext, ToolOutput, ToolProviderPort, TurnEvent, TurnObserver};
@@ -26,16 +26,8 @@ use crate::BotProfile;
 /// How many rounds of tool calls an online AI may take. One on this computer has no limit: it
 /// runs until it is done or the person presses Stop.
 const MOST_ROUNDS: usize = 40;
-/// How many times one answer that was cut short is carried on, and how many times a model that
-/// stops in the middle of its task is asked to go on. No limit on this computer.
-const MOST_CONTINUES: usize = 3;
-const MOST_NUDGES: usize = 3;
-/// How many times a step that failed before anything came is tried again, for an online AI.
-const MOST_RETRIES: u32 = 2;
-const CARRY_ON: &str = "Your last answer was cut off. Carry on exactly where it stopped, mid-sentence if need be, without repeating \
-                        anything and without saying that you're carrying on.";
-const NUDGE: &str = "You stopped without calling a tool, but the task isn't finished: your last message said what you'd do next. \
-                     Do it now by calling the tool. If the task is in fact finished, or you need the person, say so plainly instead.";
+/// How often a model may do exactly the same step in a row before it is slowed down.
+const SAME_STEPS: u32 = 5;
 /// What an online AI holds, where nobody says: a safe size for today's models.
 pub(crate) const CLOUD_WINDOW: u32 = 128_000;
 /// A model that holds no more than this gets the tools on demand.
@@ -53,7 +45,22 @@ pub(crate) struct Ended {
     pub model: String,
     pub usage: EngineUsage,
     pub attachments: Vec<ChatAttachment>,
-    pub session: Option<EngineSession>,
+    /// The AI's own conversation to go on with next time; `Err`: this AI has none now.
+    pub kept: Option<Result<EngineSession, String>>,
+}
+
+/// What the AI is shown: the person's pictures, and the newest that tools made.
+struct Pictures {
+    own: Vec<TurnImage>,
+    made: Vec<TurnImage>,
+    /// It said that it reads only text.
+    blind: bool,
+}
+
+impl Pictures {
+    fn shown(&self) -> Vec<TurnImage> {
+        if self.blind { Vec::new() } else { self.own.iter().chain(&self.made).cloned().collect() }
+    }
 }
 
 impl Ended {
@@ -210,33 +217,35 @@ impl TurnRunner {
         text
     }
 
-    /// Asks the AI, runs the tools it calls, and asks again, until it answers without any.
+    /// Asks the AI, runs the tools it calls, and asks again, until it answers without any. The
+    /// engine side tries failed requests again, carries cut answers on and goes to the fallbacks;
+    /// none of that is done twice here.
     async fn converse(&self, bot: &BotProfile, turn: &QueuedTurn, ctx: &ToolContext, lines: &Lines, ended: &mut Ended) {
         let live = &lines.live;
         let mut engine_id = turn.engine_id.clone().unwrap_or_else(|| bot.engine_id.clone());
         let mut model = self.model_for(bot, &engine_id, turn.model.as_deref());
+        let mut effort = bot.effort.clone();
         let mut traits = self.links.engine.traits(&engine_id);
-        let past = match history::read(&self.hub, &*self.links.host, turn) {
+        let mut past = match history::read(&self.hub, &*self.links.host, turn) {
             Ok(past) => past,
             Err(e) => {
                 ended.error = Some(e.to_string());
                 return;
             }
         };
-        let mut images = past.images;
-        let mut messages = vec![json!({ "role": "system", "content": self.system_prompt(bot, ctx, &traits) })];
-        messages.extend(past.messages);
+        let system = json!({ "role": "system", "content": self.system_prompt(bot, ctx, &traits) });
+        let mut messages = vec![system.clone()];
+        messages.append(&mut past.messages);
         let mut session = self.session_for(turn, &engine_id, past.newest_before);
         let door = self.links.host.open_door(ctx);
         let folders = self.links.host.folders(bot, ctx);
         let window = |traits: &EngineTraits| self.window_for(bot, traits);
         let mut room = Room { fit: Fit::new(u64::from(window(&traits).unwrap_or(CLOUD_WINDOW))), history_end: messages.len(), ids: past.ids };
+        let mut pictures = Pictures { own: past.images, made: Vec::new(), blind: false };
 
-        // The answer so far when it was cut short and is being carried on.
-        let mut carried = String::new();
-        let (mut continues, mut nudges, mut refits, mut rounds) = (0, 0, 0, 0);
-        let mut failed: u32 = 0;
+        let (mut refits, mut rounds) = (0, 0);
         let mut call_ids = std::collections::HashSet::new();
+        let (mut last_step, mut same) = (String::new(), 0u32);
         loop {
             ended.engine_id = engine_id.clone();
             ended.model = model.clone();
@@ -258,7 +267,7 @@ impl TurnRunner {
             let tools = provider.tools(ctx).await;
             let tools_json = json!(tools);
             if !traits.runs_tools_itself {
-                let asked = Asked { bot, engine_id: &engine_id, model: &model };
+                let asked = Asked { bot, engine_id: &engine_id, model: &model, small: true };
                 match lines.or_stop(self.make_room(&asked, &mut messages, &tools_json, &mut room, live)).await {
                     None => continue,
                     Some(Err(why)) => {
@@ -272,26 +281,22 @@ impl TurnRunner {
                     Some(Ok(None)) => {}
                 }
             }
-            if carried.is_empty() {
-                live.paragraph();
-            }
-            let (text_at, tools_at) = (live.text_len(), live.taken().1.len());
+            live.paragraph();
+            let text_at = live.text_len();
             let step = EngineTurn {
-                turn_id: turn.turn_id,
                 thread_id: Some(turn.thread_id),
-                bot_id: bot.bot_id.clone(),
                 model: model.clone(),
-                effort: bot.effort.clone(),
+                effort: effort.clone(),
                 mode: ApprovalMode::parse(&bot.approval_mode),
                 instructions: messages[0]["content"].as_str().unwrap_or_default().to_string(),
                 messages: history::to_engine(&messages[1..]),
-                images: images.clone(),
+                images: pictures.shown(),
                 tools,
                 tools_door: door.as_ref().map(|d| d.door()),
                 folders: folders.clone(),
                 session: session.clone(),
-                max_tokens: None,
                 max_context: window(&traits).filter(|_| traits.local),
+                ..EngineTurn::new(turn.turn_id, &bot.bot_id, &ctx.workspace_dir)
             };
             let links = TurnLinks {
                 observer: live.clone(),
@@ -307,55 +312,32 @@ impl TurnRunner {
             drop(run);
             let answer = match result {
                 Ok(answer) => answer,
-                Err(_) if lines.stopped() => {
-                    ended.stopped = true;
-                    return;
-                }
-                Err(mut failure) => {
-                    if too_long(&failure.message).is_some() {
-                        failure.kind = FailureKind::TooLong;
+                Err(failure) => {
+                    // The conversation as far as it got, so that Continue goes on from there.
+                    ended.kept = failure.session.clone().map(Ok);
+                    if lines.stopped() {
+                        ended.stopped = true;
+                        return;
                     }
-                    let partial = live.text_from(text_at);
-                    let nothing_done = live.taken().1.len() == tools_at;
-                    if failure.kind == FailureKind::TooLong && !traits.runs_tools_itself && refits < 2 {
+                    if failure.kind == FailureKind::TooLong && refits < 2 {
                         refits += 1;
-                        room.fit = match too_long(&failure.message).flatten() {
-                            Some(holds) => Fit { window: holds.min(room.fit.window), per_token: room.fit.per_token },
-                            // It didn't say how much it holds: the guess of bytes per token was too high.
-                            None => Fit { window: room.fit.window * 3 / 4, per_token: (room.fit.per_token * 0.75).max(2.0) },
-                        };
-                        continue;
-                    }
-                    if !images.is_empty() && partial.is_empty() && failure.kind == FailureKind::Failed && refuses_pictures(&failure.message) {
-                        images.clear();
-                        live.notice("This AI reads only text, so the picture was left out.");
-                        if let Some(last) = messages.iter_mut().rev().find(|m| m["role"] == "user") {
-                            let words = last["content"].as_str().unwrap_or_default().to_string();
-                            last["content"] = json!(format!("{words}\n\n[You can't see the attached picture: this AI reads only text. Say so if it matters.]"));
+                        if !traits.runs_tools_itself {
+                            room.fit = match failure.holds_tokens.map(u64::from).or_else(|| too_long(&failure.message).flatten()) {
+                                Some(holds) => Fit { window: holds.min(room.fit.window), per_token: room.fit.per_token },
+                                // It didn't say how much it holds: the guess of bytes per token was too high.
+                                None => Fit { window: room.fit.window * 3 / 4, per_token: (room.fit.per_token * 0.75).max(2.0) },
+                            };
+                            continue;
                         }
-                        continue;
-                    }
-                    // An old conversation that the AI turns down at once goes again in a fresh one.
-                    let elsewhere = matches!(failure.kind, FailureKind::Limit | FailureKind::NotInstalled | FailureKind::NotSignedIn | FailureKind::Unavailable);
-                    if session.is_some() && partial.trim().is_empty() && nothing_done && !elsewhere {
-                        session = None;
-                        live.notice("The AI could not go on with its old conversation, so it started a fresh one with what was said here.");
-                        continue;
-                    }
-                    if failure.kind == FailureKind::Broken && !partial.trim().is_empty() && !traits.runs_tools_itself && (traits.local || continues < MOST_CONTINUES) {
-                        continues += 1;
-                        carry_on(&mut messages, &mut carried, &partial);
-                        continue;
-                    }
-                    let passing = matches!(failure.kind, FailureKind::Unavailable | FailureKind::Broken) && partial.trim().is_empty() && nothing_done;
-                    let most = if traits.local { self.settings.local_tries } else { Some(MOST_RETRIES) };
-                    if passing && most.is_none_or(|most| failed < most) {
-                        failed += 1;
-                        let wait = self.wait_before(failed);
-                        let of = most.map(|m| format!(" of {m}")).unwrap_or_default();
-                        live.notice(format!("{} Trying again in {} seconds (try {failed}{of}).", sentence(&failure.message), wait.as_secs().max(1)));
-                        let _ = lines.or_stop(tokio::time::sleep(wait)).await;
-                        continue;
+                        if let Some(Ok(words)) = lines.or_stop(self.compact_now(bot, turn.thread_id, Some(turn.turn_id))).await {
+                            live.notice(format!("This chat got too long for the AI. {words}"));
+                            if let Ok(mut past) = history::read(&self.hub, &*self.links.host, turn) {
+                                messages = vec![system.clone()];
+                                messages.append(&mut past.messages);
+                                session = self.session_for(turn, &engine_id, past.newest_before);
+                                continue;
+                            }
+                        }
                     }
                     let mut why = sentence(&failure.message);
                     if let Some(lifts) = failure.lifts_at {
@@ -368,12 +350,12 @@ impl TurnRunner {
                     return;
                 }
             };
-            failed = 0;
             let mut outcome = answer.outcome;
             if answer.engine_id != engine_id && !answer.engine_id.is_empty() {
                 // A fallback took over; it keeps the rest of the turn.
                 engine_id = answer.engine_id;
                 model = outcome.model.clone();
+                effort = None;
                 traits = self.links.engine.traits(&engine_id);
                 session = None;
                 room.fit.window = u64::from(window(&traits).unwrap_or(CLOUD_WINDOW));
@@ -381,6 +363,7 @@ impl TurnRunner {
             if live.text_len() == text_at && !outcome.text.is_empty() {
                 live.on_event(TurnEvent::Text { delta: outcome.text.clone() });
             }
+            pictures.blind |= outcome.pictures_left_out;
             ended.usage.add(outcome.usage);
             ended.engine_id = engine_id.clone();
             ended.model = if outcome.model.is_empty() { model.clone() } else { outcome.model.clone() };
@@ -393,17 +376,20 @@ impl TurnRunner {
                 let _ = self.hub.save_reading(turn.thread_id, Some(&ContextReading { used, limit, engine_id: engine_id.clone(), model: ended.model.clone() }));
             }
             let _ = self.hub.save_partial(turn.turn_id, &live.text());
+            // It says itself that it isn't done: Continue is offered.
+            let unfinished = matches!(outcome.stop_reason.as_deref(), Some("length" | "stalled" | "max_tokens" | "max_turns"));
             if traits.runs_tools_itself {
-                ended.session = outcome.session.take();
+                session = outcome.session.take();
+                ended.kept = Some(session.clone().ok_or_else(|| engine_id.clone()));
                 if let Some(door) = &door {
                     self.attach(door.take_assets(), ended);
                 }
                 // Words said before the program could take them.
                 let words = lines.take_said(true);
                 if words.is_empty() {
+                    ended.stopped = unfinished;
                     return;
                 }
-                session = ended.session.clone();
                 messages.push(json!({ "role": "assistant", "content": outcome.text }));
                 messages.extend(words.into_iter().map(|w| json!({ "role": "user", "content": w })));
                 continue;
@@ -422,53 +408,48 @@ impl TurnRunner {
                     call_ids.insert(call.id.clone());
                 }
             }
-            let cut = matches!(outcome.stop_reason.as_deref(), Some("length" | "max_tokens" | "max_output_tokens"));
-            if calls.is_empty() && cut && !outcome.text.trim().is_empty() && (traits.local || continues < MOST_CONTINUES) {
-                continues += 1;
-                carry_on(&mut messages, &mut carried, &outcome.text);
-                continue;
-            }
-            let mut text = outcome.text;
-            if !carried.is_empty() {
-                // The part that was cut and the ask to go on make way for the whole answer.
-                messages.truncate(messages.len() - 2);
-                text = std::mem::take(&mut carried) + &text;
-                continues = 0;
-            }
             if calls.is_empty() {
                 let words = lines.take_said(true);
-                if !words.is_empty() {
-                    messages.push(json!({ "role": "assistant", "content": text }));
-                    messages.extend(words.into_iter().map(|w| json!({ "role": "user", "content": w })));
+                if words.is_empty() {
+                    ended.stopped = unfinished;
+                    return;
+                }
+                messages.push(json!({ "role": "assistant", "content": outcome.text }));
+                messages.extend(words.into_iter().map(|w| json!({ "role": "user", "content": w })));
+                continue;
+            }
+            // A model that does the same thing over and over is slowed down, not stopped: it may be
+            // waiting for something to finish.
+            let this_step: String = calls.iter().map(|c| format!("{} {}\n", c.name, c.arguments)).collect();
+            same = if this_step == last_step { same + 1 } else { 0 };
+            last_step = this_step;
+            if same >= SAME_STEPS {
+                let wait = self.wait_before(same - SAME_STEPS + 1);
+                live.notice(format!("It does the same step again and again, so Catbot waits {} seconds before this one.", wait.as_secs().max(1)));
+                if lines.or_stop(tokio::time::sleep(wait)).await.is_none() {
                     continue;
                 }
-                if !tools_json.as_array().is_none_or(Vec::is_empty) && stalled(&text) {
-                    if traits.local || nudges < MOST_NUDGES {
-                        nudges += 1;
-                        live.notice(format!("It stopped in the middle of its task, so Catbot told it to go on ({nudges})."));
-                        messages.push(json!({ "role": "assistant", "content": text }));
-                        messages.push(json!({ "role": "user", "content": NUDGE }));
-                        // It takes words again until it has really ended.
-                        lines.said.lock().unwrap_or_else(|e| e.into_inner()).closed = false;
-                        continue;
-                    }
-                    ended.error = Some("The AI stopped in the middle of its task several times. Press Continue to let it go on.".into());
-                }
-                return;
             }
-            nudges = 0;
             let made: Vec<Value> = calls
                 .iter()
                 .map(|c| json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments.to_string() } }))
                 .collect();
-            messages.push(json!({ "role": "assistant", "content": text, "tool_calls": made }));
+            messages.push(json!({ "role": "assistant", "content": outcome.text, "tool_calls": made }));
+            let mut drawn = Vec::new();
             for call in &calls {
                 let Some(output) = self.use_tool(&**provider, ctx, call, lines).await else {
                     ended.stopped = true;
                     return;
                 };
+                drawn.extend(output.assets.iter().filter_map(|id| history::picture(&*self.links.host, *id)));
                 self.attach(output.assets, ended);
                 messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output.text, "ok": output.ok }));
+            }
+            // APIs take pictures only from the person's side, so they come in a message of their own.
+            if !drawn.is_empty() && !pictures.blind {
+                let names: Vec<&str> = drawn.iter().map(|p| p.name.as_str()).collect();
+                messages.push(json!({ "role": "user", "content": format!("[Pictures from the tools above: {}. Only the newest are shown to you.]", names.join(", ")) }));
+                pictures.made = drawn;
             }
         }
     }
@@ -510,16 +491,6 @@ impl TurnRunner {
     }
 }
 
-/// Keeps the cut answer and asks for the rest of it.
-fn carry_on(messages: &mut Vec<Value>, carried: &mut String, part: &str) {
-    if !carried.is_empty() {
-        messages.truncate(messages.len() - 2);
-    }
-    carried.push_str(part);
-    messages.push(json!({ "role": "assistant", "content": carried }));
-    messages.push(json!({ "role": "user", "content": CARRY_ON }));
-}
-
 /// What a call does, in a line: its command or its file where it has one.
 fn gist(args: &Value) -> String {
     let what = ["command", "path", "text", "query", "url", "name", "title"].iter().find_map(|k| args[*k].as_str()).map(str::to_string);
@@ -535,11 +506,6 @@ fn sentence(text: &str) -> String {
     if text.ends_with(['.', '!', '?']) { text.into() } else { format!("{text}.") }
 }
 
-fn refuses_pictures(said: &str) -> bool {
-    let said = said.to_lowercase();
-    ["image", "vision", "picture", "multimodal", "multi-modal"].iter().any(|w| said.contains(w))
-}
-
 /// A tool call that a small model wrote out as text.
 fn written_tool_call(text: &str) -> Option<(String, Value)> {
     let (_, after) = text.split_once("<tool_call>")?;
@@ -550,41 +516,9 @@ fn written_tool_call(text: &str) -> Option<(String, Value)> {
     Some((name, args.unwrap_or_else(|| json!({}))))
 }
 
-/// Whether an answer with no tool calls stopped in the middle: nothing in it, or its last sentence
-/// only says what it will do next ("Let me check the data.").
-fn stalled(text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() {
-        return true;
-    }
-    if text.ends_with('?') {
-        return false;
-    }
-    let body = text.trim_end_matches(['.', ':', '…', ' ', '\n']);
-    let last = body.rsplit(['\n', '.', '!']).map(str::trim).find(|s| !s.is_empty()).unwrap_or(body);
-    let last = last.trim_start_matches(['-', '*', '#', ' ']).to_lowercase();
-    let last = ["now, ", "now ", "next, ", "next ", "first, ", "first ", "ok, ", "okay, ", "so "]
-        .iter()
-        .fold(last, |l, lead| l.strip_prefix(lead).map(str::to_string).unwrap_or(l));
-    if ["let me know", "if you", "you can", "when you"].iter().any(|w| last.contains(w)) {
-        return false;
-    }
-    ["let me ", "let's ", "i'll ", "i will ", "i'm going to ", "i am going to ", "going to "].iter().any(|w| last.starts_with(w))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_stop_in_the_middle_is_told_from_an_answer() {
-        for text in ["", "Let me check the file.", "Found it.\nNow I'll write the script:"] {
-            assert!(stalled(text), "{text}");
-        }
-        for text in ["Done.", "Let me know if you want more.", "Shall I go on?", "The file has 3 lines."] {
-            assert!(!stalled(text), "{text}");
-        }
-    }
 
     #[test]
     fn a_call_written_as_text_is_read() {

@@ -1,0 +1,24 @@
+[package]
+name = "schedules"
+description = "Schedules in the person's time zone (once, every, daily, weekly, cron), run now, and messages sent at a set time."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+crew-port = { workspace = true }
+iana-time-zone = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+crew-port = { workspace = true, features = ["stand-in"] }
+job-runs = { workspace = true }

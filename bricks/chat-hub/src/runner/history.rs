@@ -49,6 +49,9 @@ pub(crate) fn read(hub: &SqliteChatHub, host: &dyn ChatHost, turn: &QueuedTurn) 
     }
     let own = hub.get_message(turn.message_id)?;
     let mut text = words_of(host, &own);
+    if let Some(command) = host.command(&turn.bot_id, &own.content) {
+        text = text.replacen(&own.content, &command, 1);
+    }
     let told: Vec<String> = hub.tell_reactions(turn.thread_id)?;
     if !told.is_empty() {
         text.push_str(&format!("\n\n[Since your last turn the person reacted: {}.]", told.join("; ")));
@@ -59,12 +62,14 @@ pub(crate) fn read(hub: &SqliteChatHub, host: &dyn ChatHost, turn: &QueuedTurn) 
     }
     out.messages.push(json!({ "role": "user", "content": text }));
     out.ids.push(Some(own.id));
-    for file in own.attachments.iter().filter(|a| PICTURES.contains(&a.mime.as_str()) && a.bytes <= MOST_PICTURE) {
-        if let Some(bytes) = host.asset(file.asset_id).and_then(|a| std::fs::read(a.path).ok()) {
-            out.images.push(TurnImage { name: file.name.clone(), mime: file.mime.clone(), bytes: bytes.into() });
-        }
-    }
+    out.images = own.attachments.iter().filter_map(|a| picture(host, a.asset_id)).collect();
     Ok(out)
+}
+
+/// A file of the Asset Bus as a picture for an AI, if it is one that AIs take.
+pub(crate) fn picture(host: &dyn ChatHost, asset_id: Uuid) -> Option<TurnImage> {
+    let file = host.asset(asset_id).filter(|a| PICTURES.contains(&a.mime.as_str()) && a.bytes <= MOST_PICTURE)?;
+    Some(TurnImage { bytes: std::fs::read(&file.path).ok()?.into(), name: file.name, mime: file.mime })
 }
 
 /// A message's words, and where its files are.

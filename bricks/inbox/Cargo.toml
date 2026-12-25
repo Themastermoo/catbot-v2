@@ -1,0 +1,21 @@
+[package]
+name = "inbox"
+description = "The Inbox: questions, news, things that need fixing and reviews for the person, read and unread."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+crew-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+crew-port = { workspace = true, features = ["stand-in"] }
+tokio = { workspace = true }

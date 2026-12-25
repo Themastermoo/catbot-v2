@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use turn_port::{ToolContext, ToolDef, ToolOutput, ToolProviderPort};
 
-pub use door::{DoorAnswer, DoorPass, ToolDoor};
+pub use door::{DoorAnswer, DoorPass, ReadPicture, ToolDoor};
 pub use on_demand::{OnDemand, TOOL, TOOL_DETAILS};
 
 #[derive(Default)]

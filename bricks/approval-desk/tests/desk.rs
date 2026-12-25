@@ -156,3 +156,23 @@ async fn answers_must_fit_and_a_yes_must_be_written_down() {
     desk.answer(id, ApprovalAnswer::AllowOnce).unwrap();
     assert!(!waits.await.unwrap().allows());
 }
+
+#[tokio::test]
+async fn some_questions_are_shown_each_time_whatever_was_allowed() {
+    let rules = Arc::new(Rules::default());
+    let desk = Arc::new(ApprovalDesk::new(rules.clone(), Arc::new(Seen::default())).showing_each_time(Box::new(|a| a.action_kind.starts_with("email.send:"))));
+    let turn = Uuid::new_v4();
+    rules.kept.lock().unwrap().push((None, "b".into(), "email.send:1".into()));
+    for says in [ApprovalAnswer::Always, ApprovalAnswer::AllowTurn] {
+        let (d, a) = (desk.clone(), ask(turn, "email.send:1"));
+        let id = a.ask_id;
+        let waits = tokio::spawn(async move { d.ask(a).await });
+        while desk.open().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        desk.answer(id, says).unwrap();
+        assert_eq!(waits.await.unwrap(), ApprovalAnswer::AllowOnce);
+        assert_eq!(rules.log.lock().unwrap().last().unwrap(), "allow:once");
+    }
+    assert_eq!(rules.kept.lock().unwrap().len(), 1, "nothing new was remembered");
+}

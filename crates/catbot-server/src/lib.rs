@@ -8,14 +8,17 @@ pub mod bot_tools;
 pub mod chat_link;
 pub mod engine_link;
 pub mod home_door;
+pub mod mail_watch;
 pub mod routes;
+pub mod team_desk;
+pub mod team_links;
+pub mod tool_wiring;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-use app_connectors::McpTransport;
 use asset_bus::AssetKind;
 use axum::{
     Json, Router,
@@ -28,18 +31,16 @@ use axum::{
 use base64::Engine as _;
 use catbot_foundation::{FoundationEvent, HostConfig};
 use chat_hub::{BotProfile, BotTeam};
-use chrono::{DateTime, Utc};
-use cloud_drivers::CloudProviderConfig;
+use chrono::Utc;
 use computer_drive::{DriveScope, DriveTargetKind, probe_desktop_environment};
 use futures_util::stream::{self, Stream};
-use infer_port::{InferencePort, TurnRequest};
+use infer_port::InferencePort;
 use local_infer::LocalSlotConfig;
 use project_port::{DocStandardProfile, OwnerRef, ProjectRecord, ProjectWorkspacePort};
 use remote_door::PairedDevice;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stage_port::WorkspaceLayout;
-use team_port::{AgentEnvelope, TeamBusPort};
 use uuid::Uuid;
 use voice_port::{PointerHint, VoiceUtterance};
 
@@ -48,26 +49,18 @@ pub use assembly::AssembledHost;
 pub fn build_router(host: Arc<AssembledHost>) -> Router {
     Router::new()
         .route("/", get(ui_index))
-        .route("/assets/style.css", get(ui_css))
-        .route("/assets/mascots.css", get(ui_mascots_css))
-        .route("/assets/app.js", get(ui_js))
-        .route("/assets/marks/{*path}", get(ui_mark_asset))
+        .route("/assets/{*path}", get(ui_asset))
         .route("/api/health", get(health))
         .route("/api/bricks", get(bricks))
         .route("/rpc/v1/gpus", get(list_gpus))
         .route("/rpc/v1/infer/slots", get(list_infer_slots).post(register_infer_slot))
         .route("/rpc/v1/infer/discover", post(discover_infer_slots))
-        .route("/rpc/v1/infer/turn", post(run_infer_turn))
         .route("/rpc/v1/engines", get(list_engines))
         .route("/rpc/v1/engines/{id}/key", post(set_engine_key))
         .route("/rpc/v1/engines/{id}/key/clear", post(clear_engine_key))
-        .route("/rpc/v1/engines/{id}/login", post(start_engine_login))
-        .route("/rpc/v1/engines/login/{login_id}", get(get_engine_login_status))
-        .route("/rpc/v1/engines/login/{login_id}/code", post(submit_engine_login_code))
         .route("/rpc/v1/os/capabilities", get(os_capabilities))
         .route("/rpc/v1/os/execute", post(os_execute_action))
         .route("/rpc/v1/tools", get(list_bot_tools))
-        .route("/rpc/v1/cloud/slots", get(list_cloud_slots).post(register_cloud_slot))
         .route("/rpc/v1/bots", get(list_bots).post(upsert_bot))
         .route("/rpc/v1/chief", get(get_chief_bot).put(put_chief_bot))
         .route("/rpc/v1/teams", get(list_bot_teams).post(upsert_bot_team))
@@ -76,7 +69,6 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/bots/import-v1-history", post(import_v1_history))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
-        .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/folder", get(list_projects_folder))
         .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
@@ -86,12 +78,6 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         )
         .route("/rpc/v1/memory/search", get(search_memory))
         .route("/rpc/v1/memory/map", get(memory_map))
-        .route("/rpc/v1/team/dispatch", post(dispatch_team_envelope))
-        .route("/rpc/v1/team/branches", get(list_team_branches))
-        .route("/rpc/v1/team/branches/{id}/stop", post(stop_team_branch))
-        .route("/rpc/v1/team/inbox", get(team_inbox))
-        .route("/rpc/v1/team/blackboard/{scope}", get(read_team_blackboard))
-        .route("/rpc/v1/skills", get(list_skills))
         .route("/rpc/v1/expansions", get(list_expansions))
         .route("/rpc/v1/expansions/register", post(register_expansion))
         .route("/rpc/v1/expansions/{id}/revoke", post(revoke_expansion))
@@ -114,24 +100,6 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/voice/transcribe", post(voice_transcribe))
         .route("/rpc/v1/voice/interrupt", post(voice_interrupt))
         .route("/rpc/v1/voice/chunk-preview", post(voice_chunk_preview))
-        .route("/rpc/v1/channels", get(list_channels).post(create_channel))
-        .route("/rpc/v1/channels/{id}/members", post(add_channel_member))
-        .route(
-            "/rpc/v1/channels/{id}/messages",
-            get(list_channel_messages).post(post_channel_message),
-        )
-        .route("/rpc/v1/triggers", get(list_triggers).post(create_trigger))
-        .route("/rpc/v1/triggers/{id}/toggle", post(toggle_trigger))
-        .route("/rpc/v1/triggers/fire", post(fire_trigger_event))
-        .route("/rpc/v1/jobs", get(list_scheduled_jobs).post(create_scheduled_job))
-        .route("/rpc/v1/jobs/tick", post(tick_scheduled_jobs))
-        .route("/rpc/v1/mcp/servers", get(list_mcp_servers).post(upsert_mcp_server))
-        .route("/rpc/v1/mcp/servers/{id}/probe", post(probe_mcp_server))
-        .route("/rpc/v1/pages", get(list_published_pages).post(publish_page))
-        .route("/pages/{slug}", get(serve_published_page))
-        .route("/rpc/v1/email/accounts", get(list_email_accounts).post(upsert_email_account))
-        .route("/rpc/v1/email/drafts", get(list_email_drafts).post(create_email_draft))
-        .route("/rpc/v1/email/drafts/{id}/approve", post(approve_email_draft))
         .route("/rpc/v1/devices", get(list_devices))
         .route("/rpc/v1/devices/pairing", post(create_pairing_code))
         .route("/rpc/v1/devices/pair", post(exchange_pairing))
@@ -163,7 +131,6 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/teams", get(list_bot_teams))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
-        .route("/rpc/v1/approvals/grant", post(grant_approval_rule))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
         .route("/rpc/v1/projects/folder", get(list_projects_folder))
         .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
@@ -173,11 +140,6 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         )
         .route("/rpc/v1/memory/search", get(search_memory))
         .route("/rpc/v1/memory/map", get(memory_map))
-        .route("/rpc/v1/team/dispatch", post(dispatch_team_envelope))
-        .route("/rpc/v1/team/branches", get(list_team_branches))
-        .route("/rpc/v1/team/branches/{id}/stop", post(stop_team_branch))
-        .route("/rpc/v1/team/inbox", get(team_inbox))
-        .route("/rpc/v1/team/blackboard/{scope}", get(read_team_blackboard))
         .route("/rpc/v1/assets", get(list_assets))
         .route("/rpc/v1/assets/{id}/blob", get(get_asset_blob))
         .route("/rpc/v1/studio/health", get(studio_health))
@@ -192,17 +154,6 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/voice/transcribe", post(voice_transcribe))
         .route("/rpc/v1/voice/interrupt", post(voice_interrupt))
         .route("/rpc/v1/voice/chunk-preview", post(voice_chunk_preview))
-        .route("/rpc/v1/channels", get(list_channels).post(create_channel))
-        .route("/rpc/v1/channels/{id}/members", post(add_channel_member))
-        .route(
-            "/rpc/v1/channels/{id}/messages",
-            get(list_channel_messages).post(post_channel_message),
-        )
-        .route("/rpc/v1/triggers", get(list_triggers))
-        .route("/rpc/v1/jobs", get(list_scheduled_jobs))
-        .route("/rpc/v1/mcp/servers", get(list_mcp_servers))
-        .route("/rpc/v1/pages", get(list_published_pages))
-        .route("/rpc/v1/email/drafts", get(list_email_drafts))
         .route("/rpc/v1/devices", get(list_devices))
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
@@ -216,11 +167,11 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
 
     Router::new()
         .route("/", get(ui_index))
-        .route("/assets/style.css", get(ui_css))
-        .route("/assets/app.js", get(ui_js))
+        .route("/assets/{*path}", get(ui_asset))
         .route("/remote/health", get(remote_health))
         .route("/rpc/v1/devices/pair", post(exchange_pairing))
-        .route("/pages/{slug}", get(serve_published_page))
+        .merge(routes::public())
+        .merge(routes::remote_open())
         .merge(protected)
         .with_state(host)
 }
@@ -309,37 +260,32 @@ fn check_loopback_origin(headers: &HeaderMap) -> Result<(), StatusCode> {
     Ok(())
 }
 
-async fn ui_index() -> Html<&'static str> {
-    Html(catbot_ui::INDEX_HTML)
+/// The page. Never kept by a browser, so it always points at this version's files.
+async fn ui_index() -> impl IntoResponse {
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, catbot_ui::PAGE_CSP),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Html(catbot_ui::index()),
+    )
 }
 
-async fn ui_css() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], catbot_ui::STYLE_CSS)
-}
-
-async fn ui_mascots_css() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], catbot_ui::MASCOTS_CSS)
-}
-
-async fn ui_mark_asset(Path(path): Path<String>) -> Response {
-    match catbot_ui::mark_asset(&path) {
-        Some(bytes) => (
+async fn ui_asset(Path(path): Path<String>) -> Response {
+    match catbot_ui::asset(&path) {
+        Some(file) => (
             [
-                (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (header::CONTENT_TYPE, file.content_type),
+                (header::CACHE_CONTROL, file.cache_control),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
-            bytes,
+            file.bytes,
         )
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
-}
-
-async fn ui_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-        catbot_ui::APP_JS,
-    )
 }
 
 async fn health(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
@@ -394,25 +340,9 @@ async fn list_gpus(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
 }
 
 async fn list_infer_slots(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    host.look_for_local_models().await;
     let slots = host.local_infer.registered_configs();
     Json(json!({ "slots": slots }))
-}
-
-async fn list_cloud_slots(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
-    let slots = host.cloud_slots.lock().unwrap().clone();
-    Json(json!({ "slots": slots }))
-}
-
-async fn register_cloud_slot(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(cfg): Json<CloudProviderConfig>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let slots = host
-        .save_cloud_slot(cfg)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(json!({ "slots": slots })))
 }
 
 async fn register_infer_slot(
@@ -425,20 +355,6 @@ async fn register_infer_slot(
         .register_slot(cfg.clone())
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(json!({ "slot": cfg })))
-}
-
-async fn run_infer_turn(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(req): Json<TurnRequest>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let resp = host
-        .local_infer
-        .run_turn(req)
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-    Ok(Json(json!({ "response": resp })))
 }
 
 #[derive(Deserialize, Default)]
@@ -498,6 +414,7 @@ async fn upsert_bot(
 }
 
 async fn list_engines(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    host.look_for_local_models().await;
     let local_models: Vec<String> = host
         .local_infer
         .list_slots()
@@ -539,50 +456,6 @@ async fn clear_engine_key(
         .clear_api_key(&id)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(json!({ "ok": true, "engine_id": id })))
-}
-
-async fn start_engine_login(
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let session = host
-        .engine_hub
-        .start_cli_login(&id)
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "login": session })))
-}
-
-async fn get_engine_login_status(
-    Path(login_id): Path<Uuid>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let info = host
-        .engine_hub
-        .login_status(login_id)
-        .ok_or((StatusCode::NOT_FOUND, "unknown login session".into()))?;
-    Ok(Json(json!({ "login": info })))
-}
-
-#[derive(Deserialize)]
-struct SubmitLoginCodeBody {
-    code: String,
-}
-
-async fn submit_engine_login_code(
-    headers: HeaderMap,
-    Path(login_id): Path<Uuid>,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<SubmitLoginCodeBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    host.engine_hub
-        .submit_login_code(login_id, &body.code)
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "ok": true })))
 }
 
 async fn os_capabilities(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
@@ -840,36 +713,6 @@ async fn list_thread_messages(
     Ok(Json(json!({ "messages": messages })))
 }
 
-#[derive(Deserialize)]
-struct GrantApprovalBody {
-    bot_id: String,
-    action_kind: String,
-}
-
-async fn grant_approval_rule(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<GrantApprovalBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let remote_dev =
-        check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
-    let op_id = parse_operation_id(&headers);
-    let resp_json = json!({ "ok": true, "deduplicated": false });
-    if let (Some(dev), Some(oid)) = (&remote_dev, op_id) {
-        let cached_payload = json!({ "ok": true, "deduplicated": true }).to_string();
-        if let Ok(Some(existing)) =
-            host.remote_door
-                .deduplicate_operation(oid, dev.device_id, &cached_payload)
-            && let Ok(val) = serde_json::from_str::<Value>(&existing)
-        {
-            return Ok(Json(val));
-        }
-    }
-    host.approval_gate
-        .grant_always(&body.bot_id, &body.action_kind);
-    Ok(Json(resp_json))
-}
-
 async fn list_projects(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, StatusCode> {
     let projects = host
         .project_hub
@@ -1113,53 +956,6 @@ async fn recent_audit(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     Json(json!({ "entries": entries }))
 }
 
-async fn dispatch_team_envelope(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(envelope): Json<AgentEnvelope>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    host.agent_team
-        .dispatch(envelope)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-async fn list_team_branches(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
-    Json(json!({ "branches": host.agent_team.list_branches() }))
-}
-
-async fn stop_team_branch(
-    headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let stopped = host.agent_team.stop_branch(id);
-    Ok(Json(json!({ "stopped": stopped })))
-}
-
-async fn team_inbox(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
-    Json(json!({ "items": host.agent_team.inbox_items(50) }))
-}
-
-async fn read_team_blackboard(
-    Path(scope): Path<String>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Json<Value> {
-    Json(json!({ "entries": host.agent_team.read_blackboard(&scope) }))
-}
-
-async fn list_skills(
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let skills = host
-        .skills_runner
-        .list_skills()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "skills": skills })))
-}
-
 async fn list_expansions(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     Json(json!({ "expansions": host.connector_host.list_expansions() }))
 }
@@ -1206,7 +1002,25 @@ async fn get_asset_blob(
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
     let mime = header::HeaderValue::from_str(&rec.mime_type)
         .unwrap_or_else(|_| header::HeaderValue::from_static("application/octet-stream"));
-    Ok(([(header::CONTENT_TYPE, mime)], bytes))
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff")),
+            (header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(asset_policy(&rec.mime_type))),
+        ],
+        bytes,
+    ))
+}
+
+/// A stored file can come from a bot, a mail or a website. Opened by its own address, it must not
+/// run script as Catbot's page. A PDF is shown by the browser's own viewer, which a sandbox blocks.
+fn asset_policy(mime: &str) -> &'static str {
+    let kind = mime.split(';').next().unwrap_or_default().trim();
+    if kind.eq_ignore_ascii_case("application/pdf") {
+        "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'"
+    } else {
+        "sandbox; default-src 'none'; img-src data:; media-src 'self'; style-src 'unsafe-inline'"
+    }
 }
 
 async fn studio_health(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
@@ -1579,7 +1393,7 @@ async fn voice_interrupt(
     headers: HeaderMap,
     State(host): State<Arc<AssembledHost>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
     host.voice_engine.interrupt();
     Ok(Json(json!({ "interrupted": true })))
 }
@@ -1597,469 +1411,6 @@ async fn voice_chunk_preview(
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let res = voice_engine::split_speakable_chunks(&body.text, &opts, &cancel);
     Json(json!({ "chunks": res.chunks, "cancelled": res.cancelled }))
-}
-
-async fn list_channels(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
-    let channels = host
-        .automation_hub
-        .list_channels()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "channels": channels })))
-}
-
-#[derive(Deserialize)]
-struct CreateChannelBody {
-    name: String,
-    #[serde(default)]
-    topic: String,
-    #[serde(default)]
-    burst_mode: bool,
-}
-
-async fn create_channel(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<CreateChannelBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let ch = host
-        .automation_hub
-        .create_channel(automation_hub::CreateChannel {
-            id: None,
-            name: body.name,
-            topic: body.topic,
-            burst_mode: body.burst_mode,
-            max_concurrency: None,
-            max_burst_depth: None,
-        })
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "channel": ch })))
-}
-
-#[derive(Deserialize)]
-struct AddChannelMemberBody {
-    bot_id: String,
-    #[serde(default)]
-    role: Option<String>,
-}
-
-async fn add_channel_member(
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<AddChannelMemberBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
-    let member = host
-        .automation_hub
-        .add_member(&id, &body.bot_id, body.role.as_deref())
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "member": member })))
-}
-
-async fn list_channel_messages(
-    Path(id): Path<String>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let messages = host
-        .automation_hub
-        .list_messages(&id, 50)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    let members = host
-        .automation_hub
-        .list_members(&id)
-        .unwrap_or_default();
-    Ok(Json(json!({ "messages": messages, "members": members })))
-}
-
-#[derive(Deserialize)]
-struct PostChannelMessageBody {
-    sender_id: String,
-    #[serde(default)]
-    sender_is_bot: bool,
-    body: String,
-    #[serde(default)]
-    reply_to_id: Option<Uuid>,
-}
-
-async fn post_channel_message(
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<PostChannelMessageBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
-    let msg = host
-        .automation_hub
-        .post_message(automation_hub::PostMessage {
-            channel_id: id.clone(),
-            sender_id: body.sender_id.clone(),
-            sender_is_bot: body.sender_is_bot,
-            body: body.body,
-            reply_to_id: body.reply_to_id,
-        })
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-
-    let burst_plan = host
-        .automation_hub
-        .plan_burst_dispatch(&msg, None)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let mut dispatched = 0usize;
-    for target in &burst_plan.targets {
-        if let Ok(env) = target.to_delegate_envelope(&body.sender_id)
-            && host.agent_team.dispatch(env).is_ok()
-        {
-            dispatched += 1;
-        }
-    }
-    Ok(Json(json!({
-        "message": msg,
-        "burst_plan": burst_plan,
-        "dispatched": dispatched
-    })))
-}
-
-async fn list_triggers(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
-    let triggers = host
-        .automation_hub
-        .list_triggers()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "triggers": triggers })))
-}
-
-#[derive(Deserialize)]
-struct CreateTriggerBody {
-    name: String,
-    on_event_topic: String,
-    #[serde(default)]
-    payload_contains: Option<String>,
-    bot_id: String,
-    prompt_template: String,
-    #[serde(default)]
-    cooldown_seconds: i64,
-}
-
-async fn create_trigger(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<CreateTriggerBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let trig = host
-        .automation_hub
-        .create_trigger(automation_hub::CreateTrigger {
-            name: body.name,
-            on_event_topic: body.on_event_topic,
-            payload_contains: body.payload_contains,
-            bot_id: body.bot_id,
-            prompt_template: body.prompt_template,
-            enabled: true,
-            cooldown_seconds: body.cooldown_seconds,
-        })
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "trigger": trig })))
-}
-
-#[derive(Deserialize)]
-struct ToggleBody {
-    enabled: bool,
-}
-
-async fn toggle_trigger(
-    headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<ToggleBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    host.automation_hub
-        .set_trigger_enabled(id, body.enabled)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    Ok(Json(json!({ "ok": true, "enabled": body.enabled })))
-}
-
-#[derive(Deserialize)]
-struct FireTriggerBody {
-    topic: String,
-    payload: String,
-}
-
-async fn fire_trigger_event(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<FireTriggerBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let fired = host
-        .automation_hub
-        .evaluate_event(&body.topic, &body.payload)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "fired": fired })))
-}
-
-async fn list_scheduled_jobs(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
-    let jobs = host
-        .automation_hub
-        .list_scheduled_jobs()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "jobs": jobs })))
-}
-
-#[derive(Deserialize)]
-struct CreateScheduledJobBody {
-    name: String,
-    bot_id: String,
-    prompt: String,
-    #[serde(default)]
-    next_run_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    interval_seconds: Option<i64>,
-}
-
-async fn create_scheduled_job(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<CreateScheduledJobBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let job = host
-        .automation_hub
-        .create_scheduled_job(automation_hub::CreateScheduledJob {
-            name: body.name,
-            bot_id: body.bot_id,
-            prompt: body.prompt,
-            next_run_at: body.next_run_at.unwrap_or_else(Utc::now),
-            interval_seconds: body.interval_seconds,
-            enabled: true,
-        })
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "job": job })))
-}
-
-async fn tick_scheduled_jobs(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let claimed = host
-        .automation_hub
-        .claim_due_jobs(Utc::now())
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "claimed": claimed })))
-}
-
-async fn list_mcp_servers(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
-    let servers = host
-        .app_connectors
-        .list_mcp_servers()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "servers": servers })))
-}
-
-#[derive(Deserialize)]
-struct UpsertMcpBody {
-    server_id: String,
-    #[serde(default)]
-    name: String,
-    transport: McpTransport,
-    target: String,
-    #[serde(default)]
-    args: Vec<String>,
-    #[serde(default)]
-    env_vars: Vec<String>,
-}
-
-async fn upsert_mcp_server(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<UpsertMcpBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let srv = host
-        .app_connectors
-        .upsert_mcp_server(
-            body.server_id,
-            body.name,
-            body.transport,
-            body.target,
-            body.args,
-            body.env_vars,
-        )
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "server": srv })))
-}
-
-async fn probe_mcp_server(
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let tools = host
-        .app_connectors
-        .probe_http_mcp_tools(&id)
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-    Ok(Json(json!({ "tools": tools })))
-}
-
-async fn list_published_pages(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
-    let pages = host
-        .app_connectors
-        .list_published_pages()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "pages": pages })))
-}
-
-#[derive(Deserialize)]
-struct PublishPageBody {
-    slug: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default = "default_page_bot")]
-    bot_id: String,
-    body: String,
-}
-
-fn default_page_bot() -> String {
-    "codemonkey".into()
-}
-
-async fn publish_page(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<PublishPageBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
-    let page = host
-        .app_connectors
-        .publish_page(body.slug, body.title, body.bot_id, body.body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    host.foundation
-        .lock()
-        .unwrap()
-        .registry
-        .event_bus()
-        .publish(FoundationEvent {
-            topic: "stage.page".into(),
-            source_brick: "app-connectors".into(),
-            payload: json!({ "slug": page.slug, "title": page.title, "bot_id": page.bot_id }),
-        });
-    Ok(Json(json!({ "page": page, "url": format!("/pages/{}", page.slug) })))
-}
-
-async fn serve_published_page(
-    Path(slug): Path<String>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let page = host
-        .app_connectors
-        .get_published_page(&slug)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data:",
-            ),
-        ],
-        page.body,
-    ))
-}
-
-async fn list_email_accounts(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
-    let accounts = host
-        .app_connectors
-        .list_email_accounts()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "accounts": accounts })))
-}
-
-#[derive(Deserialize)]
-struct UpsertEmailAccountBody {
-    account_id: String,
-    #[serde(default)]
-    label: String,
-    from_address: String,
-    smtp_host: String,
-    #[serde(default = "default_smtp_port")]
-    smtp_port: u16,
-    secret_env_var: String,
-}
-
-fn default_smtp_port() -> u16 {
-    587
-}
-
-async fn upsert_email_account(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<UpsertEmailAccountBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let acct = host
-        .app_connectors
-        .upsert_email_account(
-            body.account_id,
-            body.label,
-            body.from_address,
-            body.smtp_host,
-            body.smtp_port,
-            body.secret_env_var,
-        )
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "account": acct })))
-}
-
-async fn list_email_drafts(State(host): State<Arc<AssembledHost>>) -> Result<Json<Value>, (StatusCode, String)> {
-    let drafts = host
-        .app_connectors
-        .list_email_drafts()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "drafts": drafts })))
-}
-
-#[derive(Deserialize)]
-struct CreateEmailDraftBody {
-    account_id: String,
-    bot_id: String,
-    to_address: String,
-    subject: String,
-    body: String,
-}
-
-async fn create_email_draft(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<CreateEmailDraftBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
-    let draft = host
-        .app_connectors
-        .create_email_draft(
-            body.account_id,
-            body.bot_id,
-            body.to_address,
-            body.subject,
-            body.body,
-        )
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "draft": draft })))
-}
-
-async fn approve_email_draft(
-    headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
-    let draft = host
-        .app_connectors
-        .approve_and_queue_send(id)
-        .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
-    Ok(Json(json!({ "draft": draft })))
 }
 
 #[derive(Deserialize)]
@@ -2271,17 +1622,11 @@ async fn event_stream(
         .subscribe();
 
     let s = stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
-                    let sse = Event::default().event(ev.topic).data(data);
-                    return Some((Ok(sse), rx));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-            }
-        }
+        // Too slow: some events are lost, perhaps the end of a turn. Ending the stream makes the
+        // page connect again, and a page that connects reads how things stand.
+        let ev = rx.recv().await.ok()?;
+        let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
+        Some((Ok(Event::default().event(ev.topic).data(data)), rx))
     });
 
     Sse::new(s).keep_alive(KeepAlive::default())
@@ -2306,15 +1651,18 @@ pub async fn serve_with_remote(
         return Err(format!("refusing non-loopback remote door address {remote_addr}").into());
     }
     let listen: SocketAddr = config.listen_addr;
-    let host = AssembledHost::boot(config, false, None)?;
-    spawn_automation_runner(Arc::clone(&host));
-    host.start_chat();
-    let home_app = build_router(Arc::clone(&host));
+    // The addresses first: a second Catbot stops here, before it takes up the first one's work.
     let home_listener = tokio::net::TcpListener::bind(listen).await?;
+    let remote_listener = match remote_listen {
+        Some(remote_addr) => Some(tokio::net::TcpListener::bind(remote_addr).await?),
+        None => None,
+    };
+    let host = AssembledHost::boot(config, false, None)?;
+    host.start();
+    let home_app = build_router(Arc::clone(&host));
 
-    if let Some(remote_addr) = remote_listen {
+    if let Some(remote_listener) = remote_listener {
         let remote_app = build_remote_router(Arc::clone(&host));
-        let remote_listener = tokio::net::TcpListener::bind(remote_addr).await?;
         let home_fut = async move { axum::serve(home_listener, home_app).await };
         let remote_fut = async move { axum::serve(remote_listener, remote_app).await };
         tokio::try_join!(home_fut, remote_fut)?;
@@ -2374,8 +1722,7 @@ pub async fn prepare_embedded_server(
         *host.studio_endpoint.lock().unwrap() = studio_url;
         *host.studio_key.lock().unwrap() = Some(studio_key);
     }
-    spawn_automation_runner(Arc::clone(&host));
-    host.start_chat();
+    host.start();
     let home_app = build_router(Arc::clone(&host));
 
     let serve_fut = async move {
@@ -2427,72 +1774,19 @@ pub async fn prepare_embedded_server(
     Ok((actual_addr, serve_fut))
 }
 
-/// Spawns lightweight background loops for scheduled jobs and event-bus automation triggers.
-fn spawn_automation_runner(host: Arc<AssembledHost>) {
-    let sched_host = Arc::clone(&host);
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
-        loop {
-            interval.tick().await;
-            if let Ok(claimed) = sched_host.automation_hub.claim_due_jobs(Utc::now()) {
-                for job in claimed {
-                    let _ = sched_host.agent_team.dispatch(AgentEnvelope::Delegate {
-                        task_id: Uuid::new_v4(),
-                        from_bot: "scheduler".into(),
-                        to_bot: job.bot_id,
-                        goal: job.prompt,
-                        context_slice: json!({ "job_id": job.job_id, "name": job.name }),
-                        max_steps: Some(4),
-                    });
-                }
-            }
-        }
-    });
-
-    let trig_host = Arc::clone(&host);
-    let mut rx = host
-        .foundation
-        .lock()
-        .unwrap()
-        .registry
-        .event_bus()
-        .subscribe();
-    tokio::spawn(async move {
-        loop {
-            let ev = match rx.recv().await {
-                Ok(ev) => ev,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
-            };
-            // A turn's words as they come: many, and never a trigger's business.
-            if ev.topic == "turn.event" {
-                continue;
-            }
-            let payload_str = ev.payload.to_string();
-            if let Ok(fired) = trig_host
-                .automation_hub
-                .evaluate_event(&ev.topic, &payload_str)
-            {
-                for item in fired {
-                    let _ = trig_host.agent_team.dispatch(AgentEnvelope::Delegate {
-                        task_id: Uuid::new_v4(),
-                        from_bot: "trigger".into(),
-                        to_bot: item.bot_id,
-                        goal: item.prompt,
-                        context_slice: json!({ "trigger_id": item.trigger_id, "topic": ev.topic }),
-                        max_steps: Some(4),
-                    });
-                }
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpu_lease::{GpuDevice, GpuVendor};
     use stage_port::PanelRole;
+
+    #[test]
+    fn a_stored_file_opened_by_itself_cannot_run_script() {
+        for mime in ["text/html", "image/svg+xml; charset=utf-8", "application/xhtml+xml", "", "application/pdfx"] {
+            assert!(asset_policy(mime).starts_with("sandbox;"), "{mime}");
+        }
+        assert!(!asset_policy("Application/PDF").contains("script-src"));
+    }
 
     #[test]
     fn full_foundation_assembles_persists_projects_and_layout_and_stops_cleanly() {
@@ -2507,7 +1801,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 23);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 41);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.
@@ -2654,32 +1948,17 @@ mod tests {
         assert_eq!(ok_health.status(), StatusCode::OK);
 
         let op_id = Uuid::new_v4().to_string();
-        let first_grant: Value = client
-            .post(format!("{base}/rpc/v1/approvals/grant"))
-            .header(header::AUTHORIZATION, format!("Bearer {key}"))
-            .header("x-catbot-operation-id", &op_id)
-            .header("origin", "https://pc.example.ts.net")
-            .json(&json!({ "bot_id": "codemonkey", "action_kind": "fs.read" }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(first_grant["deduplicated"], json!(false));
-
-        let dup_grant: Value = client
-            .post(format!("{base}/rpc/v1/approvals/grant"))
-            .header(header::AUTHORIZATION, format!("Bearer {key}"))
-            .header("x-catbot-operation-id", &op_id)
-            .json(&json!({ "bot_id": "codemonkey", "action_kind": "fs.read" }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(dup_grant["deduplicated"], json!(true));
+        host.engine_hub.set_url_override("ollama", "http://127.0.0.1:9".into());
+        let again = |text: &'static str| {
+            let request = client.post(format!("{base}/rpc/v1/turns")).header(header::AUTHORIZATION, format!("Bearer {key}"));
+            let request = request.header("x-catbot-operation-id", &op_id).header("origin", "https://pc.example.ts.net");
+            async move { request.json(&json!({ "bot_id": "codemonkey", "text": text, "engine_id": "ollama" })).send().await.unwrap().json::<Value>().await.unwrap() }
+        };
+        let first = again("hi").await;
+        assert!(first["turn_id"].is_string(), "{first}");
+        assert_eq!(again("hi").await, first, "sent again, answered from before");
+        let chat = Uuid::parse_str(first["thread_id"].as_str().unwrap()).unwrap();
+        assert_eq!(host.chat_hub.list_messages(chat, 10).unwrap().iter().filter(|m| m.role == "user").count(), 1);
 
         // 5. Unpairing revokes remote access immediately.
         assert!(host.remote_door.unpair_device(dev_id));

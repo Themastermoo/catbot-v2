@@ -119,10 +119,10 @@ impl WorkspaceToolProvider {
                 if command.trim().is_empty() {
                     return Err("run_command needs a command".into());
                 }
-                // Catbot can't tell from the words whether a command changes a read-only folder.
-                let names_read_only = ws.names_read_only(&command);
-                if ws.mode != "bypassPermissions" || names_read_only {
-                    let kind = if names_read_only { "command!".into() } else { command_kind(&command) };
+                // Catbot can't tell from the words what a command does there.
+                let guarded = ws.names_guarded(&command);
+                if ws.mode != "bypassPermissions" || guarded {
+                    let kind = if guarded { "command!".into() } else { command_kind(&command) };
                     let short: String = command.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
                     self.ask(ctx, kind, format!("Run {short}"), command.clone()).await?;
                 }

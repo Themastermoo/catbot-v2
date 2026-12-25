@@ -1,0 +1,23 @@
+[package]
+name = "engine-setup"
+description = "Installs AI programs and signs them in without a terminal."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+engine-kit = { workspace = true }
+flate2 = "1"
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { version = "0.4", default-features = false }
+tokio = { workspace = true }
+uuid = { workspace = true }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }

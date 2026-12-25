@@ -53,6 +53,8 @@ pub struct SqlLedger {
     conn: Connection,
     db_path: Option<PathBuf>,
     backup_dir: Option<PathBuf>,
+    /// One copy, from before the first change, serves the whole start: each brick migrates by itself.
+    backed_up: bool,
 }
 
 impl SqlLedger {
@@ -113,6 +115,7 @@ impl SqlLedger {
             conn,
             db_path,
             backup_dir,
+            backed_up: false,
         })
     }
 
@@ -188,11 +191,13 @@ impl SqlLedger {
 
         // Write a pre-migration hot backup for file-backed databases.
         if self.db_path.is_some()
+            && !self.backed_up
             && let Some(ref bdir) = self.backup_dir
         {
             let stamp = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
             let dest = bdir.join(format!("catbot_v2-{stamp}.db"));
             self.backup_to(&dest)?;
+            self.backed_up = true;
         }
 
         let mut applied_count = 0usize;
@@ -354,6 +359,10 @@ mod tests {
         // Hot backup should exist from the pending migration.
         let backups: Vec<_> = std::fs::read_dir(&backup_dir).unwrap().collect();
         assert_eq!(backups.len(), 1);
+        // The next brick's tables come under the same copy, made before any of them.
+        let m2 = SqlMigration { block_id: "other_brick".into(), sql: "CREATE TABLE other (id TEXT);".into(), ..m1.clone() };
+        assert_eq!(ledger.apply_migrations(&[m2]).unwrap(), 1);
+        assert_eq!(std::fs::read_dir(&backup_dir).unwrap().count(), 1);
 
         // Mutating an already-applied migration must fail checksum check.
         let tampered = SqlMigration {

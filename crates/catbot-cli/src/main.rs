@@ -105,6 +105,9 @@ fn load_config(home: Option<PathBuf>) -> Result<HostConfig, Box<dyn std::error::
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if catbot_server::assembly::run_helper_if_asked() {
+        return Ok(());
+    }
     let cli = Cli::parse();
     let cfg = load_config(cli.home)?;
 

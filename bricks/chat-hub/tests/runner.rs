@@ -19,9 +19,10 @@ use uuid::Uuid;
 enum Does {
     Say(&'static str),
     Call(&'static str, Value),
-    Cut(&'static str),
+    /// Says this, and that it isn't done.
+    Unfinished(&'static str),
     Fail(FailureKind, &'static str),
-    /// Says this, then the stream breaks.
+    /// Says this, then fails, with a conversation that can go on.
     Break(&'static str),
     /// Says this, then waits until it is let go or stopped.
     Hold(&'static str),
@@ -32,6 +33,8 @@ struct Ai {
     plan: Mutex<VecDeque<Does>>,
     asked: Mutex<Vec<(String, EngineTurn, usize)>>,
     go: Option<Semaphore>,
+    /// It can't look at pictures.
+    blind: std::sync::atomic::AtomicBool,
 }
 
 impl Ai {
@@ -54,24 +57,27 @@ impl ChatEngine for Ai {
             answers_bare: engine_id != "program",
             compacts_itself: false,
             window: None,
+            small_model: None,
         }
     }
     async fn run(&self, engine_id: &str, turn: EngineTurn, fallbacks: &[FallbackEntry], links: TurnLinks) -> Result<EngineAnswer, EngineFailure> {
         self.asked.lock().unwrap().push((engine_id.into(), turn.clone(), fallbacks.len()));
         let does = self.plan.lock().unwrap().pop_front().unwrap_or(Does::Say("ok"));
         let say = |text: &str| links.observer.on_event(TurnEvent::Text { delta: text.into() });
-        let mut outcome = EngineOutcome { model: "m".into(), usage: EngineUsage { prompt_tokens: 10, completion_tokens: 2, ..Default::default() }, ..Default::default() };
+        let blind = !turn.images.is_empty() && self.blind.load(std::sync::atomic::Ordering::SeqCst);
+        let mut outcome = EngineOutcome { pictures_left_out: blind, model: "m".into(), usage: EngineUsage { prompt_tokens: 10, completion_tokens: 2, ..Default::default() }, ..Default::default() };
         match does {
             Does::Say(text) => outcome.text = text.into(),
             Does::Call(name, arguments) => outcome.tool_calls = vec![EngineToolCall { id: format!("c{}", self.asked.lock().unwrap().len()), name: name.into(), arguments }],
-            Does::Cut(text) => {
+            Does::Unfinished(text) => {
                 outcome.text = text.into();
-                outcome.stop_reason = Some("length".into());
+                outcome.stop_reason = Some("stalled".into());
             }
             Does::Fail(kind, why) => return Err(EngineFailure::new(kind, why)),
             Does::Break(text) => {
                 say(text);
-                return Err(EngineFailure::new(FailureKind::Broken, "the stream broke"));
+                let session = EngineSession { engine_id: engine_id.into(), id: "half".into() };
+                return Err(EngineFailure::new(FailureKind::Broken, "the stream broke").with_session(Some(session)));
             }
             Does::Hold(text) => {
                 say(text);
@@ -93,16 +99,19 @@ impl ChatEngine for Ai {
 }
 
 /// `write` writes a file in the bot's folder after a yes; `big` answers a lot.
-struct Tools(Arc<Person>);
+struct Tools(Arc<Person>, Arc<Mutex<Option<Uuid>>>);
 #[async_trait]
 impl ToolProviderPort for Tools {
     fn provider_id(&self) -> &str {
         "tools"
     }
     async fn tools(&self, _: &ToolContext) -> Vec<ToolDef> {
-        ["write", "big"].map(|n| ToolDef { name: n.into(), description: n.into(), parameters: json!({}) }).into()
+        ["write", "big", "look"].map(|n| ToolDef { name: n.into(), description: n.into(), parameters: json!({}) }).into()
     }
     async fn call(&self, ctx: &ToolContext, tool: &str, args: &Value) -> ToolOutput {
+        if tool == "look" {
+            return ToolOutput { ok: true, text: "The screen.".into(), assets: self.1.lock().unwrap().iter().copied().collect() };
+        }
         if tool == "big" {
             return ToolOutput::ok("data ".repeat(3_000));
         }
@@ -155,6 +164,9 @@ impl ChatHost for Host {
     fn open_door(&self, _: &ToolContext) -> Option<Arc<dyn OpenDoor>> {
         None
     }
+    fn command(&self, _: &str, text: &str) -> Option<String> {
+        text.strip_prefix("/tidy ").map(|rest| format!("Use your skill tidy: {rest}"))
+    }
     fn turn_ended(&self, _: Uuid) {}
 }
 
@@ -166,6 +178,8 @@ struct World {
     host: Arc<Host>,
     person: Arc<Person>,
     runner: Arc<TurnRunner>,
+    /// What the tool `look` shows.
+    screen: Arc<Mutex<Option<Uuid>>>,
 }
 
 impl World {
@@ -185,13 +199,14 @@ impl World {
         let ai = Arc::new(Ai { go: Some(Semaphore::new(0)), ..Ai::default() });
         let host = Arc::new(Host::default());
         let person = Arc::new(Person { yes: Semaphore::new(0), asked: Semaphore::new(0) });
-        let tools = Arc::new(Tools(person.clone()));
+        let screen = Arc::new(Mutex::new(None));
+        let tools = Arc::new(Tools(person.clone(), screen.clone()));
         let mut settings = RunnerSettings::new(tmp.path().join("home"));
         settings.first_wait = Duration::from_millis(5);
         settings.name_chats = false;
         let links = RunnerLinks { engine: ai.clone(), tools: tools.clone(), tools_on_demand: tools, asks: person.clone(), host: host.clone() };
         let runner = TurnRunner::new(hub.clone(), links, settings);
-        Self { tmp, ledger, hub, ai, host, person, runner }
+        Self { tmp, ledger, hub, ai, host, person, runner, screen }
     }
 
     fn chat(&self) -> Uuid {
@@ -371,41 +386,32 @@ async fn the_queue_survives_a_restart_and_what_ran_can_go_on() {
 }
 
 #[tokio::test]
-async fn a_local_model_is_tried_again_and_a_cut_answer_is_carried_on() {
+async fn what_the_ai_did_not_finish_can_go_on_and_nothing_is_asked_twice() {
     let w = World::new("local");
     let chat = w.chat();
-    let down = || Does::Fail(FailureKind::Unavailable, "Ollama is not running");
-    w.ai.plan([down(), down(), down(), down(), down(), Does::Cut("The answer is for"), Does::Break("ty"), Does::Say("-two.")]);
+    // The engine side has tried again already, so a failure is the end of the turn.
+    w.ai.plan([Does::Fail(FailureKind::Unavailable, "Ollama is not running")]);
     w.send(chat, "?");
     let answer = w.quiet(chat).await.remove(1);
-    assert_eq!(answer.content, "The answer is forty-two.");
-    assert!(!answer.stopped_early && answer.notices.len() == 5, "{:?}", answer.notices);
-    let last = w.ai.asked().pop().unwrap();
-    assert_eq!(said_to(&last)[..2], ["user: ?", "bot: The answer is forty"]);
-
-    // An online AI is tried a few times, then says so, and the turn can go on later.
-    let w = World::new("api");
-    let chat = w.chat();
-    w.ai.plan([down(), down(), down()]);
-    w.send(chat, "?");
-    let answer = w.quiet(chat).await.remove(1);
-    assert!(answer.stopped_early && answer.content == "Ollama is not running.");
-    assert_eq!(w.ai.asked().len(), 3);
-    w.ai.plan([Does::Fail(FailureKind::NotSignedIn, "Sign in first")]);
+    assert!(answer.stopped_early && answer.content == "Ollama is not running." && w.ai.asked().len() == 1);
+    w.hub.add_message(chat, &chat_hub::NewMessage { role: "note".into(), content: "Scout asked Kiwi.".into(), ..Default::default() }).unwrap();
+    w.ai.plan([Does::Unfinished("Let me check.")]);
     w.runner.continue_thread(chat).unwrap();
-    assert_eq!(w.quiet(chat).await.last().unwrap().content, "Sign in first.");
-    assert_eq!(w.ai.asked().len(), 4, "a missing sign-in is not tried again");
+    let answer = w.quiet(chat).await.pop().unwrap();
+    assert!(answer.stopped_early && answer.content == "Let me check.");
+    assert!(said_to(&w.ai.asked()[1]).iter().all(|m| !m.contains("Scout asked")), "a note is nobody's words");
 }
 
 #[tokio::test]
-async fn a_model_that_stops_mid_task_is_told_to_go_on() {
-    let w = World::new("api");
+async fn a_model_that_repeats_one_step_is_slowed_down_and_long_arguments_are_not_kept() {
+    let w = World::new("local");
     let chat = w.chat();
-    w.ai.plan([Does::Say("Let me check the file."), Does::Call("big", json!({})), Does::Say("It is fine.")]);
-    w.send(chat, "check");
+    let step = || Does::Call("big", json!({ "text": "x".repeat(5_000) }));
+    w.ai.plan((0..9).map(|_| step()).chain([Does::Say("Done.")]));
+    w.send(chat, "go");
     let answer = w.quiet(chat).await.remove(1);
-    assert_eq!(answer.content, "Let me check the file.\n\nIt is fine.");
-    assert_eq!(answer.tool_trace.len(), 1);
+    assert_eq!(answer.notices.iter().filter(|n| n.contains("again and again")).count(), 4);
+    assert!(answer.tool_trace[0].args["text"].as_str().unwrap().len() < 3_000);
 }
 
 #[tokio::test]
@@ -495,10 +501,13 @@ async fn an_account_program_keeps_its_conversation_until_another_ai_has_answered
     let sessions: Vec<bool> = w.ai.asked().iter().map(|t| t.session.is_some()).collect();
     assert_eq!(sessions, [false, true, false, false]);
     assert_eq!(said_to(&w.ai.asked()[3]).len(), 7, "a fresh one is shown the whole chat");
-    // An old conversation that is turned down goes again in a fresh one.
-    w.ai.plan([Does::Fail(FailureKind::Failed, "no such conversation"), Does::Say("Here again")]);
+    // A turn that broke off keeps the conversation as far as it got, for Continue.
+    w.ai.plan([Does::Break("Half")]);
     w.send(chat, "e");
-    assert_eq!(w.quiet(chat).await.pop().unwrap().content, "Here again");
+    w.quiet(chat).await;
+    w.runner.continue_thread(chat).unwrap();
+    w.quiet(chat).await;
+    assert_eq!(w.ai.asked().pop().unwrap().session.unwrap().id, "half");
 }
 
 #[tokio::test]
@@ -510,12 +519,20 @@ async fn files_reactions_and_undone_changes_reach_the_bot() {
     std::fs::write(&picture, "png").unwrap();
     let ids = [Uuid::new_v4(), Uuid::new_v4()];
     w.host.files.lock().unwrap().extend([(ids[0], note.clone(), "text/plain".to_string()), (ids[1], picture, "image/png".to_string())]);
-    w.ai.plan([Does::Fail(FailureKind::Failed, "400: this model has no vision"), Does::Say("A cat.")]);
+    // A tool's picture is shown too, until the AI says that it can't see.
+    *w.screen.lock().unwrap() = Some(ids[1]);
+    let look = || Does::Call("look", json!({}));
+    w.ai.plan([look(), Does::Hold("A cat.")]);
     let sent = w.runner.submit(NewTurn { bot_id: "moxie".into(), thread_id: Some(chat), text: "look".into(), attachments: ids.into(), ..Default::default() }).unwrap();
     assert_eq!(sent.message.attachments[0].name, "note.txt");
+    w.until("the first look", |w| w.ai.asked().len() == 2).await;
+    w.ai.blind.store(true, std::sync::atomic::Ordering::SeqCst);
+    w.ai.go.as_ref().unwrap().add_permits(1);
     let answer = w.quiet(chat).await.remove(1);
     let asked = w.ai.asked();
-    assert_eq!((asked[0].images.len(), asked[1].images.len()), (1, 0), "an AI that can't see goes on without the picture");
+    assert_eq!((asked[0].images.len(), asked[1].images.len()), (1, 2));
+    assert!(said_to(&asked[1]).last().unwrap().contains("Pictures from the tools above: cat.png"));
+    assert_eq!(answer.attachments.len(), 1);
     assert!(said_to(&asked[0])[0].contains(&note.display().to_string()));
     assert_eq!(answer.content, "A cat.");
     let gone = NewTurn { bot_id: "moxie".into(), text: "x".into(), attachments: vec![Uuid::new_v4()], ..Default::default() };
@@ -525,6 +542,13 @@ async fn files_reactions_and_undone_changes_reach_the_bot() {
     w.send(chat, "next");
     w.quiet(chat).await;
     assert!(said_to(&w.ai.asked()[2]).last().unwrap().contains("reacted: 👍 on your message \"A cat.\""));
+    let turn = w.runner.submit(NewTurn { bot_id: "moxie".into(), thread_id: Some(chat), text: "/tidy the desk".into(), attachments: ids[1..].into(), ..Default::default() }).unwrap();
+    assert_eq!(turn.message.content, "/tidy the desk");
+    w.ai.plan([look(), look(), Does::Say("Tidy.")]);
+    w.quiet(chat).await;
+    let last = w.ai.asked().pop().unwrap();
+    assert!(said_to(&w.ai.asked()[3]).last().unwrap().starts_with("user: Use your skill tidy: the desk"));
+    assert!(last.images.is_empty(), "it said that it can't see");
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

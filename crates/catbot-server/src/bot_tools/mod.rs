@@ -1,6 +1,5 @@
 //! Tools for bots from bricks that do not give them themselves yet, one adapter for each.
 
-mod apps;
 mod os;
 mod work;
 
@@ -10,7 +9,6 @@ use serde_json::{Value, json};
 use turn_port::{ApprovalAnswer, ApprovalAsk, ApprovalAskPort, ToolContext, ToolDef};
 use uuid::Uuid;
 
-pub use apps::AppTools;
 pub use os::OsTools;
 pub use work::WorkTools;
 
@@ -22,11 +20,12 @@ fn def(name: &str, description: &str, properties: Value, required: &[&str]) -> T
     }
 }
 
-async fn ask(asks: &Arc<dyn ApprovalAskPort>, ctx: &ToolContext, kind: String, summary: String, detail: String) -> Result<(), String> {
+/// `each_time`: asked at full access too.
+async fn ask(asks: &Arc<dyn ApprovalAskPort>, each_time: bool, ctx: &ToolContext, kind: String, summary: String, detail: String) -> Result<(), String> {
     if ctx.approval_mode == "plan" {
         return Err("This bot is in plan mode: it may look, but change nothing. Describe the change instead.".into());
     }
-    if ctx.approval_mode == "bypassPermissions" {
+    if ctx.approval_mode == "bypassPermissions" && !each_time {
         return Ok(());
     }
     let ask = ApprovalAsk {

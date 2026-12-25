@@ -21,6 +21,8 @@ pub struct BotAccess {
     pub hub: Arc<SqliteChatHub>,
     pub projects: Arc<SqliteProjectHub>,
     pub home: PathBuf,
+    /// Catbot's own address, as a command would name it.
+    pub own_door: String,
     pub codex: Option<PathBuf>,
     pub vault: Option<PathBuf>,
 }
@@ -72,7 +74,7 @@ impl BotAccess {
         if let Ok(entries) = std::fs::read_dir(&self.home) {
             hidden.extend(entries.flatten().filter(|e| !NOT_SECRET.iter().any(|n| e.file_name() == *n)).map(|e| e.path()));
         }
-        Folders { folder: ctx.workspace_dir.clone(), roots, read_only, hidden, mode: bot.approval_mode.clone() }
+        Folders { folder: ctx.workspace_dir.clone(), roots, read_only, hidden, each_time: vec![self.own_door.clone()], mode: bot.approval_mode.clone() }
     }
 
     /// The same for an account program, which opens files itself and knows no hidden ones: of the

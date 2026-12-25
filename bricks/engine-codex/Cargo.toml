@@ -1,0 +1,27 @@
+[package]
+name = "engine-codex"
+description = "engine.turn/v1 on Codex's app-server, with Codex's own sign-in or a ChatGPT plan Catbot signs in to."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+engine-bridge = { workspace = true }
+engine-kit = { workspace = true }
+engine-port = { workspace = true }
+jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+ring = "0.17"
+axum = { workspace = true }
+tempfile = { workspace = true }
+turn-port = { workspace = true }

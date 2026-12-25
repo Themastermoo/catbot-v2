@@ -3,12 +3,20 @@ name = "engine-hub"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Catbot V2 V1-parity AI engine catalog (CLI/Account, API keys, Local), 0600 secret key store, one-button CLI sign-in, and multi-engine turn runner"
+description = "The AIs a bot can run on: the catalogue, the keys, which one is ready, which one answers, and its limits."
 
 [dependencies]
+chrono.workspace = true
+chrono-tz = "0.10"
+engine-acp.workspace = true
+engine-api.workspace = true
+engine-bridge.workspace = true
+engine-claude.workspace = true
+engine-codex.workspace = true
+engine-kit.workspace = true
+engine-pi.workspace = true
 engine-port.workspace = true
-infer-port = { path = "../infer-port" }
-reqwest.workspace = true
+engine-setup.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -17,5 +25,7 @@ turn-port.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 axum.workspace = true
+sha2.workspace = true
 tempfile.workspace = true

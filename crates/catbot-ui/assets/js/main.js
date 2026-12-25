@@ -1,0 +1,148 @@
+// Puts the page together. The bricks do not know each other: they meet here, in the store, and
+// through the `data-open-...` marks on buttons that this file listens for.
+import { startTheme } from "./theme.js";
+import { state, set, watch, load, loadAll } from "./store.js";
+import { connect, on } from "./events.js";
+import { get, whenSignedOut } from "./api.js";
+import { fill } from "./dom.js";
+import { dialogOpen, toast, closeMenu } from "./dialogs.js";
+import { startMascots } from "./mascot_life.js";
+import { registerWidget, startBoard, refreshHead, show, presets } from "./board.js";
+import { botsWidget } from "./bots.js";
+import { chiefWidget } from "./chief.js";
+import { projectsWidget, openNewProject } from "./projects.js";
+import { gpusWidget } from "./gpus.js";
+import { inboxWidget, waiting } from "./inbox.js";
+import { stageWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
+import { startDock } from "./dock.js";
+import { startAsks } from "./asks.js";
+import { startTurns } from "./turns.js";
+import { openAsset } from "./assets_view.js";
+import { askPairing } from "./pairing.js";
+import { createBotChat } from "./chat/bot_chat.js";
+import { createTeamChat } from "./chat/team_chat.js";
+import { registerPanels, openPanel, closePanels } from "./panels/window.js";
+import { enginesPanel } from "./panels/engines.js";
+import { usagePanel } from "./panels/usage.js";
+import { teamMapPanel } from "./panels/teammap.js";
+import { tasksPanel } from "./panels/tasks.js";
+import { handoffsPanel } from "./panels/handoffs.js";
+import { chiefPanel } from "./panels/chief_settings.js";
+import { schedulesPanel, laterPanel } from "./panels/schedules.js";
+import { burstsPanel } from "./panels/bursts.js";
+import { triggersPanel } from "./panels/triggers.js";
+import { appsPanel } from "./panels/apps.js";
+import { emailPanel } from "./panels/email.js";
+import { skillsPanel } from "./panels/skills.js";
+import { secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel } from "./panels/connections.js";
+import { memoryPanel } from "./panels/memory.js";
+import { pagesPanel, voicePanel, looksPanel, devicesPanel, auditPanel, v1Panel, syncV1 } from "./panels/system.js";
+
+const $ = (id) => document.getElementById(id);
+
+startTheme();
+registerPanels(enginesPanel, usagePanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
+  appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, pagesPanel, memoryPanel,
+  voicePanel, looksPanel, devicesPanel, auditPanel, v1Panel);
+
+// ---- The chat box holds a bot's chat or a team's.
+const botChat = createBotChat({ runStudio });
+const teamChat = createTeamChat();
+const chatWidget = {
+  id: "chat", icon: "◈", short: "Chat",
+  title: () => (state.chatMode === "team" ? "Team Chat" : "Bot Chat"),
+  badge: () => (state.chatMode === "team" ? `#${state.teams.find((t) => t.team_id === state.activeTeamId)?.name || ""}` : state.activeBot ? `@${state.activeBot}` : ""),
+  mount(body) {
+    fill(body, botChat.root, teamChat.root);
+    const draw = () => { botChat.root.hidden = state.chatMode === "team"; teamChat.root.hidden = state.chatMode !== "team"; };
+    watch("chatMode", draw);
+    draw();
+  },
+};
+
+for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget]) registerWidget(w);
+startBoard($("workspace-grid"));
+startDock($("app-dockbar"));
+watch(["bots", "teams"], () => refreshHead("bots"));
+watch(["chatMode", "activeBot", "activeTeamId", "teams"], () => refreshHead("chat"));
+watch("projectEntries", () => refreshHead("projects"));
+watch("gpus", () => refreshHead("gpus"));
+watch(["asks", "inbox"], () => { refreshHead("inbox"); document.title = waiting() ? `(${waiting()}) Catbot V2` : "Catbot V2"; });
+watch("drive", () => document.body.classList.toggle("drive-active", Boolean(state.drive.hud?.active)));
+
+// ---- Buttons anywhere say what they open; nobody needs to know who opens it.
+const showBot = (botId, threadId) => {
+  closePanels();
+  show("chat");
+  if (threadId) botChat.openThread(botId, threadId); else botChat.showBot(botId);
+  if (matchMedia("(pointer: fine)").matches) botChat.focus();
+};
+document.addEventListener("click", (e) => {
+  const el = e.target.closest?.("[data-select-bot],[data-open-team-chat],[data-open-thread],[data-open-stage-page],[data-open-asset],[data-open-settings]");
+  if (!el) return;
+  const d = el.dataset;
+  if (d.selectBot) showBot(d.selectBot);
+  else if (d.openTeamChat) { closePanels(); show("chat"); teamChat.open(d.openTeamChat); } else if (d.openThread) showBot(d.botId || state.activeBot, d.openThread);
+  else if (d.openStagePage) { closePanels(); openPage(d.openStagePage); } else if (d.openAsset) openAsset(d.openAsset, d.assetName, d.assetMime);
+  else if (d.openSettings) openPanel(d.openSettings, { focusEngine: d.focusEngine });
+});
+document.addEventListener("catbot:open-bot", (e) => showBot(e.detail));
+document.addEventListener("catbot:show-box", (e) => show(e.detail));
+document.addEventListener("catbot:open-asset", (e) => openAsset(e.detail.assetId, e.detail.name, e.detail.mime));
+
+$("btn-open-engines").onclick = () => openPanel("ais");
+$("btn-import-v1").onclick = (e) => syncV1(e.currentTarget);
+$("btn-new-project").onclick = openNewProject;
+$("btn-preset-equal").onclick = presets.equal;
+$("btn-preset-chat").onclick = presets.chat;
+$("btn-preset-stage").onclick = presets.stage;
+$("btn-reset-layout").onclick = presets.reset;
+
+// ---- Esc twice stops a driven desktop. It listens first, so nothing on the page can swallow it.
+let lastEsc = 0;
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.repeat) return;
+  if (e.timeStamp - lastEsc < 450) halt("Double-Esc Kill Switch");
+  lastEsc = e.timeStamp;
+}, true);
+// Alt+1 to Alt+7 goes to a box; Ctrl+, opens the settings.
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key === ",") { e.preventDefault(); return openPanel("ais"); }
+  if (!e.altKey || e.ctrlKey || e.metaKey || dialogOpen()) return;
+  const box = ["chief", "bots", "projects", "gpus", "inbox", "chat", "stage"][Number(e.key) - 1];
+  if (!box) return;
+  e.preventDefault();
+  show(box);
+  if (box === "chat") botChat.focus(); else document.querySelector(`.widget-box[data-widget="${box}"] .panel-body :is(input,button,select,[tabindex="0"])`)?.focus();
+});
+
+// ---- The feed
+const feedPill = $("sse-pill");
+on("feed", (now) => {
+  feedPill.textContent = now === "live" ? "SSE live" : "Reconnecting…";
+  feedPill.className = `pill ${now === "live" ? "pill-ok" : "pill-warn"}`;
+});
+watch("health", () => {
+  if (!state.health) return;
+  $("health-pill").textContent = `v${state.health.version} · ${state.health.bricks} bricks · ${state.health.sqlRevisions} SQL blocks`;
+  $("health-pill").className = "pill pill-ok";
+});
+// Catbot may have been updated while this page was open: its files then belong together no more.
+const mine = document.querySelector('meta[name="catbot-ui"]').content;
+on("back", async () => {
+  loadAll();
+  try { if ((await get("/assets/version.json")).version !== mine) toast("Catbot was updated.", "error", { label: "Load the new page", run: () => location.reload() }); } catch { /* an older app */ }
+});
+on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.preview || ""}`));
+
+startAsks();
+whenSignedOut(askPairing);
+startMascots();
+addEventListener("resize", closeMenu);
+
+await load("bots");
+const first = state.bots.find((b) => b.bot_id === state.activeBot) || state.bots[0];
+connect();
+startTurns();
+if (first) { set({ activeBot: first.bot_id }); botChat.showBot(first.bot_id); }
+loadAll();

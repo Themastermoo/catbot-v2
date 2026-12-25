@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+mod handoff;
+pub use handoff::*;
+
 pub const ENVELOPE_CONTRACT: &str = "team.envelope/v1";
 pub const BLACKBOARD_CONTRACT: &str = "team.blackboard/v1";
 
@@ -54,8 +57,10 @@ pub enum TeamPortError {
     SelfDelegation(String),
     #[error("envelope goal or question cannot be empty")]
     EmptyPayload,
-    #[error("target bot '{0}' is over its concurrent thread cap")]
+    #[error("'{0}' already has too much work waiting. Try again when some of it is done")]
     ConcurrencyCapReached(String),
+    #[error("couldn't save it: {0}")]
+    Store(String),
 }
 
 impl AgentEnvelope {

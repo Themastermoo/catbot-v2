@@ -1,0 +1,8 @@
+[package]
+name = "keys-port"
+description = "Contract for keeping sign-in keys at home (keys.store/v1). A trait and a stand-in only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

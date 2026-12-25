@@ -26,11 +26,12 @@ catbot-foundation = { workspace = true }
 catbot-ui = { workspace = true }
 chat-hub = { workspace = true }
 chrono = { workspace = true }
-cloud-drivers = { workspace = true }
 computer-drive = { workspace = true }
 connector-host = { workspace = true }
 drive-targets = { workspace = true }
+engine-bridge = { workspace = true }
 engine-hub = { workspace = true }
+engine-usage = { workspace = true }
 futures-util = { workspace = true }
 gpu-lease = { workspace = true }
 infer-port = { workspace = true }
@@ -53,5 +54,33 @@ voice-engine = { workspace = true }
 voice-port = { workspace = true }
 workspace-tools = { workspace = true }
 
+# Teamwork and automation
+burst = { workspace = true }
+chief = { workspace = true }
+crew-port = { workspace = true }
+inbox = { workspace = true }
+job-runs = { workspace = true }
+review-check = { workspace = true }
+schedules = { workspace = true }
+task-board = { workspace = true }
+team-runner = { workspace = true }
+
+# What bots reach outside the chat (tool_wiring.rs, routes/tools.rs).
+blender-link = { workspace = true }
+bot-computers = { workspace = true }
+comfy-client = { workspace = true }
+composio-client = { workspace = true }
+email-box = { workspace = true }
+key-box = { workspace = true }
+keys-port = { workspace = true }
+mcp-client = { workspace = true }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+picture-maker = { workspace = true }
+secret-broker = { workspace = true }
+
 [dev-dependencies]
+engine-port = { workspace = true }
+async-trait = { workspace = true }
+crew-port = { workspace = true, features = ["stand-in"] }
 tempfile = { workspace = true }

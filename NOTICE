@@ -10,14 +10,21 @@ Copyright 2026 Milind Soni and OpenMausBot contributors, licensed under the
 Apache License, Version 2.0):
 
 - Mascot motion choreography (`crates/catbot-ui/assets/mascots.css` and mascot
-  animation/gaze logic in `crates/catbot-ui/assets/app.js`) is adapted from
+  animation/gaze logic in `crates/catbot-ui/assets/js/mascot_life.js`) is adapted from
   OpenMausBot's mascot-motion, CursorAvatar, and Avatar patterns; the cat, dog,
   and robot sprite art is Catbot's own.
+- The words for a bot's steps (`crates/catbot-ui/assets/js/chat/step_words.js`)
+  follow Catbot V1's `step_words.rs` and OpenMausBot's step-summary and
+  live-activity phrases (Apache-2.0).
 - Built-in AI engine catalog and ACP/CLI/API driver definitions follow
-  Catbot V1 and OpenMausBot's driver conventions (Apache-2.0).
+  Catbot V1 and OpenMausBot's driver conventions (Apache-2.0). The drivers in
+  `bricks/engine-*` are adapted from Catbot V1's, which follow OpenMausBot's
+  `server/drivers/` (Codex, ACP, the ChatGPT plan sign-in, chat APIs) in outline.
 - Home Door loopback Host/Origin defense (`crates/catbot-server/src/home_door.rs`)
   follows Catbot V1's REQ-107 (stage 44.1) security guard.
 - How chats are named (`bricks/chat-hub/src/titles.rs`), how a turn on a chat API goes
   (`bricks/chat-hub/src/runner/`) and how checkpoints are kept
   (`bricks/workspace-tools/src/checkpoints.rs`) come from Catbot V1, which adapted them from
   OpenMausBot's thread titles, openai-chat driver and checkpoints.
+- The words that tell a reading Composio tool from a writing one
+  (`bricks/composio-client/src/provider.rs`) follow Catbot V1 and OpenMausBot.

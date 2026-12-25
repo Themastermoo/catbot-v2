@@ -1,11 +1,14 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Catbot V2 — Local-First Workspace</title>
-  <link rel="stylesheet" href="/assets/style.css" />
-  <link rel="stylesheet" href="/assets/mascots.css" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="catbot-ui" content="{{v}}" />
+  <title>Catbot V2</title>
+  <link rel="stylesheet" href="/assets/v-{{v}}/style.css" />
+  <link rel="stylesheet" href="/assets/v-{{v}}/parts.css" />
+  <link rel="stylesheet" href="/assets/v-{{v}}/mascots.css" />
+  <script type="module" src="/assets/v-{{v}}/js/main.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -13,184 +16,27 @@
       <span class="logo-dot"></span>
       <strong>Catbot V2</strong>
       <span id="health-pill" class="pill pill-muted">connecting...</span>
-      <span id="sse-pill" class="pill pill-muted">SSE</span>
+      <span id="sse-pill" class="pill pill-muted" role="status">SSE</span>
     </div>
     <div class="topbar-controls">
-      <button class="btn btn-sm" id="btn-open-engines" title="Configure all 31 AI engines (Account CLIs, API keys, Local) and Direct OS Connectors">🤖 AI &amp; OS</button>
-      <button class="btn btn-sm" id="btn-import-v1" title="Sync Catbot V1 bots, teams, AI settings, colors, and mascots read-only">⬇ Sync V1</button>
-      <div class="btn-group" title="Quick window width presets">
-        <button class="btn btn-sm" id="btn-preset-equal" title="Equal 3-column widths">⚖ Equal</button>
-        <button class="btn btn-sm" id="btn-preset-chat" title="Wide Chat window">💬 Wide Chat</button>
-        <button class="btn btn-sm" id="btn-preset-stage" title="Wide Stage / Studio window">🎨 Wide Stage</button>
-        <button class="btn btn-sm" id="btn-reset-layout" title="Reset 3-panel order, widths, and collapsed states">↺ Reset</button>
+      <button type="button" class="btn btn-sm" id="btn-open-engines" title="All AIs: accounts, API keys, local models, and this computer's connectors">🤖 AI &amp; OS</button>
+      <button type="button" class="btn btn-sm" id="btn-import-v1" title="Brings bots, teams, AI settings, colours and mascots from Catbot V1. It only reads V1.">⬇ Sync V1</button>
+      <div class="btn-group" role="group" aria-label="Column widths">
+        <button type="button" class="btn btn-sm" id="btn-preset-equal" title="Equal column widths">⚖ Equal</button>
+        <button type="button" class="btn btn-sm" id="btn-preset-chat" title="Wide chat">💬 Wide Chat</button>
+        <button type="button" class="btn btn-sm" id="btn-preset-stage" title="Wide stage">🎨 Wide Stage</button>
+        <button type="button" class="btn btn-sm" id="btn-reset-layout" title="Put all boxes back where they started">↺ Reset</button>
       </div>
-      <button class="btn btn-accent btn-sm" id="btn-new-project">+ Open Project</button>
+      <button type="button" class="btn btn-accent btn-sm" id="btn-new-project">+ Open Project</button>
     </div>
   </header>
 
-  <main id="workspace-grid" class="workspace-grid" aria-label="2D configurable dockable workspace">
-    <!-- 2D columns and dockable Fences boxes rendered dynamically from /rpc/v1/board -->
-  </main>
-
-  <footer id="app-dockbar" class="app-dockbar" aria-label="Quick tools dock"></footer>
+  <!-- The boxes are drawn by js/board.js -->
+  <main id="workspace-grid" class="workspace-grid" aria-label="Board"></main>
+  <footer id="app-dockbar" class="app-dockbar" aria-label="Quick tools"></footer>
 
   <div id="resize-hud" class="resize-hud hidden" aria-hidden="true"></div>
   <div id="drag-ghost" class="drag-ghost hidden" aria-hidden="true"></div>
-
-  <!-- Open Project Modal -->
-  <div id="project-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>Open Project</h3>
-        <button class="icon-btn" id="btn-close-modal">✕</button>
-      </div>
-      <form id="project-form">
-        <label>
-          <span>Project Name</span>
-          <input type="text" id="proj-name" placeholder="e.g. Space Arcade" required />
-        </label>
-        <label>
-          <span>Filesystem Folder (absolute path)</span>
-          <input type="text" id="proj-path" placeholder="/home/user/Projects/SpaceArcade" required />
-        </label>
-        <label>
-          <span>Documentation Standard</span>
-          <input type="text" id="proj-std" value="VaultCodex-STE" />
-        </label>
-        <div class="modal-actions">
-          <button type="button" class="btn" id="btn-cancel-modal">Cancel</button>
-          <button type="submit" class="btn btn-accent">Open Project</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Create / Edit Team Modal -->
-  <div id="team-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>Create Team</h3>
-        <button class="icon-btn" id="btn-close-team-modal">✕</button>
-      </div>
-      <form id="team-form">
-        <label>
-          <span>Team Name</span>
-          <input type="text" id="team-edit-name" placeholder="e.g. Robotics Lab" required />
-        </label>
-        <div class="card-row">
-          <label style="flex:1">
-            <span>Team Chief</span>
-            <select id="team-edit-chief"></select>
-          </label>
-          <label style="flex:1">
-            <span>Badge Color</span>
-            <select id="team-edit-color"></select>
-          </label>
-        </div>
-        <label>
-          <span>Shared Team Instructions (optional)</span>
-          <textarea id="team-edit-instructions" rows="3" class="filter-input" style="resize:vertical;font-family:var(--font)"></textarea>
-        </label>
-        <div class="modal-actions">
-          <button type="button" class="btn" id="btn-cancel-team-modal">Cancel</button>
-          <button type="submit" class="btn btn-accent">Save Team</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Bot Profile Editor Modal -->
-  <div id="bot-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-wide">
-      <div class="modal-head">
-        <h3>Edit Bot Profile &amp; Look</h3>
-        <button class="icon-btn" id="btn-close-bot-modal">✕</button>
-      </div>
-      <form id="bot-form">
-        <input type="hidden" id="bot-edit-id" />
-        <input type="hidden" id="bot-edit-mark" value="cat-head" />
-        <input type="hidden" id="bot-edit-color" value="teal" />
-        <div class="card-row">
-          <label style="flex:1">
-            <span>Display Name</span>
-            <input type="text" id="bot-edit-name" required />
-          </label>
-          <label style="flex:1">
-            <span>Role / Title</span>
-            <input type="text" id="bot-edit-title" placeholder="e.g. Systems &amp; Rust Engineer" />
-          </label>
-        </div>
-        <div class="card-row">
-          <label style="flex:1">
-            <span>Team</span>
-            <select id="bot-edit-team"></select>
-          </label>
-          <label style="flex:1">
-            <span>Approval Level</span>
-            <select id="bot-edit-approval">
-              <option value="default">Ask for approval</option>
-              <option value="acceptEdits">Auto-accept edits</option>
-              <option value="plan">Plan (read-only)</option>
-              <option value="bypassPermissions">Full access</option>
-            </select>
-          </label>
-        </div>
-        <div class="card-row">
-          <label style="flex:1.2">
-            <span>AI Engine</span>
-            <select id="bot-edit-engine"></select>
-          </label>
-          <label style="flex:1">
-            <span>Model (blank = default)</span>
-            <input type="text" id="bot-edit-model" list="bot-model-suggestions" placeholder="e.g. opus, fable, qwen4:ud-iq4_xs" />
-            <datalist id="bot-model-suggestions"></datalist>
-          </label>
-          <label style="flex:0.7">
-            <span>Thinking</span>
-            <select id="bot-edit-effort">
-              <option value="">Default</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">XHigh</option>
-            </select>
-          </label>
-        </div>
-        <label>
-          <span>Bot Workspace Folder</span>
-          <input type="text" id="bot-edit-workspace" placeholder="/home/user/.local/share/catbot-v2/bots/..." />
-        </label>
-        <div>
-          <span class="field-label">Mascot Graphic</span>
-          <div id="bot-mark-picker" class="mascot-picker-grid"></div>
-        </div>
-        <div>
-          <span class="field-label">Identity Color</span>
-          <div id="bot-color-picker" class="color-swatch-row"></div>
-        </div>
-        <label>
-          <span>Instructions / System Prompt</span>
-          <textarea id="bot-edit-instructions" rows="4" class="filter-input" style="resize:vertical;font-family:var(--font)"></textarea>
-        </label>
-        <div class="modal-actions">
-          <button type="button" class="btn" id="btn-cancel-bot-modal">Cancel</button>
-          <button type="submit" class="btn btn-accent">Save Profile</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- AI Engines (Account CLI / API Keys / Local) & Direct OS Connectors Modal -->
-  <div id="engines-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-wide" style="width:700px">
-      <div class="modal-head">
-        <h3>🤖 AI Engines, Accounts, API Keys &amp; Direct OS Connectors</h3>
-        <button class="icon-btn" id="btn-close-engines-modal">✕</button>
-      </div>
-      <div id="engines-modal-body" style="display:flex;flex-direction:column;gap:10px;max-height:74vh;overflow-y:auto;padding-right:4px"></div>
-    </div>
-  </div>
-
-  <script src="/assets/app.js"></script>
+  <noscript>Catbot needs JavaScript.</noscript>
 </body>
 </html>

@@ -1,0 +1,21 @@
+[package]
+name = "task-board"
+description = "The task board: work items for the person and the bots. A bot takes its items one at a time, each in its own chat."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+crew-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+crew-port = { workspace = true, features = ["stand-in"] }

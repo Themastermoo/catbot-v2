@@ -30,8 +30,8 @@ JSON. Errors: `{ "error": "words for the person" }`. Existing routes stay until 
 
 | Route | Does |
 |---|---|
-| `POST /rpc/v1/turns` `{bot_id, thread_id?, text, attachments?: [asset_id], engine_id?, model?}` | Saves the message and answers at once: `{turn_id, thread_id, message, queued}`. A busy chat queues it |
-| `GET /rpc/v1/turns` | `{turns: [{turn_id, bot_id, thread_id, state: "running"/"queued", started_at, text, thinking, tools: [...]}]}`, so a page opened mid-turn catches up |
+| `POST /rpc/v1/turns` `{bot_id, thread_id?, text, attachments?: [asset_id], engine_id?, model?}` | Saves the message and answers at once: `{turn_id, thread_id, message, queued}`. A busy chat queues it. A paired device may add `x-catbot-operation-id`: the same id sent again gets the first answer |
+| `GET /rpc/v1/turns` | `{turns: [{turn_id, bot_id, thread_id, state: "running"/"queued", started_at, text, thinking, tools: [...], notices: [text], seq}]}`, so a page opened mid-turn catches up |
 | `POST /rpc/v1/turns/{id}/stop` · `/steer` `{text}` | Stop one turn · put words into a running turn (`{steered: bool}`; false means queued) |
 | `POST /rpc/v1/threads/{id}/continue` | Goes on after a turn that stopped early |
 | `GET /rpc/v1/asks` · `POST /rpc/v1/asks/{id}/answer` | Open questions · body is `ApprovalAnswer`: `{"answer": "allow_once"/"allow_turn"/"always"/"deny"/"choice", reason?, text?}` |
@@ -43,6 +43,8 @@ Events on `/stream/v1/events`:
 - `turn.finished` `{turn_id, thread_id, bot_id, ok, stopped_early, error?, message?}`
 - `ask.opened` `{ask}` · `ask.closed` `{ask_id, answer}`
 - `thread.changed` `{thread_id, bot_id}` · `queue.changed` `{thread_id}`
+
+A page that reads too slowly loses its stream: Catbot ends it. The browser connects again, and the page then reads `GET /rpc/v1/turns` and `/asks`, so the end of a turn is never lost.
 
 ### Chats (`routes/chat.rs`)
 
@@ -59,16 +61,23 @@ Events on `/stream/v1/events`:
 
 Event `thread.compacted` `{thread_id, bot_id, ok, error?}` ends a compact.
 
-Messages gain `attachments: [{asset_id, name, mime, bytes}]`, `notices: [text]`, `reactions: [emoji]`, `turn_id`, `stopped_early`.
+Messages gain `attachments: [{asset_id, name, mime, bytes}]`, `notices: [text]`, `reactions: [emoji]`, `turn_id`, `stopped_early`, `detail`.
+
+- A message with `role: "note"` is a line that nobody said: a hand-off, a picture that failed. `sender` is `Catbot` or the bot, and `detail` says what it is about: `{handoff_id, thread_id}`, `{picture_id}`. No AI ever reads one.
+- `/name request` runs a skill of the bot. The chat keeps the person's own words.
+- `POST /rpc/v1/pictures` with a `thread_id` puts `/image …` in that chat at once, and the picture as the bot's message when it is done.
+- A bot has `picture` (an asset id, or null for its drawn mark).
 
 ### AIs (`routes/engines.rs`)
 
 | Route | Does |
 |---|---|
-| `GET /rpc/v1/engines/{id}/models?ask=1` | `{models: [{id, label, efforts: []}], from: "program"/"api"/"built-in", error?}` |
-| `POST /rpc/v1/engines/{id}/install` · `GET /rpc/v1/engines/{id}/install` | Install with the maker's command · `{state, line, percent?, error?}` |
+| `GET /rpc/v1/engines/{id}/models?ask=1` | `{models: [{id, label, efforts: []}], from: "program"/"api"/"built-in", error?}`. `ask=1` asks when no list is known, `again=1` always |
+| `POST /rpc/v1/engines/{id}/install` · `GET /rpc/v1/engines/{id}/install` | Install with the maker's command · `{state: "idle"/"installing"/"installed"/"failed", line, percent?, error?}` |
+| `POST /rpc/v1/engines/{id}/login` · `GET`/`DELETE /rpc/v1/engines/login/{login_id}` · `POST .../code` `{code}` | Sign in (OpenRouter and ChatGPT too): `{login: {login_id, url?, code?, asks_code, status: "waiting_for_browser"/"signed_in"/"failed", error?}}` · how it goes, give up · the page's code or last address |
+| `POST /rpc/v1/engines/chatgpt/sign-out` | `{ok, warning?}` |
 | `GET /rpc/v1/engines/{id}/latest` | `{ours, listed, behind}` for the programs Catbot downloads |
-| `GET /rpc/v1/usage?days=` | `{bots: [...], engines: [...], limits: [{engine, name, used_percent, resets_at}]}` |
+| `GET /rpc/v1/usage?days=` | `{bots, engines: [{id, name, turns, guessed_turns, prompt_tokens, cached_prompt_tokens, completion_tokens}], limits: [{engine, name, used_percent, resets_at}]}` |
 
 ### Team and automation (`routes/team.rs`)
 
@@ -100,3 +109,26 @@ Events: `handoff.changed`, `task.changed`, `channel.message`, `schedule.changed`
 | `POST /rpc/v1/memory/reindex` · `GET /rpc/v1/memory/note?bank=&path=` | Index the vaults · read one note |
 
 Changing keys, accounts, connections and installs is for the home door only.
+
+## Added by teamwork and automation
+
+Routes beside those above (`routes/team.rs`):
+
+| Route | Does |
+|---|---|
+| `POST /rpc/v1/handoffs/{id}/retry` · `GET/PUT /rpc/v1/handoffs/rules` | Run again one that failed or was stopped · limits |
+| `POST /rpc/v1/schedules/{id}/stop` · `GET /rpc/v1/schedules/{id}/runs` | Stop its run · its runs |
+| `POST /rpc/v1/triggers/{id}/address` · `/run` · `GET .../runs` | New webhook address, shown once (home door only) · run now · its runs |
+| `DELETE /rpc/v1/inbox/{id}` | Take news, or a thing to fix, off the list |
+| `GET /rpc/v1/bursts` · `POST /rpc/v1/bursts/{id}/run` `{items?}` · `/cancel` · `/retry` | Burst mode |
+| `GET /rpc/v1/reviews` · `PUT /rpc/v1/reviews/bots/{bot_id}` `{on}` · `POST /rpc/v1/reviews/{id}/answer` `{good, note?}` | Review check |
+| `GET /rpc/v1/chief/changes` · `POST /rpc/v1/chief/changes/{id}/undo` | Team changes, and undo |
+| `GET /rpc/v1/team/archived` · `PUT /rpc/v1/team/archived/{bot_id}` `{archived}` | Bots that take no work |
+
+- A schedule's `when`: `{kind: "once", at}`, `{kind: "every", minutes, start?, days?, from?, to?}`, `{kind: "daily", time}`, `{kind: "weekly", time, days}`, `{kind: "cron", expr}`. Days are 1 (Monday) to 7 (Sunday).
+- A scheduled message: `{bot_id, thread_id?, text, at, time_zone?}` or `{channel_id, text, at}`.
+- Chief settings: `{settings: {watch, brief: {on, time, days}, time_zone}}`.
+- A trigger's `kind`: `event` (`on_event_topic`, `payload_contains?`), `webhook`, `email` (`filter: {from?, subject?, folder?}`), `app` (`filter: {app, event}`). `POST` answers `address` for a webhook.
+- A task also has `state`, `after`, `thread_id` and `result`. `PATCH` also takes `state: "paused"/"cancelled"`.
+
+More events: `channel.changed`, `trigger.changed`, `job.changed`, `burst.changed`, `review.changed`, `team.changed`, `chief.changed`, `scheduled_message.changed`, `handoff.back`. After a deletion the payload is `{deleted: id}`.

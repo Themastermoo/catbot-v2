@@ -25,6 +25,8 @@ pub struct EngineTraits {
     pub compacts_itself: bool,
     /// How many tokens it holds, where that is known.
     pub window: Option<u32>,
+    /// The model for names and summaries, where the bot's own would be a waste.
+    pub small_model: Option<String>,
 }
 
 /// Who answered, after any fallback.
@@ -69,6 +71,8 @@ pub trait ChatHost: Send + Sync {
     fn folders(&self, bot: &BotProfile, ctx: &ToolContext) -> Folders;
     fn asset(&self, asset_id: Uuid) -> Option<AssetFile>;
     fn open_door(&self, ctx: &ToolContext) -> Option<Arc<dyn OpenDoor>>;
+    /// The words the bot reads in place of a message, when it runs a skill (`/name request`).
+    fn command(&self, bot_id: &str, text: &str) -> Option<String>;
     /// The turn is over: its open questions close and what was allowed for it ends.
     fn turn_ended(&self, turn_id: Uuid);
 }

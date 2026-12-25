@@ -1,0 +1,20 @@
+[package]
+name = "review-check"
+description = "A second look at a bot's answers before they count as done."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+crew-port = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+crew-port = { workspace = true, features = ["stand-in"] }

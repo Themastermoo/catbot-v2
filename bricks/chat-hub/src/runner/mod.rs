@@ -46,9 +46,7 @@ pub struct RunnerSettings {
     pub home: PathBuf,
     /// "Memory per chat" for a model on this computer, where the bot has no size of its own.
     pub local_window: u32,
-    /// How many times in a row a failed step on this computer is tried again. None: until Stop.
-    pub local_tries: Option<u32>,
-    /// The first wait before another try. It doubles each time, to a minute at most.
+    /// The first wait before a model that does the same step over and over goes on. It doubles.
     pub first_wait: Duration,
     /// Give new chats a better name than their first words.
     pub name_chats: bool,
@@ -56,7 +54,7 @@ pub struct RunnerSettings {
 
 impl RunnerSettings {
     pub fn new(home: PathBuf) -> Self {
-        Self { home, local_window: 16_384, local_tries: None, first_wait: Duration::from_secs(2), name_chats: true }
+        Self { home, local_window: 16_384, first_wait: Duration::from_secs(2), name_chats: true }
     }
 }
 
@@ -106,6 +104,7 @@ pub struct TurnView {
     pub text: String,
     pub thinking: String,
     pub tools: Vec<LiveTool>,
+    pub notices: Vec<String>,
 }
 
 /// The finished turn as its waiter gets it.
@@ -242,7 +241,7 @@ impl TurnRunner {
         if thread.archived {
             self.hub.patch_thread(thread.thread_id, &ThreadPatch { archived: Some(false), ..Default::default() })?;
         }
-        if self.hub.list_messages(thread.thread_id, 1)?.is_empty() && !text.is_empty() {
+        if self.hub.last_said(thread.thread_id)?.is_none() && !text.is_empty() {
             self.hub.auto_name(thread.thread_id, &titles::from_message(text))?;
         }
         if origin == TurnOrigin::Person && !thread.draft.is_empty() {
@@ -371,11 +370,15 @@ impl TurnRunner {
                 notices,
                 turn_id: Some(turn.turn_id),
                 stopped_early,
+                detail: None,
             },
         );
         let _ = self.hub.turn_done(turn.turn_id);
-        if let (Ok(message), Some(session)) = (&saved, &ended.session) {
-            let _ = self.hub.save_session(turn.thread_id, &session.engine_id, &session.id, message.id);
+        if let (Ok(message), Some(kept)) = (&saved, &ended.kept) {
+            let _ = match kept {
+                Ok(session) => self.hub.save_session(turn.thread_id, &session.engine_id, &session.id, message.id),
+                Err(engine_id) => self.hub.forget_session(turn.thread_id, engine_id),
+            };
         }
         self.running().remove(&turn.thread_id);
         let result: Finished = match (saved, &ended.error) {
@@ -472,6 +475,21 @@ impl TurnRunner {
         if text.is_empty() {
             return Err(refused("Write a message first."));
         }
+        // Looked up first: the turn may end while its AI is asked to take the words.
+        let runs = self.running().iter().find(|(_, r)| r.turn_id == turn_id && !r.side_work).map(|(chat, r)| (*chat, r.bot_id.clone()));
+        if self.steer_running(turn_id, text).await? {
+            return Ok(true);
+        }
+        let waits = || self.hub.queue().map(|q| q.into_iter().find(|t| t.turn_id == turn_id).map(|t| (t.thread_id, t.bot_id)));
+        let Some((thread_id, bot_id)) = runs.map_or_else(waits, |found| Ok(Some(found)))? else {
+            return Err(refused("That turn is over. Send your words as a new message."));
+        };
+        self.submit(NewTurn { bot_id, thread_id: Some(thread_id), text: text.into(), ..NewTurn::default() })?;
+        Ok(false)
+    }
+
+    /// Puts words into a turn that runs now, or nowhere: false when it can't take them.
+    pub async fn steer_running(&self, turn_id: Uuid, text: &str) -> Result<bool, ChatHubError> {
         let found = {
             let running = self.running();
             running
@@ -479,19 +497,7 @@ impl TurnRunner {
                 .find(|(_, r)| r.turn_id == turn_id && !r.side_work)
                 .map(|(chat, r)| (*chat, r.bot_id.clone(), r.said.clone(), r.steering.clone(), r.by_program.load(Ordering::SeqCst)))
         };
-        let (thread_id, bot_id, said, steering, by_program) = match found {
-            Some(found) => found,
-            None => {
-                // It waits, or it has just ended.
-                let waits = self.hub.queue()?.into_iter().find(|t| t.turn_id == turn_id);
-                let (thread_id, bot_id) = match waits {
-                    Some(turn) => (turn.thread_id, turn.bot_id),
-                    None => return Err(refused("That turn is over. Send your words as a new message.")),
-                };
-                self.submit(NewTurn { bot_id, thread_id: Some(thread_id), text: text.into(), ..NewTurn::default() })?;
-                return Ok(false);
-            }
-        };
+        let Some((thread_id, bot_id, said, steering, by_program)) = found else { return Ok(false) };
         let took = if by_program {
             steering.send(text).await
         } else {
@@ -502,7 +508,6 @@ impl TurnRunner {
             !said.closed
         };
         if !took {
-            self.submit(NewTurn { bot_id, thread_id: Some(thread_id), text: text.into(), ..NewTurn::default() })?;
             return Ok(false);
         }
         self.hub.add_message(
@@ -519,7 +524,7 @@ impl TurnRunner {
         if self.busy(thread_id) {
             return Err(refused("The bot is already working here."));
         }
-        let last = self.hub.list_messages(thread_id, 1)?.pop();
+        let last = self.hub.last_said(thread_id)?;
         if !last.is_some_and(|m| m.role == "assistant" && m.stopped_early) {
             return Err(refused("There is nothing to continue: the last turn finished."));
         }
@@ -547,6 +552,7 @@ impl TurnRunner {
             text: String::new(),
             thinking: String::new(),
             tools: Vec::new(),
+            notices: Vec::new(),
         }));
         Ok(out)
     }

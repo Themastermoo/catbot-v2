@@ -1,0 +1,194 @@
+// Draws the board: boxes in columns, that dock, stack, resize and fold. Each box's inside belongs
+// to the brick that registered it, is made once, and only moves; so a layout change never empties
+// a message box or restarts a game.
+import { h, fill } from "./dom.js";
+import { get, put } from "./api.js";
+import * as model from "./board_model.js";
+import { bindDocking, bindColumnBar, bindRowBar } from "./docking.js";
+
+const SAVED = "catbot_v2_board_2d";
+const PHONE = matchMedia("(max-width: 760px)");
+
+let board = model.defaultBoard();
+try { board = model.normalizeBoard(JSON.parse(localStorage.getItem(SAVED))); } catch { /* start fresh */ }
+
+const widgets = new Map(); // id -> { meta, section, head parts, body }
+let grid = null;
+let shown = "";
+let phoneBox = "chat";
+let saving = 0;
+
+/** `{ id, icon, title(), badge(), actions?, mount(body) }`. */
+export function registerWidget(meta) {
+  const parts = { title: h("span"), badge: h("span", { class: "pill pill-muted" }), moves: h("span", { class: "panel-moves" }) };
+  const headId = `box-${meta.id}`;
+  parts.title.id = headId;
+  const head = h("div", { class: "panel-head", title: "Drag to stack over or under any box, or drop on a side edge for its own column" },
+    h("span", { class: "panel-title" }, h("span", { class: meta.id === "chief" ? "chief-star" : "", "aria-hidden": "true" }, meta.icon), parts.title, parts.badge),
+    h("div", { class: "panel-head-actions" }, meta.actions?.() || null, parts.moves));
+  const body = h("div", { class: "panel-body" });
+  const section = h("section", { class: "panel widget-box", "aria-labelledby": headId, data: { widget: meta.id } }, head, body);
+  widgets.set(meta.id, { meta, section, body, parts });
+  bindDocking(head, meta.id, {
+    title: (id) => `${widgets.get(id).meta.icon} ${widgets.get(id).meta.title()}`,
+    name: (id) => widgets.get(id)?.meta.title() || id,
+    drop: (id, target) => change((b) => model.moveTo(b, id, target)),
+    // A click on a folded box opens it.
+    click: (id) => { if (model.find(board, id)?.widget.collapsed) toggle(id); },
+  });
+  meta.mount(body);
+}
+
+/** Says a box's title or badge again. */
+export function refreshHead(id) {
+  const w = widgets.get(id);
+  if (!w) return;
+  const badge = String(w.meta.badge?.() || "");
+  w.parts.title.textContent = w.meta.title();
+  w.parts.badge.textContent = badge;
+  w.parts.badge.hidden = !badge;
+}
+
+export function startBoard(el) {
+  grid = el;
+  PHONE.addEventListener("change", draw);
+  draw();
+  // The server's board wins over this device's copy, once, at the start.
+  get("/rpc/v1/board").then((r) => {
+    if (!r.board) return;
+    board = model.normalizeBoard(r.board);
+    draw();
+  }).catch(() => {});
+}
+
+export function change(fn) {
+  board = model.normalizeBoard(fn(board));
+  draw();
+  save();
+}
+export const presets = {
+  equal: () => change(model.equalWidths),
+  chat: () => change((b) => model.widen(b, "chat")),
+  stage: () => change((b) => model.widen(b, "stage")),
+  reset: () => change(model.defaultBoard),
+};
+
+/** Makes sure a box can be seen: opened, and on a phone the one on screen. */
+export function show(id) {
+  phoneBox = id;
+  const at = model.find(board, id);
+  if (at?.widget.collapsed) { at.widget.collapsed = false; save(); }
+  draw();
+}
+
+function toggle(id) {
+  const at = model.find(board, id);
+  at.widget.collapsed = !at.widget.collapsed;
+  draw();
+  save();
+}
+
+function save() {
+  try { localStorage.setItem(SAVED, JSON.stringify(board)); } catch { /* full or off */ }
+  if (PHONE.matches) return; // A phone's one box at a time is not the desk's layout.
+  clearTimeout(saving);
+  saving = setTimeout(() => put("/rpc/v1/board", board).catch((e) => console.warn(`The layout was not saved: ${e.message}`)), 250);
+}
+
+const structure = () => (PHONE.matches ? "phone" : board.columns.map((c) => c.widgets.map((w) => w.id + (w.collapsed ? "-" : "")).join(",")).join("|"));
+
+function draw() {
+  if (!grid) return;
+  const next = structure();
+  if (next !== shown) {
+    shown = next;
+    const focused = document.activeElement;
+    place();
+    if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
+  }
+  if (PHONE.matches) drawPhone(); else size();
+  for (const id of widgets.keys()) refreshHead(id);
+}
+
+function place() {
+  grid.classList.toggle("one-box", PHONE.matches);
+  // Remember how far each part was scrolled: moving an element forgets it.
+  const scrolled = [...grid.querySelectorAll("*")].filter((el) => el.scrollTop).map((el) => [el, el.scrollTop]);
+  if (PHONE.matches) {
+    const tabs = h("nav", { class: "phone-tabs", "aria-label": "Boxes" }, [...widgets.values()].map((w) =>
+      h("button", { class: "phone-tab", data: { box: w.meta.id }, "aria-label": w.meta.title(), onclick: () => { phoneBox = w.meta.id; draw(); } }, h("span", { "aria-hidden": "true" }, w.meta.icon), h("span", null, w.meta.short || w.meta.title()))));
+    fill(grid, h("div", { class: "board-col" }, [...widgets.values()].map((w) => w.section)), tabs);
+  } else {
+    fill(grid, board.columns.flatMap((col, ci) => [
+      h("div", { class: "board-col", data: { colIdx: ci } }, col.widgets.flatMap((w, wi) => {
+        const { section } = widgets.get(w.id);
+        section.dataset.widx = wi;
+        const below = col.widgets[wi + 1];
+        if (!below) return [section];
+        return [section, w.collapsed || below.collapsed ? h("div", { class: "widget-gap" }) : bindRowBar(h("div", { class: "h-resizer", title: "Drag to change the boxes' heights" }), () => board.columns[ci], wi, size, save)];
+      })),
+      ci < board.columns.length - 1
+        ? bindColumnBar(h("div", { class: "resizer", title: "Drag to change the widths. Double-click to make them equal." }), () => board, ci, size, save, presets.equal)
+        : null,
+    ]));
+  }
+  for (const [el, top] of scrolled) if (el.isConnected) el.scrollTop = top;
+}
+
+function drawPhone() {
+  for (const [id, w] of widgets) {
+    w.section.hidden = id !== phoneBox;
+    w.section.classList.remove("collapsed");
+    w.section.style.flex = "1 1 0%";
+    fill(w.parts.moves);
+  }
+  for (const tab of grid.querySelectorAll(".phone-tab")) {
+    const on = tab.dataset.box === phoneBox;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-current", on ? "true" : "false");
+  }
+}
+
+function size() {
+  const n = board.columns.length;
+  const reserve = ((n - 1) * 12) / n;
+  board.columns.forEach((col, ci) => {
+    const colEl = grid.querySelector(`.board-col[data-col-idx="${ci}"]`);
+    if (!colEl) return;
+    colEl.style.flex = `0 0 calc(${(col.width * 100).toFixed(2)}% - ${reserve.toFixed(2)}px)`;
+    const sum = col.widgets.filter((w) => !w.collapsed).reduce((a, w) => a + w.weight, 0) || 1;
+    col.widgets.forEach((w, wi) => {
+      const { section, parts } = widgets.get(w.id);
+      section.hidden = false;
+      section.classList.toggle("collapsed", w.collapsed);
+      section.style.flex = w.collapsed ? "" : `${(w.weight / sum).toFixed(4)} 1 0%`;
+      moves(parts.moves, w, ci, wi, col);
+    });
+  });
+}
+
+function moves(box, w, ci, wi, col) {
+  const many = col.widgets.length > 1;
+  const sig = `${ci},${wi},${col.widgets.length},${board.columns.length},${w.collapsed}`;
+  if (box.__sig === sig) return;
+  box.__sig = sig;
+  const had = document.activeElement?.closest?.(".panel-moves") === box ? document.activeElement.dataset.do : null;
+  const name = widgets.get(w.id).meta.title();
+  const button = (what, face, words, ok, run) => h("button", { class: "icon-btn panel-move-btn", disabled: !ok, title: words, "aria-label": `${name}: ${words}`, data: { do: what }, onclick: run }, face);
+  const go = (dir) => () => change((b) => model.step(b, w.id, dir));
+  fill(box,
+    button("left", "←", "Move left, or into its own left column", ci > 0 || many, go("left")),
+    many ? button("up", "↑", "Move up", wi > 0, go("up")) : null,
+    many ? button("down", "↓", "Move down", wi < col.widgets.length - 1, go("down")) : null,
+    button("right", "→", "Move right, or into its own right column", ci < board.columns.length - 1 || many, go("right")),
+    many ? button("pop", "⧉", "Its own column", true, () => change((b) => model.popOut(b, w.id))) : null,
+    button("fold", w.collapsed ? "▸" : "▾", w.collapsed ? "Open box" : "Fold box", true, () => toggle(w.id)));
+  if (had) box.querySelector(`[data-do="${had}"]`)?.focus();
+}
+
+/** Swaps the columns of two boxes. */
+export const swapColumns = (a, b) => change((bd) => {
+  const x = model.find(bd, a), y = model.find(bd, b);
+  if (x && y && x.colIdx !== y.colIdx) [bd.columns[x.colIdx], bd.columns[y.colIdx]] = [bd.columns[y.colIdx], bd.columns[x.colIdx]];
+  return bd;
+});

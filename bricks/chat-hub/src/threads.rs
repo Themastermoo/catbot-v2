@@ -73,6 +73,9 @@ pub struct ChatMessage {
     pub turn_id: Option<Uuid>,
     #[serde(default)]
     pub stopped_early: bool,
+    /// What a line that nobody said (role `note`) is about, for the page: a hand-off, a picture.
+    #[serde(default)]
+    pub detail: Option<Value>,
 }
 
 /// A message to save.
@@ -88,6 +91,7 @@ pub struct NewMessage {
     pub notices: Vec<String>,
     pub turn_id: Option<Uuid>,
     pub stopped_early: bool,
+    pub detail: Option<Value>,
 }
 
 /// What a PATCH of a chat changes; what is left out stays.
@@ -115,7 +119,7 @@ pub struct ChatHit {
 
 const THREAD_COLUMNS: &str = "thread_id, bot_id, title, created_at, updated_at, archived, is_main, folder, draft, origin_key";
 const MESSAGE_COLUMNS: &str = "id, thread_id, role, sender, content, slot_id, prompt_tokens, cached_tokens, completion_tokens, \
-     tool_trace_json, created_at, attachments_json, reactions_json, notices_json, turn_id, stopped_early";
+     tool_trace_json, created_at, attachments_json, reactions_json, notices_json, turn_id, stopped_early, detail_json";
 
 fn thread_row(r: &Row<'_>) -> rusqlite::Result<ChatThread> {
     Ok(ChatThread {
@@ -150,6 +154,7 @@ fn message_row(r: &Row<'_>) -> rusqlite::Result<ChatMessage> {
         notices: serde_json::from_str(&json(13)?).unwrap_or_default(),
         turn_id: r.get::<_, Option<String>>(14)?.and_then(|s| Uuid::parse_str(&s).ok()),
         stopped_early: r.get(15)?,
+        detail: r.get::<_, Option<String>>(16)?.and_then(|d| serde_json::from_str(&d).ok()),
     })
 }
 
@@ -175,8 +180,8 @@ fn insert_message(conn: &Connection, thread_id: Uuid, new: &NewMessage, at: Date
     conn.execute(
         "INSERT INTO chat_messages
          (thread_id, role, sender, content, slot_id, prompt_tokens, cached_tokens, completion_tokens, tool_trace_json, created_at,
-          attachments_json, notices_json, turn_id, stopped_early)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+          attachments_json, notices_json, turn_id, stopped_early, detail_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             thread_id.to_string(),
             new.role,
@@ -192,6 +197,7 @@ fn insert_message(conn: &Connection, thread_id: Uuid, new: &NewMessage, at: Date
             json(&new.notices),
             new.turn_id.map(|t| t.to_string()),
             new.stopped_early,
+            new.detail.as_ref().map(|d| d.to_string()),
         ],
     )?;
     Ok(ChatMessage {
@@ -209,6 +215,7 @@ fn insert_message(conn: &Connection, thread_id: Uuid, new: &NewMessage, at: Date
         notices: new.notices.clone(),
         turn_id: new.turn_id,
         stopped_early: new.stopped_early,
+        detail: new.detail.clone(),
     })
 }
 
@@ -353,6 +360,7 @@ impl SqliteChatHub {
                     notices: m.notices.clone(),
                     turn_id: None,
                     stopped_early: false,
+                    detail: m.detail.clone(),
                 };
                 let saved = insert_message(&tx, branch.thread_id, &copy, m.created_at)?;
                 if m.id <= through {
@@ -454,6 +462,13 @@ impl SqliteChatHub {
             .connection()
             .execute("UPDATE chat_threads SET updated_at = ?1 WHERE thread_id = ?2", params![now.to_rfc3339(), thread_id.to_string()])?;
         Ok(saved)
+    }
+
+    /// The newest thing that somebody said, notes left out.
+    pub(crate) fn last_said(&self, thread_id: Uuid) -> Result<Option<ChatMessage>, ChatHubError> {
+        let guard = self.ledger.lock().unwrap();
+        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE thread_id = ?1 AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT 1");
+        Ok(guard.connection().query_row(&sql, params![thread_id.to_string()], message_row).optional()?)
     }
 
     pub(crate) fn delete_message(&self, message_id: i64) -> Result<(), ChatHubError> {
