@@ -5,6 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# Only for this brick's tests, which need a program to start. As a `bin`, cargo itself tells them
+# where it is; the place of an example's file differs between cargo versions.
+[[bin]]
+name = "engine-claude-test-helper"
+path = "test-helper/main.rs"
+test = false
+doc = false
+
 [dependencies]
 async-trait = { workspace = true }
 base64 = { workspace = true }

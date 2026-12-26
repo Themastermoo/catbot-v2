@@ -81,10 +81,9 @@ impl Desk {
     }
 }
 
-/// `examples/helper.rs`, which cargo builds with these tests.
+/// `test-helper/main.rs`, which cargo builds with these tests.
 fn helper() -> PathBuf {
-    let me = std::env::current_exe().unwrap();
-    me.parent().unwrap().parent().unwrap().join("examples/helper")
+    env!("CARGO_BIN_EXE_engine-claude-test-helper").into()
 }
 
 #[tokio::test]
