@@ -113,8 +113,18 @@ export function startStandIn({ port = 0, missing = [], wordDelay = 12, locked = 
   on("GET", "/rpc/v1/teams", () => ({ teams: w.teams }));
   on("POST", "/rpc/v1/teams", (b) => {
     let t = w.teams.find((x) => x.team_id === b.team_id);
-    if (t) Object.assign(t, b); else w.teams.push((t = { ...b, team_id: b.name.toLowerCase(), members: [] }));
+    if (t) Object.assign(t, b); else w.teams.push((t = { ...b, team_id: b.name.toLowerCase(), members: [b.chief_bot_id].filter(Boolean) }));
+    publish("teams.changed", {});
     return { team: t };
+  });
+  on("PUT", "/rpc/v1/team-order", (b) => { w.teams.sort((x, y) => b.team_ids.indexOf(x.team_id) - b.team_ids.indexOf(y.team_id)); return { teams: w.teams }; });
+  on("DELETE", "/rpc/v1/teams/{id}", (b, p) => {
+    w.teams = w.teams.filter((t) => t.team_id !== p.id);
+    for (const x of w.bots) if (x.team_id === p.id) x.team_id = null;
+    w.channels = w.channels.filter((c) => c.team_id !== p.id || w.channelMessages[c.id].length);
+    for (const c of w.channels) if (c.team_id === p.id) c.team_id = null;
+    publish("teams.changed", {});
+    return { ok: true, projects: [] };
   });
   on("POST", "/rpc/v1/teams/{id}/members", (b, p) => {
     for (const t of w.teams) t.members = t.members.filter((m) => m !== b.bot_id);
@@ -277,7 +287,14 @@ export function startStandIn({ port = 0, missing = [], wordDelay = 12, locked = 
   on("GET", "/rpc/v1/handoffs", () => ({ handoffs: w.handoffs }));
   on("POST", "/rpc/v1/handoffs/{id}/stop", (b, p) => { const x = w.handoffs.find((h) => h.id === p.id); x.state = "stopped"; publish("handoff.changed", { handoff: x }); return { ok: true }; });
   on("POST", "/rpc/v1/handoffs/{id}/steer", () => ({ steered: true }));
-  on("GET", "/rpc/v1/channels", () => ({ channels: w.channels }));
+  on("GET", "/rpc/v1/channels", () => {
+    for (const t of w.teams) {
+      let c = w.channels.find((x) => x.team_id === t.team_id);
+      if (!c && t.members.length) { w.channels.push((c = { id: randomUUID(), team_id: t.team_id, burst_mode: false })); w.channelMessages[c.id] = []; }
+      if (c) Object.assign(c, { name: t.name, members: [...t.members], lead: t.chief_bot_id });
+    }
+    return { channels: w.channels };
+  });
   on("POST", "/rpc/v1/channels", (b) => { const c = { id: randomUUID(), members: [], ...b }; w.channels.push(c); w.channelMessages[c.id] = []; return { channel: c }; });
   on("GET", "/rpc/v1/channels/{id}", (b, p) => { const c = w.channels.find((x) => x.id === p.id); return { channel: c, messages: w.channelMessages[p.id], members: c.members }; });
   on("PATCH", "/rpc/v1/channels/{id}", (b, p) => ({ channel: Object.assign(w.channels.find((x) => x.id === p.id), b) }));

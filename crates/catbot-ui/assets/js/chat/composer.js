@@ -28,7 +28,8 @@ export function createComposer({ label, send, stop, sources, extras = [], files 
 
   function grow() {
     box.style.height = "auto";
-    box.style.height = `${Math.min(box.scrollHeight + 2, 180)}px`;
+    // Hidden, it has no height to read: it then keeps its one line.
+    if (box.scrollHeight) box.style.height = `${Math.min(box.scrollHeight + 2, 180)}px`;
   }
   function changed() {
     grow();

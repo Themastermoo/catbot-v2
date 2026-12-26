@@ -7,7 +7,7 @@ import { get, post, put, id } from "../api.js";
 import { botMark, resolveColorHex } from "../mascots.js";
 import { attempt, confirmDialog, openMenu } from "../dialogs.js";
 import { showBotSettings } from "./bot_settings.js";
-import { openTeamSettings } from "../bots.js";
+import { openTeamSettings, openTeamMenu, moveBot, moveItems, withMenu } from "../team_menus.js";
 import { lead } from "./parts.js";
 
 const PLACES = "catbot_v2_team_map";
@@ -41,20 +41,13 @@ export const teamMapPanel = {
     const port = h("div", { class: "map-port", tabindex: "0", "aria-label": "Team map. Arrow keys move it, plus and minus zoom." }, world);
     const look = () => { world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.s})`; };
 
-    const moveBot = async (bot, key) => {
-      const to = state.teams.find((t) => t.team_id === key);
-      if ((bot.team_id || "") === key) return;
-      if (!(await confirmDialog(`Move ${bot.name}?`, to ? `${bot.name} joins ${to.name}: it reads that team's instructions and works with its bots.` : `${bot.name} leaves its team.`, "Move", false))) return;
-      await attempt(() => post(`/rpc/v1/teams/${id(to ? key : bot.team_id)}/members`, { bot_id: bot.bot_id, assigned: Boolean(to) }), { failed: `${bot.name} did not move` });
-      load("bots", "teams");
-    };
     const botCard = (bot, section) => {
       const mood = botMood(bot.bot_id);
       const card = h("div", { class: `map-bot ${mood}`, data: { bot: bot.bot_id, catFollow: true } }, botMark(bot, 34, mood),
         h("div", { class: "bot-info" }, h("span", { class: "bot-name" }, bot.name, bot.bot_id === state.chiefBotId ? h("span", { class: "chief-star", title: "Chief of Staff" }, "♛") : bot.bot_id === section.team?.chief_bot_id ? h("span", { class: "chief-star", title: "Team Chief" }, "★") : null), h("span", { class: "bot-role" }, { working: "working", waiting: "waits for you", idle: bot.title || `@${bot.bot_id}` }[mood])),
         h("button", { class: "icon-btn", "aria-label": `More for ${bot.name}`, "aria-haspopup": "menu", onclick: (e) => { const at = e.currentTarget; openMenu(at, [
           { label: "Open chat", run: () => document.dispatchEvent(new CustomEvent("catbot:open-bot", { detail: bot.bot_id })) }, { label: "Settings", run: () => showBotSettings(bot.bot_id) }, null,
-          ...state.teams.filter((t) => t.team_id !== bot.team_id).map((t) => ({ label: `Move to ${t.name}`, run: () => moveBot(bot, t.team_id) })), ...(bot.team_id ? [{ label: "Out of its team", run: () => moveBot(bot, "") }] : []), null,
+          ...moveItems(bot), null,
           { label: "Archive…", danger: true, run: async () => { if (await confirmDialog(`Archive ${bot.name}?`, "It takes no more work. Its chats and settings stay, and you can bring it back below the map.", "Archive") && await attempt(() => put(`/rpc/v1/team/archived/${id(bot.bot_id)}`, { archived: true }), { failed: "Not archived" })) { load("bots"); drawArchive(); } } },
         ]); } }, "⋯"));
       card.addEventListener("pointerdown", (e) => {
@@ -107,7 +100,9 @@ export const teamMapPanel = {
         width = Math.max(width, at[0] + BOX_W);
         height = Math.max(height, at[1] + h1);
         const color = s.team ? resolveColorHex(s.team.color) : "#475569";
-        const head = h("div", { class: "map-team-head", style: `border-color:${color}` }, h("span", { class: "team-badge", style: `background:${color}`, "aria-hidden": "true" }, s.team ? "#" : "•"), h("strong", { class: "one-line grow" }, s.team?.name || "No team"), h("span", { class: "pill pill-muted" }, String(s.bots.length)), s.team ? h("button", { class: "icon-btn", "aria-label": `Change ${s.team.name}`, onclick: () => openTeamSettings(s.team) }, "✎") : null);
+        const head = h("div", { class: "map-team-head", style: `border-color:${color}` }, h("span", { class: "team-badge", style: `background:${color}`, "aria-hidden": "true" }, s.team ? "#" : "•"), h("strong", { class: "one-line grow" }, s.team?.name || "No team"), h("span", { class: "pill pill-muted" }, String(s.bots.length)));
+        const more = s.team && withMenu(head, `More for ${s.team.name}`, (at) => openTeamMenu(at, s.key));
+        if (more) head.append(more);
         const box = h("div", { class: "map-team", data: { team: s.key }, style: `left:${at[0]}px;top:${at[1]}px;width:${BOX_W}px` }, head, s.bots.length ? s.bots.map((b) => botCard(b, s)) : h("div", { class: "mono map-empty" }, "Drag a bot here"));
         head.addEventListener("pointerdown", (e) => {
           if (e.button || e.target.closest("button")) return;

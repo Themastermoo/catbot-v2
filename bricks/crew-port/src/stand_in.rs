@@ -107,8 +107,8 @@ impl CrewPort for FakeCrew {
     fn bots(&self) -> Vec<BotCard> {
         self.cards.lock().unwrap().clone()
     }
-    fn teams(&self) -> Vec<TeamCard> {
-        self.team_cards.lock().unwrap().clone()
+    fn teams(&self) -> Result<Vec<TeamCard>, String> {
+        Ok(self.team_cards.lock().unwrap().clone())
     }
 }
 

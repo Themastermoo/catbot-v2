@@ -8,6 +8,7 @@ export const state = {
   activeBot: localStorage.getItem("catbot_v2_bot") || "",
   activeThreadId: null,
   activeTeamId: null,
+  activeChannelId: null, // an old team chat, whose team is gone
   threads: [],
 
   health: null,

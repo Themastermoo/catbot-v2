@@ -17,11 +17,11 @@ use uuid::Uuid;
 
 use crate::assembly::AssembledHost;
 
-type Host = State<Arc<AssembledHost>>;
-type Answer = Result<Json<Value>, Refused>;
+pub(super) type Host = State<Arc<AssembledHost>>;
+pub(super) type Answer = Result<Json<Value>, Refused>;
 
 /// Why not, in words for the person.
-struct Refused(StatusCode, String);
+pub(super) struct Refused(pub StatusCode, pub String);
 
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {

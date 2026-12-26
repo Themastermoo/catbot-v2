@@ -51,7 +51,7 @@ const teamChat = createTeamChat();
 const chatWidget = {
   id: "chat", icon: "◈", short: "Chat",
   title: () => (state.chatMode === "team" ? "Team Chat" : "Bot Chat"),
-  badge: () => (state.chatMode === "team" ? `#${state.teams.find((t) => t.team_id === state.activeTeamId)?.name || ""}` : state.activeBot ? `@${state.activeBot}` : ""),
+  badge: () => (state.chatMode === "team" ? `#${(state.activeChannelId ? state.channels.find((c) => c.id === state.activeChannelId) : state.teams.find((t) => t.team_id === state.activeTeamId))?.name || ""}` : state.activeBot ? `@${state.activeBot}` : ""),
   mount(body) {
     fill(body, botChat.root, teamChat.root);
     const draw = () => { botChat.root.hidden = state.chatMode === "team"; teamChat.root.hidden = state.chatMode !== "team"; };
@@ -64,7 +64,7 @@ for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidge
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 watch(["bots", "teams"], () => refreshHead("bots"));
-watch(["chatMode", "activeBot", "activeTeamId", "teams"], () => refreshHead("chat"));
+watch(["chatMode", "activeBot", "activeTeamId", "activeChannelId", "teams", "channels"], () => refreshHead("chat"));
 watch("projectEntries", () => refreshHead("projects"));
 watch("gpus", () => refreshHead("gpus"));
 watch(["asks", "inbox"], () => { refreshHead("inbox"); document.title = waiting() ? `(${waiting()}) Catbot V2` : "Catbot V2"; });
@@ -77,16 +77,22 @@ const showBot = (botId, threadId) => {
   if (threadId) botChat.openThread(botId, threadId); else botChat.showBot(botId);
   if (matchMedia("(pointer: fine)").matches) botChat.focus();
 };
+const showTeam = (teamId) => { closePanels(); show("chat"); teamChat.open(teamId); };
+const showOldChat = (channelId) => { closePanels(); show("chat"); teamChat.openOld(channelId); };
 document.addEventListener("click", (e) => {
-  const el = e.target.closest?.("[data-select-bot],[data-open-team-chat],[data-open-thread],[data-open-stage-page],[data-open-asset],[data-open-settings]");
+  const el = e.target.closest?.("[data-select-bot],[data-open-team-chat],[data-open-old-chat],[data-open-thread],[data-open-stage-page],[data-open-asset],[data-open-settings]");
   if (!el) return;
   const d = el.dataset;
   if (d.selectBot) showBot(d.selectBot);
-  else if (d.openTeamChat) { closePanels(); show("chat"); teamChat.open(d.openTeamChat); } else if (d.openThread) showBot(d.botId || state.activeBot, d.openThread);
+  else if (d.openTeamChat) showTeam(d.openTeamChat);
+  else if (d.openOldChat) showOldChat(d.openOldChat);
+  else if (d.openThread) showBot(d.botId || state.activeBot, d.openThread);
   else if (d.openStagePage) { closePanels(); openPage(d.openStagePage); } else if (d.openAsset) openAsset(d.openAsset, d.assetName, d.assetMime);
   else if (d.openSettings) openPanel(d.openSettings, { focusEngine: d.focusEngine });
 });
 document.addEventListener("catbot:open-bot", (e) => showBot(e.detail));
+document.addEventListener("catbot:open-team", (e) => showTeam(e.detail));
+document.addEventListener("catbot:open-old-chat", (e) => showOldChat(e.detail));
 document.addEventListener("catbot:show-box", (e) => show(e.detail));
 document.addEventListener("catbot:open-asset", (e) => openAsset(e.detail.assetId, e.detail.name, e.detail.mime));
 
@@ -99,7 +105,7 @@ $("btn-preset-stage").onclick = presets.stage;
 $("btn-reset-layout").onclick = presets.reset;
 
 // ---- Esc twice stops a driven desktop. It listens first, so nothing on the page can swallow it.
-let lastEsc = 0;
+let lastEsc = -Infinity; // Not 0: the clock starts at 0 when the page opens.
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.repeat) return;
   if (e.timeStamp - lastEsc < 450) halt("Double-Esc Kill Switch");

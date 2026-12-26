@@ -85,7 +85,7 @@ export function showBotSettings(botId) {
     const newId = botId || slug(given) || `bot-${Date.now()}`;
     if (!botId && botById(newId)) return void toast(`A bot named ${given} is already there.`, "error");
     const saved = await attempt(() => saveBot(newId, {
-      name: given, title: title.value.trim(), ...look, team_id: team.value || null, engine_id: engine.value, model: model.input.value.trim() || null, effort: effort.value || null,
+      name: given, title: title.value.trim(), ...look, team_id: team.value, /* Empty: out of its team. */ engine_id: engine.value, model: model.input.value.trim() || null, effort: effort.value || null,
       approval_mode: approval.value, workspace_dir: workspace.value.trim() || null, extra_folders: folders.map((f) => ({ path: f.path.trim(), mode: f.mode || "read" })).filter((f) => f.path), codex_access: codex.checked,
       context_tokens: Number(local.querySelector("input").value) || 0, backups: backups.map((b) => ({ engine: b.engine, model: b.model || null })), instructions: words.value,
     }), { button: e.submitter, failed: "Not saved" });

@@ -188,8 +188,14 @@ impl Channels {
     /// One chat for each team, with the team's bots. Cheap: call it when bots or teams may have
     /// changed.
     pub fn sync_teams(&self) {
-        for id in self.inner.store.sync(&self.inner.links.crew.teams()) {
-            self.changed(&id);
+        // Teams that can't be read are not teams that are gone.
+        let Ok(teams) = self.inner.links.crew.teams() else { return };
+        for id in self.inner.store.sync(&teams) {
+            if self.get(&id).is_some() {
+                self.changed(&id);
+            } else {
+                self.inner.links.events.publish("channel.changed", json!({ "deleted": id }));
+            }
         }
     }
 

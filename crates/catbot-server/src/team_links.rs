@@ -63,9 +63,9 @@ impl CrewPort for HostCrew {
             .collect()
     }
 
-    fn teams(&self) -> Vec<TeamCard> {
-        let teams = self.hub.list_teams().unwrap_or_default();
-        teams.into_iter().map(|t| TeamCard { id: t.team_id, name: t.name, lead: t.chief_bot_id, members: t.members }).collect()
+    fn teams(&self) -> Result<Vec<TeamCard>, String> {
+        let teams = self.hub.list_teams().map_err(|e| e.to_string())?;
+        Ok(teams.into_iter().map(|t| TeamCard { id: t.team_id, name: t.name, lead: t.chief_bot_id, members: t.members }).collect())
     }
 }
 

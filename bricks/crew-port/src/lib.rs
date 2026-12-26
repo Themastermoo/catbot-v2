@@ -52,8 +52,9 @@ pub struct TeamCard {
 
 pub trait CrewPort: Send + Sync {
     fn bots(&self) -> Vec<BotCard>;
-    fn teams(&self) -> Vec<TeamCard> {
-        Vec::new()
+    /// An error when they can't be read: that is not the same as none.
+    fn teams(&self) -> Result<Vec<TeamCard>, String> {
+        Ok(Vec::new())
     }
     fn bot(&self, id: &str) -> Option<BotCard> {
         self.bots().into_iter().find(|b| b.id == id)

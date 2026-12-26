@@ -505,6 +505,86 @@ test("a team chat sends, and shows who answers", { skip }, async () => {
   await t.done();
 });
 
+test("a bot moves to another team from its own row, by button and by right-click", { skip }, async () => {
+  const t = await open();
+  const row = t.page.locator(".row-line", { hasText: "Scout" });
+  await row.hover();
+  await row.getByRole("button", { name: "More for Scout" }).click();
+  await t.page.getByRole("menuitem", { name: "Move to Studio" }).click();
+  assert.equal(t.server.world.bots[4].team_id, null, "it asks first");
+  await t.page.getByRole("button", { name: "Move", exact: true }).click();
+  const studio = t.page.locator(".team-group", { hasText: "Studio" });
+  await studio.locator(".bot-row", { hasText: "Scout" }).waitFor();
+  await studio.locator(".bot-row", { hasText: "Palette" }).click({ button: "right" });
+  await t.page.getByRole("menuitem", { name: "Out of its team" }).click();
+  await t.page.getByText("It leads Studio, which then has no chief.").waitFor();
+  await t.page.getByRole("button", { name: "Cancel" }).click();
+  await t.page.locator(".row-line", { hasText: "Scout" }).locator(".bot-row").click({ button: "right" });
+  await t.page.getByRole("menuitem", { name: "To a new team…" }).click();
+  await t.page.getByLabel("Team name").fill("Arcade");
+  await t.page.getByRole("button", { name: "Save team" }).click();
+  await t.page.locator(".team-group", { hasText: "Arcade" }).locator(".bot-row", { hasText: "Scout" }).waitFor();
+  assert.equal(t.server.world.bots[4].team_id, "arcade");
+  await t.done();
+});
+
+test("a team moves up and down, and the keyboard stays with it", { skip }, async () => {
+  const t = await open();
+  const names = () => t.page.locator(".team-group .team-name").allInnerTexts();
+  await t.page.getByRole("button", { name: "More for Studio" }).waitFor();
+  assert.deepEqual((await names()).slice(0, 2), ["Headquarters", "Studio"]);
+  await t.page.getByRole("button", { name: "More for Studio" }).click();
+  assert.ok(await t.page.getByRole("menuitem", { name: "Move down" }).isDisabled());
+  await t.page.getByRole("menuitem", { name: "Move up" }).click();
+  await t.page.waitForFunction(() => document.querySelector(".team-group .team-name").innerText === "Studio");
+  await t.page.waitForFunction(() => document.activeElement?.dataset.teamMenu === "studio");
+  assert.deepEqual(t.server.world.teams.map((x) => x.team_id), ["studio", "headquarters"]);
+  await t.done();
+});
+
+test("a deleted team leaves its bots and what was said; the old chat still opens, and deletes", { skip }, async () => {
+  const t = await open();
+  const project = t.server.world.projects[1].project;
+  project.owners = [{ kind: "team", id: "studio" }];
+  await t.page.locator(".team-open-btn", { hasText: "Studio" }).click();
+  await t.page.waitForFunction(() => document.querySelector("[data-widget=chat] .chat-view:not([hidden]) .mono")?.innerText.includes("Write to all 2 members"));
+  await t.say("keep this");
+  await t.page.locator(".chat-view:not([hidden]) .msg-bot", { hasText: "On it, team." }).waitFor();
+  await t.page.getByRole("button", { name: "More for Studio" }).click();
+  await t.page.getByRole("menuitem", { name: "Delete team…" }).click();
+  const words = await t.page.locator(".dialog-words").innerText();
+  assert.match(words, /Palette/);
+  assert.match(words, /give them to one: Space Arcade/);
+  await t.page.getByRole("button", { name: "Delete team", exact: true }).click();
+  const old = t.page.locator(".team-group", { hasText: "Old team chats" });
+  await old.locator(".bot-row.active", { hasText: "Studio" }).waitFor();
+  await t.page.locator(".team-group", { hasText: "Unassigned" }).locator(".bot-row", { hasText: "Palette" }).waitFor();
+  const chat = t.page.locator("[data-widget=chat] .chat-view:not([hidden])");
+  await chat.getByText("Old team chat", { exact: true }).waitFor();
+  await chat.getByText("keep this").waitFor();
+  await t.page.locator(".bot-row", { hasText: "Codemonkey" }).click();
+  await old.locator(".bot-row", { hasText: "Studio" }).click();
+  await chat.getByText("keep this").waitFor();
+  await old.locator(".bot-row", { hasText: "Studio" }).click({ button: "right" });
+  await t.page.getByRole("menuitem", { name: "Delete chat…" }).click();
+  await t.page.getByRole("button", { name: "Delete chat", exact: true }).click();
+  await old.waitFor({ state: "detached" });
+  assert.equal(await chat.locator(".chat-name", { hasText: "Studio" }).count(), 0, "the page goes back to the bot's chat");
+  await t.done();
+});
+
+test("a team without bots says so, and gets a chat with its first bot", { skip }, async () => {
+  const t = await open();
+  t.server.world.teams.push({ team_id: "empty", name: "Empty", chief_bot_id: null, color: "teal", instructions: "", sort_order: 9, members: [] });
+  await t.page.reload();
+  await t.page.locator(".team-open-btn", { hasText: "Empty" }).click();
+  await t.page.getByText("Empty has no bots yet.").waitFor();
+  await t.say("hello?");
+  await t.page.getByText("put a bot in this team first").waitFor();
+  assert.equal(await t.box.inputValue(), "hello?");
+  await t.done();
+});
+
 test("the microphone writes words into the box; a window without one says so", { skip }, async () => {
   const t = await open({}, { permissions: ["microphone"] });
   await t.box.fill("before");

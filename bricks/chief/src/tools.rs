@@ -20,7 +20,7 @@ impl Chief {
     }
 
     fn team(&self) -> String {
-        let teams = self.inner.links.crew.teams();
+        let teams = self.inner.links.crew.teams().unwrap_or_default();
         let bots = self.inner.links.crew.bots();
         let lines: Vec<String> = bots
             .iter()

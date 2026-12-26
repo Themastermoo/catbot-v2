@@ -94,6 +94,18 @@ Messages gain `attachments: [{asset_id, name, mime, bytes}]`, `notices: [text]`,
 
 Events: `handoff.changed`, `task.changed`, `channel.message`, `schedule.changed`, `inbox.changed`, each with the item.
 
+### Teams (`routes/teams.rs`)
+
+| Route | Does |
+|---|---|
+| `GET /rpc/v1/teams` | `{teams: [{team_id, name, chief_bot_id?, color, instructions, sort_order, members}]}`, in the person's order |
+| `POST /rpc/v1/teams` `{team_id?, name, chief_bot_id?, color, instructions}` | Make one, last in the list, or change one. A new team's chief joins it; later a chief has to be one of its bots |
+| `DELETE /rpc/v1/teams/{id}` | `{ok, team, projects: [name]}`. Its bots stay without a team. Its chat stays as a channel without a `team_id`, or goes when nothing was said in it. It is taken off the projects it had |
+| `PUT /rpc/v1/team-order` `{team_ids}` | The order. Teams that are not named come after |
+| `POST /rpc/v1/teams/{id}/members` `{bot_id, assigned}` | Move a bot in, or out. The team that it leaves has it as chief no more |
+
+Only the home door changes teams. Event `teams.changed` `{}` follows each change. A name is one of a kind, 1 to 60 characters, without `/ \ @ #` and without a dot at the start.
+
 ### Tools (`routes/tools.rs`)
 
 | Route | Does |

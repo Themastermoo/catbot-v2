@@ -123,11 +123,37 @@ async fn a_team_has_a_chat_that_follows_it() {
     *crew.team_cards.lock().unwrap() = vec![team(&["scout", "palette", "kiwi"])];
     channels.sync_teams();
     assert_eq!(channels.get(&id).unwrap().members.len(), 3);
+    // Without bots it keeps its chat, for when one comes back.
+    *crew.team_cards.lock().unwrap() = vec![team(&[])];
+    channels.sync_teams();
+    let kept = channels.get(&id).unwrap();
+    assert_eq!((kept.team_id.as_deref(), kept.members.len()), (Some("t1"), 0));
+    assert!(channels.say(&id, "Anyone?").unwrap_err().contains("Put a bot"));
+}
+
+#[tokio::test]
+async fn a_deleted_teams_chat_stays_when_something_was_said_in_it() {
+    let (crew, channels) = setup(HandoffRules::default());
+    let team = |id: &str, name: &str| TeamCard { id: id.into(), name: name.into(), lead: None, members: vec!["scout".into()] };
+    *crew.team_cards.lock().unwrap() = vec![team("t1", "Art"), team("t2", "Quiet")];
+    channels.sync_teams();
+    let old = channels.list().into_iter().find(|c| c.name == "Art").unwrap().id;
+    channels.say(&old, "Hello").unwrap();
+    quiet(&channels, &old).await;
     crew.team_cards.lock().unwrap().clear();
     channels.sync_teams();
-    assert_eq!(channels.get(&id).unwrap().team_id, None);
-    channels.delete(&id).unwrap();
-    assert!(channels.list().is_empty());
+    let left = channels.list();
+    assert_eq!((left.len(), left[0].id.as_str(), left[0].team_id.as_deref()), (1, old.as_str(), None));
+    // It still answers, and a new team with the same name does not take it over.
+    *crew.team_cards.lock().unwrap() = vec![team("t1", "art")];
+    channels.sync_teams();
+    let new = channels.list().into_iter().find(|c| c.team_id.is_some()).unwrap();
+    assert_eq!((new.name.as_str(), said(&channels, &new.id).len()), ("art team", 0));
+    let before = said(&channels, &old).len();
+    channels.say(&old, "Still there?").unwrap();
+    quiet(&channels, &old).await;
+    assert_eq!(said(&channels, &old).len(), before + 2);
+    channels.delete(&old).unwrap();
 }
 
 #[tokio::test]

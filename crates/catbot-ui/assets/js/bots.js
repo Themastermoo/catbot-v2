@@ -1,9 +1,9 @@
 // The "Teams & Bots" box: teams with their bots, or all bots in one list.
 import { h, fill, reconcile } from "./dom.js";
 import { state, watch, load, teamMembers, botMood } from "./store.js";
-import { post } from "./api.js";
-import { botMark, resolveColorHex, IDENTITY_COLORS } from "./mascots.js";
-import { openDialog, attempt } from "./dialogs.js";
+import { on } from "./events.js";
+import { botMark, resolveColorHex } from "./mascots.js";
+import { openTeamSettings, openTeamMenu, openBotMenu, openOldChatMenu, withMenu } from "./team_menus.js";
 import { showBotSettings } from "./panels/bot_settings.js";
 
 let query = "";
@@ -16,12 +16,13 @@ export function botRow(b, leadId) {
   const active = state.chatMode === "bot" && b.bot_id === state.activeBot;
   const title = b.title?.trim();
   const asks = state.asks.filter((a) => a.bot_id === b.bot_id).length;
-  return h("button", { class: `bot-row ${active ? "active" : ""}`, "aria-current": active ? "true" : null, data: { selectBot: b.bot_id, catFollow: true } },
+  const row = h("button", { class: `bot-row ${active ? "active" : ""}`, "aria-current": active ? "true" : null, data: { selectBot: b.bot_id, catFollow: true } },
     botMark(b, 28, botMood(b.bot_id), b.bot_id === state.justRepliedBot),
     h("span", { class: "bot-info" },
       h("span", { class: "bot-name" }, b.name || b.bot_id, b.bot_id === leadId ? h("span", { class: "chief-star", title: "Team Chief" }, "★") : null),
       h("span", { class: "bot-role" }, title || `@${b.bot_id}`)),
     asks ? h("span", { class: "pill pill-warn", title: "Waits for your answer" }, `${asks} ?`) : title ? h("span", { class: "bot-handle", title: `@${b.bot_id}` }, `@${b.bot_id}`) : null);
+  return h("div", { class: "row-line" }, row, withMenu(row, `More for ${b.name || b.bot_id}`, (at) => openBotMenu(at, b.bot_id)));
 }
 const rowSig = (b, leadId) => JSON.stringify([b, leadId === b.bot_id, state.chatMode === "bot" && b.bot_id === state.activeBot, botMood(b.bot_id), state.asks.filter((a) => a.bot_id === b.bot_id).length, b.bot_id === state.justRepliedBot]);
 
@@ -48,12 +49,15 @@ function draw() {
     }
     const rest = bots.filter((b) => !placed.has(b.bot_id));
     if (rest.length) items.push({ team: null, members: rest, shut: !q && folded.has("__unassigned") });
+    // The chats of teams that are gone.
+    const old = state.channels.filter((c) => !c.team_id && (!q || c.name.toLowerCase().includes(q)));
+    if (old.length) items.push({ old, shut: !q && folded.has("__old") });
   } else items.push(...bots.map((bot) => ({ bot })));
 
   if (!items.length) return fill(list, h("div", { class: "mono" }, q ? `No bots match "${query}".` : "No bots yet. Press + Bot to make one."));
-  reconcile(list, items, (i) => (i.bot ? `b-${i.bot.bot_id}` : `t-${i.team?.team_id || ""}`),
-    (i) => (i.bot ? rowSig(i.bot) : JSON.stringify([i.team?.name, i.team?.color, i.team?.chief_bot_id, i.shut, i.members.length, state.chatMode === "team" && state.activeTeamId === i.team?.team_id])),
-    (i) => (i.bot ? botRow(i.bot) : teamGroup(i)));
+  reconcile(list, items, (i) => (i.bot ? `b-${i.bot.bot_id}` : i.old ? "old" : `t-${i.team?.team_id || ""}`),
+    (i) => (i.bot ? rowSig(i.bot) : i.old ? JSON.stringify([i.shut, i.old.map((c) => [c.id, c.name]), state.chatMode === "team" && state.activeChannelId]) : JSON.stringify([i.team?.name, i.team?.color, i.team?.chief_bot_id, i.shut, i.members.length, state.chatMode === "team" && state.activeTeamId === i.team?.team_id])),
+    (i) => (i.bot ? botRow(i.bot) : i.old ? oldChats(i) : teamGroup(i)));
   for (const el of list.children) {
     const item = items.find((i) => i.members && `t-${i.team?.team_id || ""}` === el.__key);
     if (!item) continue;
@@ -68,32 +72,30 @@ function teamGroup({ team, members, shut }) {
   const color = team ? resolveColorHex(team.color) : "#475569";
   const active = team && state.chatMode === "team" && state.activeTeamId === key;
   const name = team?.name || "Unassigned";
-  return h("div", { class: `team-group ${shut ? "collapsed" : ""}` },
+  const group = h("div", { class: `team-group ${shut ? "collapsed" : ""}` },
     h("div", { class: `team-head ${active ? "active" : ""}` },
       h("button", { class: "team-chevron-btn", title: shut ? "Show members" : "Hide members", "aria-label": `${shut ? "Show" : "Hide"} members of ${name}`, "aria-expanded": String(!shut), onclick: () => toggle(key) }, shut ? "▸" : "▾"),
       h("button", { class: "team-open-btn", title: team ? `Open the ${name} team chat` : null, ...(team ? { data: { openTeamChat: key } } : { onclick: () => toggle(key) }) },
         h("span", { class: "team-badge", "aria-hidden": "true", style: team ? `background:linear-gradient(150deg,color-mix(in srgb,${color} 80%,#fff),${color})` : `background:${color}` }, team ? "#" : "•"),
         h("span", { class: "team-name" }, name)),
-      team ? h("button", { class: "icon-btn", title: `Change ${name}`, "aria-label": `Change ${name}`, onclick: () => openTeamSettings(team) }, "✎") : null,
       h("span", { class: "pill pill-muted" }, String(members.length))),
     h("div", { class: "team-members" }));
+  const head = group.firstChild;
+  const menu = team && withMenu(head, `More for ${name}`, (at) => openTeamMenu(at, key), { teamMenu: key });
+  if (menu) head.append(menu);
+  return group;
 }
 
-export function openTeamSettings(team) {
-  const name = h("input", { type: "text", value: team?.name || "", required: true, placeholder: "e.g. Robotics Lab" });
-  const chief = h("select", { value: team?.chief_bot_id || "" }, h("option", { value: "" }, "(no chief)"), state.bots.map((b) => h("option", { value: b.bot_id }, b.name)));
-  const color = h("select", { value: team?.color || "teal" }, Object.keys(IDENTITY_COLORS).map((c) => h("option", { value: c }, c)));
-  const words = h("textarea", { rows: "4", class: "filter-input", value: team?.instructions || "" });
-  const form = h("form", { onsubmit: async (e) => {
-    e.preventDefault();
-    const done = await attempt(() => post("/rpc/v1/teams", { ...(team ? { team_id: team.team_id } : {}), name: name.value.trim(), chief_bot_id: chief.value || null, color: color.value, instructions: words.value, sort_order: team?.sort_order ?? state.teams.length }), { button: e.submitter, failed: "Team not saved" });
-    if (done) { d.close(); load("teams", "bots"); }
-  } },
-  h("label", null, h("span", null, "Team name"), name),
-  h("div", { class: "card-row" }, h("label", { class: "grow" }, h("span", null, "Team Chief"), chief), h("label", { class: "grow" }, h("span", null, "Badge color"), color)),
-  h("label", null, h("span", null, "Instructions all its bots share (optional)"), words),
-  h("div", { class: "modal-actions" }, h("button", { class: "btn", onclick: () => d.close() }, "Cancel"), h("button", { class: "btn btn-accent", type: "submit" }, "Save team")));
-  const d = openDialog({ title: team ? `Change ${team.name}` : "Create a team", body: [form] });
+function oldChats({ old, shut }) {
+  return h("div", { class: `team-group ${shut ? "collapsed" : ""}` },
+    h("div", { class: "team-head" },
+      h("button", { class: "team-open-btn", "aria-expanded": String(!shut), title: "The chats of teams that you deleted", onclick: () => toggle("__old") }, h("span", { class: "team-chevron-btn", "aria-hidden": "true" }, shut ? "▸" : "▾"), h("span", { class: "team-name" }, "Old team chats")),
+      h("span", { class: "pill pill-muted" }, String(old.length))),
+    h("div", { class: "team-members" }, old.map((c) => {
+      const active = state.chatMode === "team" && state.activeChannelId === c.id;
+      const row = h("button", { class: `bot-row ${active ? "active" : ""}`, "aria-current": active ? "true" : null, data: { openOldChat: c.id } }, h("span", { class: "team-badge", "aria-hidden": "true", style: "background:#475569" }, "#"), h("span", { class: "bot-name" }, c.name));
+      return h("div", { class: "row-line" }, row, withMenu(row, `More for the old chat ${c.name}`, (at) => openOldChatMenu(at, c)));
+    })));
 }
 
 export const botsWidget = {
@@ -110,7 +112,8 @@ export const botsWidget = {
         h("input", { class: "filter-input grow", type: "search", placeholder: "Filter teams or bots...", "aria-label": "Filter teams or bots", oninput: (e) => { query = e.target.value; draw(); } }),
         view, h("button", { class: "btn btn-sm", onclick: () => openTeamSettings(null) }, "+ Team"), h("button", { class: "btn btn-sm", onclick: () => showBotSettings(null) }, "+ Bot")),
       list);
-    watch(["bots", "teams", "activeBot", "activeTeamId", "chatMode", "turns", "asks", "justRepliedBot"], draw);
+    on("teams.changed", () => load("teams", "bots", "channels"));
+    watch(["bots", "teams", "channels", "activeBot", "activeTeamId", "activeChannelId", "chatMode", "turns", "asks", "justRepliedBot"], draw);
     draw();
   },
 };

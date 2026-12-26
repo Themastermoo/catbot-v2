@@ -30,7 +30,7 @@ use axum::{
 };
 use base64::Engine as _;
 use catbot_foundation::{FoundationEvent, HostConfig};
-use chat_hub::{BotProfile, BotTeam};
+use chat_hub::BotProfile;
 use chrono::Utc;
 use computer_drive::{DriveScope, DriveTargetKind, probe_desktop_environment};
 use futures_util::stream::{self, Stream};
@@ -63,8 +63,6 @@ pub fn build_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/tools", get(list_bot_tools))
         .route("/rpc/v1/bots", get(list_bots).post(upsert_bot))
         .route("/rpc/v1/chief", get(get_chief_bot).put(put_chief_bot))
-        .route("/rpc/v1/teams", get(list_bot_teams).post(upsert_bot_team))
-        .route("/rpc/v1/teams/{id}/members", post(assign_bot_team_member))
         .route("/rpc/v1/bots/import-v1", post(import_v1_bots))
         .route("/rpc/v1/bots/import-v1-history", post(import_v1_history))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
@@ -128,7 +126,6 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/tools", get(list_bot_tools))
         .route("/rpc/v1/bots", get(list_bots))
         .route("/rpc/v1/chief", get(get_chief_bot).put(put_chief_bot))
-        .route("/rpc/v1/teams", get(list_bot_teams))
         .route("/rpc/v1/bots/{id}/threads", get(list_bot_threads).post(create_bot_thread))
         .route("/rpc/v1/threads/{id}/messages", get(list_thread_messages))
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
@@ -495,82 +492,6 @@ async fn list_bot_tools(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     Json(json!({ "tools": host.tools_for_page().await }))
 }
 
-async fn list_bot_teams(
-    State(host): State<Arc<AssembledHost>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let teams = host
-        .chat_hub
-        .list_teams()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "teams": teams })))
-}
-
-#[derive(Deserialize)]
-struct UpsertBotTeamBody {
-    #[serde(default)]
-    team_id: String,
-    name: String,
-    #[serde(default)]
-    chief_bot_id: Option<String>,
-    #[serde(default)]
-    color: String,
-    #[serde(default)]
-    instructions: String,
-    #[serde(default)]
-    sort_order: i64,
-}
-
-async fn upsert_bot_team(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Json(body): Json<UpsertBotTeamBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let saved = host
-        .chat_hub
-        .upsert_team(BotTeam {
-            team_id: body.team_id,
-            name: body.name,
-            chief_bot_id: body.chief_bot_id,
-            color: body.color,
-            instructions: body.instructions,
-            sort_order: body.sort_order,
-            members: Vec::new(),
-            updated_at: Utc::now(),
-        })
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "team": saved })))
-}
-
-#[derive(Deserialize)]
-struct AssignTeamMemberBody {
-    bot_id: String,
-    #[serde(default = "default_true_flag")]
-    assigned: bool,
-}
-
-fn default_true_flag() -> bool {
-    true
-}
-
-async fn assign_bot_team_member(
-    headers: HeaderMap,
-    State(host): State<Arc<AssembledHost>>,
-    Path(team_id): Path<String>,
-    Json(body): Json<AssignTeamMemberBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let target = if body.assigned {
-        Some(team_id.as_str())
-    } else {
-        None
-    };
-    host.chat_hub
-        .set_bot_team(&body.bot_id, target)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "ok": true, "team_id": team_id, "bot_id": body.bot_id, "assigned": body.assigned })))
-}
-
 #[derive(Deserialize, Default)]
 struct ImportV1Body {
     #[serde(default)]
@@ -593,6 +514,7 @@ async fn import_v1_bots(
         .chat_hub
         .import_v1_bots(&path)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    routes::teams::changed(&host);
     Ok(Json(json!({ "summary": summary })))
 }
 

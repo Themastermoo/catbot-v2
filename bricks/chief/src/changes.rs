@@ -158,7 +158,7 @@ impl Chief {
             }
             "move_bot" => {
                 let team = word("team").ok_or("Say which team, or \"none\".")?;
-                let teams = crew.teams();
+                let teams = crew.teams()?;
                 let found = teams.iter().find(|t| t.id == team || t.name.eq_ignore_ascii_case(team));
                 if found.is_none() && !team.eq_ignore_ascii_case("none") {
                     return Err(format!("There is no team called {team}."));

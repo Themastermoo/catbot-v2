@@ -197,6 +197,12 @@ impl ChannelStore {
         })
     }
 
+    /// Nothing was ever said in it. False when that can't be read.
+    fn silent(&self, channel_id: &str) -> bool {
+        self.with(|conn| conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM channel_messages WHERE channel_id = ?1)", params![channel_id], |r| r.get(0)))
+            .unwrap_or(false)
+    }
+
     /// The newest ones, in the order they were said.
     pub fn messages(&self, channel_id: &str, limit: usize) -> Vec<ChannelMessage> {
         self.after(channel_id, 0, limit)
@@ -253,14 +259,22 @@ impl ChannelStore {
     pub fn sync(&self, teams: &[TeamCard]) -> Vec<String> {
         let mut changed = Vec::new();
         let all = self.list();
-        // A team that is gone or empty: its chat goes on as an ordinary channel.
-        for old in all.iter().filter(|c| c.team_id.as_ref().is_some_and(|t| !teams.iter().any(|x| &x.id == t && !x.members.is_empty()))) {
-            if self.save(&Channel { team_id: None, ..old.clone() }).is_ok() {
+        // A team that is gone: its chat goes on as an ordinary channel, if anything was said in it.
+        for old in all.iter().filter(|c| c.team_id.as_ref().is_some_and(|t| !teams.iter().any(|x| &x.id == t))) {
+            if self.silent(&old.id) {
+                if self.delete(&old.id).is_ok() {
+                    changed.push(old.id.clone());
+                }
+            } else if self.save(&Channel { team_id: None, ..old.clone() }).is_ok() {
                 changed.push(old.id.clone());
             }
         }
-        for team in teams.iter().filter(|t| !t.members.is_empty()) {
+        for team in teams {
             let now = all.iter().find(|c| c.team_id.as_ref() == Some(&team.id));
+            // A team without bots gets no chat yet, but keeps the one it has.
+            if team.members.is_empty() && now.is_none() {
+                continue;
+            }
             // The team's own lead, else the one the person chose here, else the first bot.
             let lead = team
                 .lead
@@ -268,8 +282,12 @@ impl ChannelStore {
                 .or_else(|| now.and_then(|c| c.lead.clone()))
                 .filter(|l| team.members.contains(l))
                 .or_else(|| team.members.first().cloned());
-            let taken = all.iter().any(|c| c.name == team.name && c.team_id.as_ref() != Some(&team.id));
-            let name = if taken { format!("{} team", team.name) } else { team.name.clone() };
+            let taken = |name: &str| all.iter().any(|c| c.name.eq_ignore_ascii_case(name) && c.team_id.as_ref() != Some(&team.id));
+            let name = std::iter::once(team.name.clone())
+                .chain(std::iter::once(format!("{} team", team.name)))
+                .chain((2..).map(|n| format!("{} team {n}", team.name)))
+                .find(|name| !taken(name))
+                .unwrap_or_default();
             let wanted = match now {
                 Some(c) => Channel { name, members: team.members.clone(), lead, ..c.clone() },
                 None => Channel {

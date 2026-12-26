@@ -9,6 +9,7 @@ pub mod links;
 mod queue;
 pub mod runner;
 mod schema;
+mod teams;
 mod threads;
 pub mod titles;
 mod turn_changes;
@@ -21,9 +22,10 @@ use sql_ledger::SqlLedger;
 use thiserror::Error;
 use uuid::Uuid;
 
-pub use bots::{BotProfile, BotTeam, FallbackEntry, FolderAccess};
+pub use bots::{BotProfile, FallbackEntry, FolderAccess};
 pub use runner::{NewTurn, RunnerLinks, RunnerSettings, Submitted, TurnRunner, TurnRunnerHandle};
 pub use schema::{SQL_BLOCK_ID, migrations};
+pub use teams::{BotTeam, TeamEdit};
 pub use threads::{ChatAttachment, ChatHit, ChatMessage, ChatThread, NewMessage, ThreadPatch, ToolTraceItem};
 pub use turn_changes::{ThreadCheckpoint, UndoOutcome};
 pub use v1_import::{V1AttachmentInfo, V1HistoryImportSummary, V1ImportSummary};
@@ -40,6 +42,8 @@ pub enum ChatHubError {
     UnknownBot(String),
     #[error("unknown thread '{0}'")]
     UnknownThread(Uuid),
+    #[error("There is no such team.")]
+    UnknownTeam,
     #[error("There is no such message.")]
     UnknownMessage,
     /// The person asked for something that can't be done now, in words for them.

@@ -9,14 +9,15 @@ use crate::assembly::AssembledHost;
 mod chat;
 mod engines;
 mod team;
+pub(crate) mod teams;
 mod tools;
 
 pub fn home() -> Router<Arc<AssembledHost>> {
-    chat::home().merge(engines::home()).merge(team::home()).merge(tools::home())
+    chat::home().merge(engines::home()).merge(team::home()).merge(teams::home()).merge(tools::home())
 }
 
 pub fn remote() -> Router<Arc<AssembledHost>> {
-    chat::remote().merge(engines::remote()).merge(team::remote()).merge(tools::remote())
+    chat::remote().merge(engines::remote()).merge(team::remote()).merge(teams::remote()).merge(tools::remote())
 }
 
 /// Served at the remote door without a device's key: each route checks a key of its own.

@@ -860,6 +860,13 @@ body.drive-active::before {
   border-color: var(--accent);
   background: rgb(var(--c-glow) / 0.15);
 }
+.row-line { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.row-line .bot-row { flex: 1; min-width: 0; }
+.row-menu { flex-shrink: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .row-line .row-menu { opacity: 0; }
+  .row-line:hover .row-menu, .row-line:focus-within .row-menu { opacity: 1; }
+}
 .bot-info {
   min-width: 0;
   flex: 1;
