@@ -57,7 +57,7 @@ pub enum Failure {
     NoPictures,
     NoThinking,
     /// The answer stopped partway, with what came before.
-    Cut { partial: Round, why: String },
+    Cut { partial: Box<Round>, why: String },
     /// Not reached, or it failed on its side.
     Down(String),
     TooLong { holds: Option<u64>, why: String },
@@ -89,8 +89,8 @@ pub async fn read(
     while let Some(chunk) = stream.next().await {
         let chunk = match chunk {
             Ok(chunk) => chunk,
-            Err(e) if e.is_timeout() => return Err(Failure::Cut { partial: round, why: went_quiet(engine, true) }),
-            Err(_) => return Err(Failure::Cut { partial: round, why: format!("{} stopped answering partway: the connection broke.", engine.name) }),
+            Err(e) if e.is_timeout() => return Err(Failure::Cut { partial: Box::new(round), why: went_quiet(engine, true) }),
+            Err(_) => return Err(Failure::Cut { partial: Box::new(round), why: format!("{} stopped answering partway: the connection broke.", engine.name) }),
         };
         heard += chunk.len();
         // A model that never ends (it repeats itself, or thinks in circles) is let go.
@@ -110,7 +110,7 @@ pub async fn read(
     }
     // It ended without saying why: it was cut.
     if round.finish.is_none() && !round.done {
-        return Err(Failure::Cut { partial: round, why: format!("{} stopped answering partway.", engine.name) });
+        return Err(Failure::Cut { partial: Box::new(round), why: format!("{} stopped answering partway.", engine.name) });
     }
     Ok(round)
 }
