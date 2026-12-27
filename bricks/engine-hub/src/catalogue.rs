@@ -140,10 +140,6 @@ pub(crate) const CATALOG: &[StaticEngine] = &[
             ("gemini-4-carbon", "Gemini Carbon"),
             ("gemini-helium", "Gemini Helium"),
             ("gemini-4-hydrogen", "Gemini Hydrogen"),
-            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
-            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
-            ("claude-opus-5-5", "Claude Opus 5.5"),
-            ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
         ],
     },
     StaticEngine {

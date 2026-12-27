@@ -109,10 +109,27 @@ fn built_in(e: &StaticEngine) -> Vec<ListedModel> {
 }
 
 /// "Default" stays the first choice of an AI that has a model of its own to use.
-fn with_default(e: &StaticEngine, mut models: Vec<ListedModel>) -> Vec<ListedModel> {
+fn with_default(e: &StaticEngine, models: Vec<ListedModel>) -> Vec<ListedModel> {
+    let mut models = filter_models(e, models);
     if e.default_model.is_empty() && !models.iter().any(|m| m.id.is_empty()) {
         let efforts = models.first().map(|m| m.efforts.clone()).unwrap_or_default();
         models.insert(0, ListedModel { id: String::new(), label: "Default".into(), efforts });
     }
     models
+}
+
+/// Drops redundant orchestrator and Claude entries from Antigravity's picker (Catbot itself handles
+/// orchestration and has dedicated Claude engines).
+fn filter_models(e: &StaticEngine, models: Vec<ListedModel>) -> Vec<ListedModel> {
+    if e.id != "antigravity" {
+        return models;
+    }
+    models
+        .into_iter()
+        .filter(|m| {
+            let id = m.id.to_ascii_lowercase();
+            let label = m.label.to_ascii_lowercase();
+            !id.contains("orchestrator") && !label.contains("orchestrator") && !id.starts_with("claude")
+        })
+        .collect()
 }
