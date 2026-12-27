@@ -55,7 +55,10 @@ function tile(entry) {
 
 function draw() {
   if (!box) return;
-  place.textContent = place.title = state.projectsDir;
+  if (place) {
+    place.placeholder = `Filter ${state.projectsDir || "projects"}…`;
+    place.title = state.projectsDir || "";
+  }
   const q = query.trim().toLowerCase();
   const shown = state.projectEntries.filter((e) => !q || `${e.name} ${e.root_path}`.toLowerCase().includes(q));
   if (!shown.length) return fill(box, h("div", { class: "mono wide" }, q ? `No projects match "${query}".` : `No folders found in ${state.projectsDir}.`));
@@ -81,9 +84,9 @@ export const projectsWidget = {
   title: () => "Projects",
   badge: () => String(state.projectEntries.length),
   mount(body) {
-    place = h("div", { class: "mono one-line" });
+    place = h("input", { class: "filter-input", type: "search", placeholder: "Filter projects…", "aria-label": "Filter projects", oninput: (e) => { query = e.target.value; draw(); } });
     box = h("div", { class: "sidebar-scroll-list projects-list projects-grid" });
-    fill(body, place, h("input", { class: "filter-input", type: "search", placeholder: "Filter projects...", "aria-label": "Filter projects", oninput: (e) => { query = e.target.value; draw(); } }), box);
+    fill(body, place, box);
     watch(["projectEntries", "projectsDir", "bots", "teams"], draw);
     on("project.saved", () => load("projects"));
     draw();

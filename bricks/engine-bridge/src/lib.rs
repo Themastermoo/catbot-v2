@@ -50,7 +50,12 @@ impl Helper {
     /// This very program, when its `main` can be the helper ([`run_if_asked`]). Starting any other
     /// would start a second Catbot.
     pub fn here() -> Option<Helper> {
-        HOSTED.load(Ordering::Relaxed).then(|| std::env::current_exe().ok()).flatten().map(Helper)
+        HOSTED
+            .load(Ordering::Relaxed)
+            .then(|| std::env::current_exe().ok())
+            .flatten()
+            .map(resolve_live_exe)
+            .map(Helper)
     }
 
     pub fn at(program: impl Into<PathBuf>) -> Helper {
@@ -60,4 +65,19 @@ impl Helper {
     fn command(&self, socket: &str) -> (String, Vec<String>) {
         (self.0.to_string_lossy().into_owned(), vec![WORD.into(), socket.into()])
     }
+}
+
+/// On Linux, rebuilding a running executable makes `/proc/self/exe` end with `" (deleted)"`.
+/// If the rebuilt binary exists at the stripped path, use it so MCP helpers keep starting cleanly.
+fn resolve_live_exe(path: PathBuf) -> PathBuf {
+    if path.is_file() {
+        return path;
+    }
+    if let Some(clean) = path.to_string_lossy().strip_suffix(" (deleted)") {
+        let candidate = PathBuf::from(clean);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    path
 }

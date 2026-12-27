@@ -29,31 +29,27 @@ const COMMANDS = [
 ];
 
 export function createBotChat({ runStudio }) {
-  // ---- Heading
+  // ---- Compact single-row V1-style chat ribbon
   const avatar = h("span");
   const name = h("strong", { class: "chat-name" });
-  const team = h("span", { class: "pill pill-muted" });
   const model = h("button", { class: "pill pill-button", "aria-haspopup": "menu", title: "This bot's AI and model", onclick: () => openModelMenu(model, state.activeBot) });
   const approval = h("button", { class: "pill pill-button pill-muted", "aria-haspopup": "menu", title: "When this bot asks you first", onclick: () => openMenu(approval, APPROVALS.map(([mode, label, hint]) => ({ label: h("span", null, label, h("small", null, hint)), checked: (botOr(state.activeBot).approval_mode || "default") === mode, run: () => attempt(() => saveBot(state.activeBot, { approval_mode: mode }), { failed: "Not changed" }) }))) });
-  const botSelect = h("select", { id: "bot-select", "aria-label": "Bot", onchange: () => showBot(botSelect.value) });
   const threadSelect = h("select", { id: "thread-select", class: "thread-select", "aria-label": "Chat", title: "Switch to another chat", onchange: () => openThread(state.activeBot, threadSelect.value) });
-  const banner = h("div", { class: "chat-bot-banner", data: { catFollow: true } }, avatar,
-    h("div", { class: "chat-banner-main" },
-      h("div", { class: "chat-banner-row" }, name, team, model, approval),
-      h("div", { class: "chat-banner-row" }, botSelect, threadSelect, h("button", { class: "btn btn-sm", title: "Edit this bot's AI, approval level, folders, team, picture and instructions", onclick: () => showBotSettings(state.activeBot) }, "✎ Edit Bot & AI"))));
-
   const threads = createThreadList({ open: openThread, reload: reloadThreads, create: () => newThread() });
-  const voice = h("button", { class: "btn btn-sm", title: "Read each reply aloud", onclick: () => { setAutoSpeak(!autoSpeak); voiceFace(); } });
-  const voiceFace = () => { voice.textContent = autoSpeak ? "🔊 Auto" : "🔇 Voice"; voice.classList.toggle("btn-accent", autoSpeak); voice.setAttribute("aria-pressed", String(autoSpeak)); };
+  const voice = h("button", { class: "icon-btn", title: "Read each reply aloud", onclick: () => { setAutoSpeak(!autoSpeak); voiceFace(); } });
+  const voiceFace = () => { voice.textContent = autoSpeak ? "🔊" : "🔇"; voice.classList.toggle("active", autoSpeak); voice.setAttribute("aria-pressed", String(autoSpeak)); voice.setAttribute("aria-label", autoSpeak ? "Auto voice on" : "Voice off"); };
   voiceFace();
   const gauge = createGauge({ threadId: () => state.activeThreadId, onCompacted: () => gauge.refresh() });
-  const toolbar = h("div", { class: "card-row chat-toolbar" },
-    h("div", { class: "chat-banner-row" },
-      h("button", { class: "btn btn-sm", title: "All chats with this bot", onclick: threads.toggle }, "☰ Chats"), voice,
-      h("button", { class: "btn btn-sm btn-danger", title: "Stop the voice", "aria-label": "Stop the voice", onclick: stopSpeaking }, "■"),
-      h("button", { class: "btn btn-sm", title: "Start a new chat", onclick: () => newThread() }, "+ Thread"),
-      h("button", { class: "btn btn-sm", title: "What the turns changed, and undo", onclick: () => state.activeThreadId && openChanges(state.activeThreadId) }, "↶ Undo")),
-    gauge.button);
+  const ribbon = h("div", { class: "chat-ribbon", data: { catFollow: true } },
+    h("div", { class: "chat-ribbon-left" }, avatar, name, threadSelect, model, approval),
+    h("div", { class: "chat-ribbon-right" },
+      h("button", { class: "icon-btn", "aria-label": "☰ Chats", title: "All chats with this bot", onclick: threads.toggle }, "☰"),
+      h("button", { class: "icon-btn", "aria-label": "+ Thread", title: "Start a new chat", onclick: () => newThread() }, "+"),
+      h("button", { class: "icon-btn", "aria-label": "↶ Undo", title: "What the turns changed, and undo", onclick: () => state.activeThreadId && openChanges(state.activeThreadId) }, "↶"),
+      voice,
+      h("button", { class: "icon-btn", "aria-label": "Stop the voice", title: "Stop the voice", onclick: stopSpeaking }, "■"),
+      h("button", { class: "icon-btn", "aria-label": "✎ Edit Bot & AI", title: "Edit this bot's AI, approval level, folders, team, picture and instructions", onclick: () => showBotSettings(state.activeBot) }, "✎"),
+      gauge.button));
 
   // ---- Not signed in, no key, not installed
   const warn = h("div", { hidden: true });
@@ -74,7 +70,7 @@ export function createBotChat({ runStudio }) {
     stop: () => { const turn = runningIn(state.activeThreadId); if (turn) attempt(() => stopTurn(turn.turn_id), { failed: "Could not stop it" }); },
     sources: (kind) => (kind === "/" ? COMMANDS.map(([insert, hint]) => ({ insert, label: "", hint })) : state.bots.map((b) => ({ insert: `@${b.bot_id}`, label: b.name, hint: b.title || b.name, icon: () => botMark(b, 20) }))),
   });
-  fill(root, banner, toolbar, warn, threads.box, stream, asks, later.line, composer.form);
+  fill(root, ribbon, warn, threads.box, stream, asks, later.line, composer.form);
 
   // ---- Which chat
   let opening = 0;
@@ -169,16 +165,11 @@ export function createBotChat({ runStudio }) {
     const ready = !engine || engine.ready;
     const mood = state.asks.some((a) => a.thread_id === state.activeThreadId) ? "waiting" : runningIn(state.activeThreadId) ? "working" : "idle";
     const sig = JSON.stringify([bot, mood, state.justRepliedBot === bot.bot_id]);
-    if (avatar.__sig !== sig) { avatar.__sig = sig; fill(avatar, botMark(bot, 36, mood, state.justRepliedBot === bot.bot_id)); }
+    if (avatar.__sig !== sig) { avatar.__sig = sig; fill(avatar, botMark(bot, 26, mood, state.justRepliedBot === bot.bot_id)); }
     name.textContent = bot.name || bot.bot_id;
-    const inTeam = state.teams.find((t) => t.team_id === bot.team_id);
-    team.hidden = !inTeam;
-    team.textContent = inTeam ? `#${inTeam.name}` : "";
     model.textContent = `${engine?.name || bot.engine_id || "ollama"}${bot.model ? ` · ${bot.model}` : ""}${bot.effort ? ` (${bot.effort})` : ""}`;
     model.classList.toggle("pill-ok", ready);
     approval.textContent = APPROVALS.find(([mode]) => mode === (bot.approval_mode || "default"))?.[1] || bot.approval_mode;
-    const sameList = JSON.stringify([state.bots.map((b) => [b.bot_id, b.name]), state.activeBot]);
-    if (botSelect.__sig !== sameList) { botSelect.__sig = sameList; fill(botSelect, options(state.bots.map((b) => [b.bot_id, `@${b.bot_id} — ${b.name}`]), state.activeBot)); }
     const shown = state.threads.filter((t) => !t.archived || t.thread_id === state.activeThreadId);
     const sameThreads = JSON.stringify([shown.map((t) => [t.thread_id, t.title, t.main]), state.activeThreadId]);
     if (threadSelect.__sig !== sameThreads) { threadSelect.__sig = sameThreads; fill(threadSelect, options(shown.map((t) => [t.thread_id, `${t.main ? "★ " : ""}${t.title || "Chat"}`]), state.activeThreadId)); }

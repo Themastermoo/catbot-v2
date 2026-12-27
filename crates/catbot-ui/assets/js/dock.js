@@ -60,9 +60,8 @@ function draw() {
       button("skydive", "⚡ Skydive", h("span", { class: `pill ${state.drive.hud?.active ? "pill-ok" : "pill-muted"}` }, badge())),
       button("models", `⚙ Models (${state.slots.length})`), button("remote", "📡 Remote"),
       h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "teammap", dock: "team" } }, "👥 Team"),
-      h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "schedules", dock: "auto" } }, "⏰ Automation"),
-      h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "ais", dock: "settings" } }, "🧰 Settings")),
-    h("span", { class: "mono dock-hint" }, "Drag any box title bar to stack over/under or pop into its own column · Click any Team name for Team Chat"));
+      h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "schedules", dock: "auto" } }, "⏰ Auto"),
+      h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "ais", dock: "settings" } }, "🧰 Settings")));
   if (at) bar.querySelector(`[data-dock="${at}"]`)?.focus();
 }
 

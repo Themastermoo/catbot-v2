@@ -15,25 +15,19 @@
     <div class="brand">
       <span class="logo-dot"></span>
       <strong>Catbot V2</strong>
-      <span id="health-pill" class="pill pill-muted">connecting...</span>
+      <span id="health-pill" class="pill pill-muted" hidden>connecting...</span>
       <span id="sse-pill" class="pill pill-muted" role="status">SSE</span>
     </div>
+    <div id="app-dockbar" class="topbar-dock" aria-label="Quick tools"></div>
     <div class="topbar-controls">
-      <button type="button" class="btn btn-sm" id="btn-open-engines" title="All AIs: accounts, API keys, local models, and this computer's connectors">🤖 AI &amp; OS</button>
+      <button type="button" class="btn btn-sm" id="btn-layout-menu" aria-haspopup="menu" title="Column width presets and reset">⊞ Layout ▾</button>
       <button type="button" class="btn btn-sm" id="btn-import-v1" title="Brings bots, teams, AI settings, colours and mascots from Catbot V1. It only reads V1.">⬇ Sync V1</button>
-      <div class="btn-group" role="group" aria-label="Column widths">
-        <button type="button" class="btn btn-sm" id="btn-preset-equal" title="Equal column widths">⚖ Equal</button>
-        <button type="button" class="btn btn-sm" id="btn-preset-chat" title="Wide chat">💬 Wide Chat</button>
-        <button type="button" class="btn btn-sm" id="btn-preset-stage" title="Wide stage">🎨 Wide Stage</button>
-        <button type="button" class="btn btn-sm" id="btn-reset-layout" title="Put all boxes back where they started">↺ Reset</button>
-      </div>
-      <button type="button" class="btn btn-accent btn-sm" id="btn-new-project">+ Open Project</button>
+      <button type="button" class="btn btn-accent btn-sm" id="btn-new-project">+ Project</button>
     </div>
   </header>
 
   <!-- The boxes are drawn by js/board.js -->
   <main id="workspace-grid" class="workspace-grid" aria-label="Board"></main>
-  <footer id="app-dockbar" class="app-dockbar" aria-label="Quick tools"></footer>
 
   <div id="resize-hud" class="resize-hud hidden" aria-hidden="true"></div>
   <div id="drag-ghost" class="drag-ghost hidden" aria-hidden="true"></div>

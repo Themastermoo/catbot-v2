@@ -5,7 +5,7 @@ import { state, set, watch, load, loadAll } from "./store.js";
 import { connect, on } from "./events.js";
 import { get, whenSignedOut } from "./api.js";
 import { fill } from "./dom.js";
-import { dialogOpen, toast, closeMenu } from "./dialogs.js";
+import { dialogOpen, toast, closeMenu, openMenu } from "./dialogs.js";
 import { startMascots } from "./mascot_life.js";
 import { registerWidget, startBoard, refreshHead, show, presets } from "./board.js";
 import { botsWidget } from "./bots.js";
@@ -96,13 +96,16 @@ document.addEventListener("catbot:open-old-chat", (e) => showOldChat(e.detail));
 document.addEventListener("catbot:show-box", (e) => show(e.detail));
 document.addEventListener("catbot:open-asset", (e) => openAsset(e.detail.assetId, e.detail.name, e.detail.mime));
 
-$("btn-open-engines").onclick = () => openPanel("ais");
+if ($("btn-open-engines")) $("btn-open-engines").onclick = () => openPanel("ais");
 $("btn-import-v1").onclick = (e) => syncV1(e.currentTarget);
 $("btn-new-project").onclick = openNewProject;
-$("btn-preset-equal").onclick = presets.equal;
-$("btn-preset-chat").onclick = presets.chat;
-$("btn-preset-stage").onclick = presets.stage;
-$("btn-reset-layout").onclick = presets.reset;
+$("btn-layout-menu").onclick = (e) => openMenu(e.currentTarget, [
+  { label: "⚖ Equal columns", run: presets.equal },
+  { label: "💬 Wide Chat", run: presets.chat },
+  { label: "🎨 Wide Stage", run: presets.stage },
+  { line: true },
+  { label: "↺ Reset board layout", run: presets.reset },
+]);
 
 // ---- Esc twice stops a driven desktop. It listens first, so nothing on the page can swallow it.
 let lastEsc = -Infinity; // Not 0: the clock starts at 0 when the page opens.

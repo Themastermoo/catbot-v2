@@ -8,6 +8,8 @@ import { bindDocking, bindColumnBar, bindRowBar } from "./docking.js";
 
 const SAVED = "catbot_v2_board_2d";
 const PHONE = matchMedia("(max-width: 760px)");
+// Compact cards hug their natural height when sharing a column with a scrolling box (like Bots or Chat).
+const HUG_CONTENT = new Set(["chief", "gpus", "inbox"]);
 
 let board = model.defaultBoard();
 try { board = model.normalizeBoard(JSON.parse(localStorage.getItem(SAVED))); } catch { /* start fresh */ }
@@ -125,7 +127,7 @@ function place() {
         section.dataset.widx = wi;
         const below = col.widgets[wi + 1];
         if (!below) return [section];
-        return [section, w.collapsed || below.collapsed ? h("div", { class: "widget-gap" }) : bindRowBar(h("div", { class: "h-resizer", title: "Drag to change the boxes' heights" }), () => board.columns[ci], wi, size, save)];
+        return [section, w.collapsed || below.collapsed || HUG_CONTENT.has(w.id) || HUG_CONTENT.has(below.id) ? h("div", { class: "widget-gap" }) : bindRowBar(h("div", { class: "h-resizer", title: "Drag to change the boxes' heights" }), () => board.columns[ci], wi, size, save)];
       })),
       ci < board.columns.length - 1
         ? bindColumnBar(h("div", { class: "resizer", title: "Drag to change the widths. Double-click to make them equal." }), () => board, ci, size, save, presets.equal)
@@ -156,12 +158,17 @@ function size() {
     const colEl = grid.querySelector(`.board-col[data-col-idx="${ci}"]`);
     if (!colEl) return;
     colEl.style.flex = `0 0 calc(${(col.width * 100).toFixed(2)}% - ${reserve.toFixed(2)}px)`;
-    const sum = col.widgets.filter((w) => !w.collapsed).reduce((a, w) => a + w.weight, 0) || 1;
+    const expanded = col.widgets.filter((w) => !w.collapsed);
+    const hasFlex = expanded.some((w) => !HUG_CONTENT.has(w.id));
+    const isHug = (w) => !w.collapsed && hasFlex && HUG_CONTENT.has(w.id);
+    const sum = expanded.filter((w) => !isHug(w)).reduce((a, w) => a + w.weight, 0) || 1;
     col.widgets.forEach((w, wi) => {
       const { section, parts } = widgets.get(w.id);
       section.hidden = false;
       section.classList.toggle("collapsed", w.collapsed);
-      section.style.flex = w.collapsed ? "" : `${(w.weight / sum).toFixed(4)} 1 0%`;
+      const hug = isHug(w);
+      section.classList.toggle("hug-box", hug);
+      section.style.flex = w.collapsed || hug ? "" : `${(w.weight / sum).toFixed(4)} 1 0%`;
       moves(parts.moves, w, ci, wi, col);
     });
   });
