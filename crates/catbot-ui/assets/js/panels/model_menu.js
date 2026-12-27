@@ -13,6 +13,12 @@ import { small } from "./parts.js";
 const HINTS = { minimal: "Hardly thinks; fastest", low: "Thinks a little", medium: "Thinks a fair bit", high: "Thinks hard; slower", xhigh: "Thinks very hard; much slower", max: "As hard as it can; slowest" };
 const cache = new Map();
 
+/** Clear cached model list(s), e.g. after signing in or adding a key. */
+export function clearModelsCache(engineId) {
+  if (engineId) cache.delete(engineId);
+  else cache.clear();
+}
+
 /** An AI's models: `{ models, from, error }`. `ask` asks the AI itself again. */
 export async function modelsOf(engineId, ask = false) {
   if (!ask && cache.has(engineId)) return cache.get(engineId);
@@ -23,7 +29,9 @@ export async function modelsOf(engineId, ask = false) {
     answer = { models: engineById(engineId)?.models || [], from: "built-in", error: e.missing ? null : e.message };
   }
   answer.models = (answer.models || []).filter((m) => m.id);
-  cache.set(engineId, answer);
+  // Never stick a failed or fallback-only answer in memory so signing in immediately shows the real list.
+  if (!answer.error && answer.from !== "built-in") cache.set(engineId, answer);
+  else cache.delete(engineId);
   return answer;
 }
 
