@@ -136,7 +136,14 @@ pub(crate) const CATALOG: &[StaticEngine] = &[
         default_model: "",
         models: &[
             ("", "Default"),
-            ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+            ("gemini-4-neon", "Gemini Neon"),
+            ("gemini-4-carbon", "Gemini Carbon"),
+            ("gemini-helium", "Gemini Helium"),
+            ("gemini-4-hydrogen", "Gemini Hydrogen"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
         ],
     },
     StaticEngine {
@@ -154,7 +161,13 @@ pub(crate) const CATALOG: &[StaticEngine] = &[
         sign_in_with: Some("xAI"),
         cli_login_args: &["login"],
         default_model: "",
-        models: &[("", "Default"), ("grok-4.7", "Grok 4.7")],
+        models: &[
+            ("", "Default"),
+            ("grok-4.7", "Grok 4.7"),
+            ("grok-4.7-build-fast", "Grok 4.7 Fast"),
+            ("grok-4.6", "Grok 4.6"),
+            ("grok-4.5", "Grok 4.5"),
+        ],
     },
     StaticEngine {
         id: "copilot",

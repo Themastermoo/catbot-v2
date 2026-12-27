@@ -86,7 +86,18 @@ fn keep(agent: &Agent, name: &str, list: &impl Serialize) {
 }
 
 fn kept<T: DeserializeOwned>(homes: &Homes, engine_id: &str, name: &str) -> Option<T> {
-    serde_json::from_str(&std::fs::read_to_string(file(homes, engine_id, name)).ok()?).ok()
+    let primary = file(homes, engine_id, name);
+    // Read V2's own cached list first, else fall back read-only to Catbot V1's cached list
+    // (same pattern as engine-hub reusing V1's downloaded agent binaries).
+    let older = homes.user.join(".local/share/catbot/agents").join(engine_id).join(name);
+    for path in [primary, older] {
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && let Ok(parsed) = serde_json::from_str(&text)
+        {
+            return Some(parsed);
+        }
+    }
+    None
 }
 
 pub fn known_models(homes: &Homes, engine_id: &str) -> Option<AgentModels> {

@@ -10,6 +10,64 @@ import { lookPickers } from "./looks.js";
 
 const engineOptions = () => byHeading().map(([head, list]) => h("optgroup", { label: head }, list.map((e) => h("option", { value: e.id }, `${e.name}${e.ready ? " ✓" : ""}`))));
 
+const CUSTOM_MODEL = "__custom__";
+
+function modelSelectBox(engineId, model, onChange) {
+  const select = h("select", { "aria-label": "Model" });
+  const custom = h("input", { type: "text", class: "filter-input", placeholder: "Custom model id", "aria-label": "Custom model", hidden: true });
+  const note = h("small", { class: "mono" });
+  const about = { models: [] };
+
+  const syncValue = (val) => {
+    const clean = (val || "").trim();
+    const known = about.models.some((m) => m.id === clean);
+    if (!clean) {
+      select.value = "";
+      custom.hidden = true;
+      custom.value = "";
+    } else if (known) {
+      select.value = clean;
+      custom.hidden = true;
+      custom.value = "";
+    } else {
+      select.value = CUSTOM_MODEL;
+      custom.hidden = false;
+      custom.value = clean;
+    }
+  };
+
+  const value = () => (select.value === CUSTOM_MODEL ? custom.value.trim() : select.value.trim());
+
+  select.addEventListener("change", () => {
+    custom.hidden = select.value !== CUSTOM_MODEL;
+    if (!custom.hidden) custom.focus();
+    onChange?.();
+  });
+  custom.addEventListener("input", () => onChange?.());
+
+  const load = async (forEngine, ask, keepVal) => {
+    const want = keepVal !== undefined ? keepVal : value();
+    const { models, from, error } = await modelsOf(forEngine, ask);
+    about.models = models;
+    fill(select,
+      h("option", { value: "" }, "Default"),
+      models.map((m) => h("option", { value: m.id }, m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id)),
+      h("option", { value: CUSTOM_MODEL }, "Other model…"),
+    );
+    syncValue(want);
+    if (error) {
+      note.textContent = `${models.length} models · ${error}`;
+    } else {
+      const src = { program: "from program", api: "from API", "built-in": "built-in" }[from] || from;
+      note.textContent = `${models.length} model${models.length === 1 ? "" : "s"} (${src})`;
+    }
+    if (ask) toast(error || `${models.length} models.`, error ? "error" : "info");
+  };
+
+  load(engineId, false, model || "");
+  return { select, custom, note, about, value, load };
+}
+
 function modelBox(engineId, model) {
   const list = h("datalist", { id: `models-${Math.random().toString(36).slice(2)}` });
   const input = h("input", { type: "text", value: model || "", placeholder: "Default", list: list.id, "aria-label": "Model" });
@@ -36,20 +94,19 @@ export function showBotSettings(botId) {
   const team = h("select", { value: bot.team_id || "" }, h("option", { value: "" }, "(no team)"), state.teams.map((t) => h("option", { value: t.team_id }, t.name)));
   const approval = h("select", { value: bot.approval_mode || "default" }, APPROVALS.map(([v, l, hint]) => h("option", { value: v, title: hint }, l)));
   const engine = h("select", { value: bot.engine_id || "ollama" }, engineOptions());
-  const model = modelBox(engine.value, bot.model);
   const effort = h("select");
   const local = h("label", { class: "grow" }, h("span", null, "Memory per chat (tokens)"), h("input", { type: "number", min: "2048", step: "1024", value: bot.context_tokens || "", placeholder: "Catbot's own size" }), h("small", null, "For models on this computer. More memory needs more of the graphics card."));
   const drawEffort = async () => {
     await modelsOf(engine.value);
-    const chosen = model.about.models?.find((m) => m.id === model.input.value.trim()) || model.about.models?.[0];
+    const chosen = model.about.models?.find((m) => m.id === model.value()) || model.about.models?.[0];
     const now = effort.value || bot.effort || "";
     const levels = chosen?.efforts?.length ? chosen.efforts : ["low", "medium", "high", "xhigh"];
     fill(effort, [["", "Auto"], ...levels.map((l) => [l, l])].map(([v, l]) => h("option", { value: v }, l)));
     effort.value = levels.includes(now) ? now : "";
     local.hidden = engineById(engine.value)?.group !== "local";
   };
-  engine.addEventListener("change", async () => { model.input.value = ""; await model.load(engine.value); drawEffort(); });
-  model.input.addEventListener("change", drawEffort);
+  const model = modelSelectBox(engine.value, bot.model, drawEffort);
+  engine.addEventListener("change", async () => { await model.load(engine.value, false, ""); drawEffort(); });
   drawEffort();
 
   // ---- AIs that stand in, in order
@@ -85,7 +142,7 @@ export function showBotSettings(botId) {
     const newId = botId || slug(given) || `bot-${Date.now()}`;
     if (!botId && botById(newId)) return void toast(`A bot named ${given} is already there.`, "error");
     const saved = await attempt(() => saveBot(newId, {
-      name: given, title: title.value.trim(), ...look, team_id: team.value, /* Empty: out of its team. */ engine_id: engine.value, model: model.input.value.trim() || null, effort: effort.value || null,
+      name: given, title: title.value.trim(), ...look, team_id: team.value, /* Empty: out of its team. */ engine_id: engine.value, model: model.value() || null, effort: effort.value || null,
       approval_mode: approval.value, workspace_dir: workspace.value.trim() || null, extra_folders: folders.map((f) => ({ path: f.path.trim(), mode: f.mode || "read" })).filter((f) => f.path), codex_access: codex.checked,
       context_tokens: Number(local.querySelector("input").value) || 0, backups: backups.map((b) => ({ engine: b.engine, model: b.model || null })), instructions: words.value,
     }), { button: e.submitter, failed: "Not saved" });
@@ -95,8 +152,10 @@ export function showBotSettings(botId) {
   } },
   h("div", { class: "card-row" }, h("label", { class: "grow" }, h("span", null, "Name"), name), h("label", { class: "grow" }, h("span", null, "Role"), title)),
   h("div", { class: "card-row" }, h("label", { class: "grow" }, h("span", null, "Team"), team), h("label", { class: "grow" }, h("span", null, "Approval level"), approval)),
-  h("div", { class: "card-row" }, h("label", { class: "grow" }, h("span", null, "AI"), engine), h("label", { class: "grow" }, h("span", null, "Model"), model.input, model.list), h("label", null, h("span", null, "Thinking"), effort)),
-  h("button", { class: "btn btn-sm self-start", onclick: async (e) => { const b = e.currentTarget; b.disabled = true; await model.load(engine.value, true); await drawEffort(); b.disabled = false; } }, "↻ Refresh models"),
+  h("div", { class: "card-row" }, h("label", { class: "grow" }, h("span", null, "AI"), engine), h("label", { class: "grow" }, h("span", null, "Model"), model.select, model.custom), h("label", null, h("span", null, "Thinking"), effort)),
+  h("div", { class: "card-row" },
+    h("button", { class: "btn btn-sm", onclick: async (e) => { const b = e.currentTarget; b.disabled = true; await model.load(engine.value, true); await drawEffort(); b.disabled = false; } }, "↻ Refresh models"),
+    model.note),
   h("label", null, h("span", null, "Instructions"), words),
   part("Look", !botId, lookPickers(bot, look)),
   part(`Stand-in AIs${backups.length ? ` (${backups.length})` : ""}`, false, h("p", { class: "panel-lead" }, "When its own AI is at a limit or fails, the next one takes the turn. The chat says so. A bot on this computer goes to an AI outside only if you put one here."), backupBox),
