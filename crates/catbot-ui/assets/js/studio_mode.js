@@ -18,7 +18,7 @@ export const BUILT_IN_MODULE_SLOTS = [
 let activeMode = "catbot"; // "catbot" | "<module-id>"
 let switching = false;
 let switchEl = null;
-let subTab = "blinds"; // "blinds" | "desk" (for Studio)
+let subTab = "desk"; // "desk" | "blinds" (for Studio)
 let studioShell = null;
 let studioDoorWrap = null;
 let studioContentWrap = null;
@@ -64,8 +64,9 @@ function buildStudioShell() {
       if (e.target.value) document.dispatchEvent(new CustomEvent("catbot:open-bot", { detail: e.target.value }));
     },
   });
-  const tabBlinds = h("button", { class: "btn btn-sm active", data: { stab: "blinds" }, onclick: () => { subTab = "blinds"; drawSub(); } }, "🎨 Blinds & Gallery");
-  const tabDesk = h("button", { class: "btn btn-sm", data: { stab: "desk" }, onclick: () => { subTab = "desk"; drawSub(); } }, "🖥 Live Engine Desk");
+  const tabDesk = h("button", { class: "btn btn-sm active", data: { stab: "desk" }, onclick: () => { subTab = "desk"; drawSub(); } }, "🎨 Studio Desk");
+  const tabBlinds = h("button", { class: "btn btn-sm", data: { stab: "blinds" }, onclick: () => { subTab = "blinds"; drawSub(); } }, "⚡ Quick Produce");
+  const reloadDeskBtn = h("button", { class: "btn btn-sm", title: "Reload Studio Desk", onclick: () => { if (deskFrame) deskFrame.src = `/x/studio/desk?t=${Date.now()}`; } }, "↻");
   const closeBtn = h("button", { class: "btn btn-sm", title: "Close Studio doors and return to Catbot board", onclick: () => switchMode("catbot") }, "✕ Back to Catbot");
 
   const head = h("div", { class: "panel-head studio-ws-head" },
@@ -76,8 +77,9 @@ function buildStudioShell() {
     h("div", { class: "panel-head-actions studio-ws-actions" },
       h("span", { class: "mono studio-ws-label" }, "Chat:"),
       botPicker,
-      tabBlinds,
       tabDesk,
+      tabBlinds,
+      reloadDeskBtn,
       closeBtn));
 
   subBody = h("div", { class: "panel-body studio-ws-body" });
@@ -205,11 +207,9 @@ function drawSub() {
         sandbox: "allow-scripts allow-forms allow-same-origin",
       });
     }
-    fill(subBody,
-      h("div", { class: "card-row" },
-        h("span", { class: "mono" }, "Served live from out-of-process AGPL-3.0 studio-engine via /x/studio/desk"),
-        h("button", { class: "btn btn-sm", onclick: () => { deskFrame.src = `/x/studio/desk?t=${Date.now()}`; } }, "↻ Reload Desk")),
-      deskFrame);
+    if (subBody.firstChild !== deskFrame || subBody.childNodes.length !== 1) {
+      fill(subBody, deskFrame);
+    }
     return;
   }
 

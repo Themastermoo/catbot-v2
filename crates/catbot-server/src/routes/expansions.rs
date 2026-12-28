@@ -611,7 +611,7 @@ async fn proxy_inner(host: &AssembledHost, id: &str, subpath: &str, req: Request
 
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(240))
         .build()
     else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "proxy client error").into_response();
