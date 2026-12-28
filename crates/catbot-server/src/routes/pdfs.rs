@@ -301,7 +301,13 @@ async fn open_pdf_native(
         return Err(err_json(StatusCode::BAD_REQUEST, "Asset is not a PDF.".into()));
     }
     let safe = safe_pdf_name(&rec.filename);
-    let dir = std::env::temp_dir().join("catbot-v2-pdfs").join(id.simple().to_string());
+    // Use a non-hidden folder inside $HOME (~/Documents/Catbot PDFs) so sandboxed Snap/Flatpak
+    // PDF viewers (e.g. SumatraPDF / PdfCraft snaps, whose /tmp is private and dotfiles are
+    // blocked by Snap's `home` interface) can always read the opened file directly.
+    let dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join("Documents").join("Catbot PDFs"))
+        .unwrap_or_else(|| std::env::temp_dir().join("catbot-v2-pdfs"));
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
