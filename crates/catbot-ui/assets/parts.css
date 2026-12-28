@@ -238,6 +238,8 @@ body.mobile-mode .notes-to-tree { display: inline-flex; }
 }
 .tray { display: flex; flex-wrap: wrap; gap: 6px; }
 .tray-item { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 9px; border-radius: 8px; border: 1px solid var(--border); background: rgb(var(--c-raised) / 0.7); font-size: 12px; }
+.tray-item.has-thumb { padding: 3px 4px 3px 4px; }
+.tray-thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; border: 1px solid rgb(var(--c-line) / 0.28); flex-shrink: 0; background: rgb(var(--c-deep) / 0.8); }
 .tray-item.failed { border-color: var(--danger); }
 .tray-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tray progress { width: 70px; }

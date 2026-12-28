@@ -483,9 +483,12 @@ dependencies = [
 name = "catbot-app"
 version = "0.1.0-alpha.0"
 dependencies = [
+ "base64 0.22.1",
  "catbot-foundation",
  "catbot-server",
  "chrono",
+ "gdk",
+ "gtk",
  "ksni",
  "notify-rust",
  "serde_json",

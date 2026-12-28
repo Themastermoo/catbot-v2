@@ -48,6 +48,7 @@ pub enum AppEvent {
     WindowMinimize,
     WindowToggleMaximize,
     WindowClose,
+    PasteClipboardImage,
     Quit,
 }
 
@@ -430,6 +431,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 "win:minimize" => Some(AppEvent::WindowMinimize),
                 "win:maximize" => Some(AppEvent::WindowToggleMaximize),
                 "win:close" => Some(AppEvent::WindowClose),
+                "win:paste-image" => Some(AppEvent::PasteClipboardImage),
                 "win:resize:n" => Some(AppEvent::WindowResize(ResizeDirection::North)),
                 "win:resize:s" => Some(AppEvent::WindowResize(ResizeDirection::South)),
                 "win:resize:e" => Some(AppEvent::WindowResize(ResizeDirection::East)),
@@ -652,6 +654,27 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     w.set_maximized(!w.is_maximized());
                 }
             }
+            Event::UserEvent(AppEvent::PasteClipboardImage) => {
+                if let Some(ref wv) = webview
+                    && let Some(png_bytes) = read_clipboard_image_png()
+                {
+                    use base64::Engine as _;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+                    let name = format!(
+                        "screenshot-{}.png",
+                        chrono::Local::now().format("%Y%m%d-%H%M%S")
+                    );
+                    let detail = serde_json::json!({
+                        "base64": b64,
+                        "mime": "image/png",
+                        "name": name,
+                    });
+                    let script = format!(
+                        "document.dispatchEvent(new CustomEvent('catbot:clipboard-image', {{ detail: {detail} }}));"
+                    );
+                    let _ = wv.evaluate_script(&script);
+                }
+            }
             Event::UserEvent(AppEvent::WindowClose) => {
                 let keep_in_tray = tray_guard.is_some() && DesktopPrefs::load(&home_dir).keep_in_tray;
                 if keep_in_tray {
@@ -712,6 +735,18 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             _ => {}
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn read_clipboard_image_png() -> Option<Vec<u8>> {
+    let cb = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    let pixbuf = cb.wait_for_image()?;
+    pixbuf.save_to_bufferv("png", &[]).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_clipboard_image_png() -> Option<Vec<u8>> {
+    None
 }
 
 #[cfg(test)]

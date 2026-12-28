@@ -79,12 +79,99 @@ export function createComposer({ label, send, stop, sources, extras = [], files 
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
   });
   if (tray) {
-    box.addEventListener("paste", (e) => {
-      const got = [...(e.clipboardData?.files || [])];
-      if (!got.length) return;
-      e.preventDefault();
-      tray.add(got);
+    const stampName = (file) => {
+      const n = (file.name || "").trim();
+      const generic = !n || /^image\.(png|jpe?g|webp)$/i.test(n) || /^pasted/i.test(n);
+      if (!generic) return file;
+      const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "") || "png";
+      const d = new Date();
+      const pad = (v) => String(v).padStart(2, "0");
+      const name = `screenshot-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
+      try { return new File([file], name, { type: file.type || "image/png" }); } catch { return file; }
+    };
+
+    const clipboardFiles = (cd) => {
+      const out = [];
+      const seen = new Set();
+      const push = (f) => {
+        if (!f) return;
+        const key = `${f.type}:${f.size}:${f.name}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(stampName(f));
+      };
+      for (const f of cd?.files || []) push(f);
+      for (const item of cd?.items || []) {
+        if (item.kind === "file") push(item.getAsFile?.());
+      }
+      return out;
+    };
+
+    const requestNativeImagePaste = () => {
+      try { window.ipc?.postMessage?.("win:paste-image"); } catch { /* web */ }
+    };
+
+    let sawPasteAt = 0;
+    const handlePaste = (e) => {
+      sawPasteAt = performance.now();
+      const got = clipboardFiles(e.clipboardData);
+      if (got.length) {
+        e.preventDefault();
+        tray.add(got);
+        box.focus();
+        return;
+      }
+      // On Linux Wayland + WebKitGTK, image-only clipboard entries often arrive empty on `paste`.
+      const hasText = Boolean(e.clipboardData?.getData?.("text/plain"));
+      if (!hasText && window.ipc?.postMessage) {
+        requestNativeImagePaste();
+      }
+    };
+
+    box.addEventListener("paste", handlePaste);
+    box.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v" && window.ipc?.postMessage) {
+        const pressedAt = performance.now();
+        // If WebKitGTK suppresses the `paste` event completely for an image-only clipboard, ask GTK directly.
+        setTimeout(() => {
+          if (sawPasteAt < pressedAt) requestNativeImagePaste();
+        }, 35);
+      }
     });
+
+    // Also allow Ctrl+V anywhere while this chat pane is visible and no other input/textarea has focus.
+    document.addEventListener("paste", (e) => {
+      if (e.target === box || !form.offsetParent) return;
+      if (e.target?.closest?.("input,textarea,[contenteditable='true'],[contenteditable='']")) return;
+      handlePaste(e);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.target === box || !form.offsetParent) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "v") return;
+      if (e.target?.closest?.("input,textarea,[contenteditable='true'],[contenteditable='']")) return;
+      if (!window.ipc?.postMessage) return;
+      const pressedAt = performance.now();
+      setTimeout(() => {
+        if (sawPasteAt < pressedAt) requestNativeImagePaste();
+      }, 35);
+    });
+
+    document.addEventListener("catbot:clipboard-image", (e) => {
+      if (!form.offsetParent) return;
+      const { base64, mime = "image/png", name = "screenshot.png" } = e.detail || {};
+      if (!base64) return;
+      try {
+        const bin = atob(base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const file = new File([bytes], name, { type: mime });
+        tray.add([file]);
+        box.focus();
+      } catch (err) {
+        toast(`Could not paste screenshot: ${err.message}`, "error");
+      }
+    });
+
     if (dropZone) bindDrop(dropZone, (got) => { tray.add(got); box.focus(); });
   }
 

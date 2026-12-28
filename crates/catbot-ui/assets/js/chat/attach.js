@@ -10,7 +10,8 @@ export function createTray({ onChange }) {
 
   const draw = () => {
     box.hidden = !items.length;
-    reconcile(box, items, (i) => i.key, (i) => `${i.state}${i.problem || ""}`, (i) => h("div", { class: `tray-item ${i.state}`, role: "listitem" },
+    reconcile(box, items, (i) => i.key, (i) => `${i.state}${i.problem || ""}`, (i) => h("div", { class: `tray-item ${i.state} ${i.thumb ? "has-thumb" : ""}`, role: "listitem" },
+      i.thumb ? h("img", { class: "tray-thumb", src: i.thumb, alt: i.name }) : null,
       h("span", { class: "tray-name", title: i.name }, i.name),
       i.state === "sending" ? h("progress", { max: "1", value: i.part, "aria-label": `Sending ${i.name}` }) : null,
       i.state === "failed" ? h("span", { class: "problem", role: "alert" }, i.problem) : null,
@@ -18,12 +19,14 @@ export function createTray({ onChange }) {
       h("button", { class: "icon-btn", title: "Take off", "aria-label": `Take off ${i.name}`, onclick: () => remove(i) }, "✕")));
     onChange();
   };
-  const remove = (item) => { item.cancel?.(); items = items.filter((i) => i !== item); draw(); };
+  const revoke = (item) => { if (item.thumb) { try { URL.revokeObjectURL(item.thumb); } catch {} item.thumb = null; } };
+  const remove = (item) => { item.cancel?.(); revoke(item); items = items.filter((i) => i !== item); draw(); };
 
   function add(files) {
     for (const file of files) {
       const name = file.name || (file.type.startsWith("image/") ? "Pasted picture.png" : "Pasted file");
-      const item = { key: ++n, name, state: "sending", part: 0, file };
+      const thumb = file.type?.startsWith("image/") ? URL.createObjectURL(file) : null;
+      const item = { key: ++n, name, state: "sending", part: 0, file, thumb };
       items.push(item);
       const sent = upload(file, name, (part) => {
         item.part = part;
@@ -42,7 +45,7 @@ export function createTray({ onChange }) {
     get sending() { return items.some((i) => i.state === "sending"); },
     /** Files that arrived, as a message keeps them. */
     ready: () => items.filter((i) => i.state === "ready").map((i) => ({ asset_id: i.asset.asset_id, name: i.asset.filename || i.name, mime: i.asset.mime_type || "", bytes: i.asset.size_bytes || 0 })),
-    clear() { for (const i of items) i.cancel?.(); items = []; draw(); },
+    clear() { for (const i of items) { i.cancel?.(); revoke(i); } items = []; draw(); },
     restore(files) { items = files.map((f) => ({ key: ++n, name: f.name, state: "ready", asset: { asset_id: f.asset_id, filename: f.name, mime_type: f.mime, size_bytes: f.bytes } })); draw(); },
   };
 }
