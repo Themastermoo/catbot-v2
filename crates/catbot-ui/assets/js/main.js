@@ -105,7 +105,7 @@ $("btn-layout-menu").onclick = (e) => openMenu(e.currentTarget, [
   { label: "⚖ Equal columns", run: presets.equal },
   { label: "💬 Wide Chat", run: presets.chat },
   { label: "🎨 Wide Stage", run: presets.stage },
-  { line: true },
+  null,
   { label: "↺ Reset board layout", run: presets.reset },
 ]);
 

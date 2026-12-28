@@ -1182,6 +1182,12 @@ body.drive-active::before {
   gap: 4px;
   overflow: hidden;
 }
+.proj-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
 .proj-path {
   font-size: 10px;
   white-space: nowrap;
@@ -1189,20 +1195,26 @@ body.drive-active::before {
   text-overflow: ellipsis;
   flex-shrink: 0;
 }
-.proj-owners-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.proj-assign-row {
   display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
+  flex-direction: column;
   gap: 4px;
-  padding-right: 2px;
+  flex-shrink: 0;
 }
-.proj-tile.expanded .check-chip {
-  padding: 1.5px 6px;
-  font-size: 10.5px;
-  gap: 3px;
+.proj-assign-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 3px 7px;
+  font-size: 11px;
+  min-width: 0;
+}
+.proj-count {
+  font-size: 9.5px;
+  padding: 0 4px;
+  line-height: 1.4;
 }
 .proj-foot {
   flex-shrink: 0;
@@ -1210,6 +1222,7 @@ body.drive-active::before {
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  margin-top: auto;
 }
 .proj-foot .filter-input {
   padding: 3px 6px;
@@ -1219,4 +1232,52 @@ body.drive-active::before {
 .proj-foot .btn-sm {
   padding: 3px 7px;
   font-size: 11px;
+}
+.proj-hide-btn {
+  width: 100%;
+  flex-shrink: 0;
+  padding: 2.5px 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: transparent;
+  border-color: rgb(var(--c-line) / 0.16);
+}
+.proj-hide-btn:hover {
+  color: var(--danger-text);
+  border-color: rgb(var(--c-rose) / 0.42);
+  background: rgb(var(--c-rose) / 0.1);
+}
+.assign-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.assign-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--c-line) / 0.14);
+  background: rgb(var(--c-glass) / 0.65);
+}
+.modal-card label.assign-pick {
+  flex-direction: row;
+  align-items: center;
+  color: var(--text);
+  cursor: pointer;
+}
+.assign-pick:hover {
+  border-color: var(--border-glow);
+  background: rgb(var(--c-raised) / 0.85);
+}
+.assign-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
