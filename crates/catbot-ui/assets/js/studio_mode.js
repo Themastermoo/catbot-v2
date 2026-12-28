@@ -115,7 +115,7 @@ function drawSub() {
   const s = state.studio || {};
   const checkpoints = s.health?.checkpoints || [];
   const critic = s.health?.critic_model || "qwen3-vl:4b-instruct";
-  const renders = state.assets.filter((a) => a.source_brick === "studio-v2" || String(a.mime_type || "").startsWith("image/")).slice(0, 24);
+  const renders = state.assets.filter((a) => a.source_brick === "studio-v2").slice(0, 24);
   const briefEl = h("textarea", {
     class: "filter-input studio-brief",
     rows: "3",
@@ -155,14 +155,16 @@ function drawSub() {
         h("div", { class: "card-row" }, styleEl, roundsEl, h("button", { class: "btn btn-sm btn-accent", type: "submit" }, "▶ Produce"))),
       h("div", { class: "studio-gallery-pane" },
         h("div", { class: "card-row" },
-          h("strong", null, `Studio Gallery & Artifacts (${renders.length})`),
+          h("strong", null, `Studio V2 Renders (${renders.length})`),
           h("button", { class: "btn btn-sm", onclick: () => load("assets", "studio") }, "↻ Refresh")),
         renders.length
           ? h("div", { class: "studio-gallery-grid" }, renders.map((a) =>
-            h("button", { class: "studio-thumb-card", title: `${a.filename} (${a.source_brick})`, onclick: () => openAsset(a.asset_id, a.filename, a.mime_type) },
+            h("button", { class: "studio-thumb-card", title: a.filename, onclick: () => openAsset(a.asset_id, a.filename, a.mime_type) },
               h("img", { class: "studio-thumb-img", src: `/rpc/v1/assets/${id(a.asset_id)}/blob`, alt: a.filename, loading: "lazy" }),
               h("span", { class: "studio-thumb-cap one-line" }, a.filename))))
-          : h("div", { class: "mono" }, "No Studio renders yet. Enter a brief on the left or ask your bot on the left chat to design one."))));
+          : h("div", { class: "card" },
+            h("strong", null, "No Studio V2 renders yet"),
+            h("div", { class: "mono" }, "Enter a concept brief on the left—or ask your bot in the left chat to produce one. General chat artifacts stay in the Artifacts tab on the Catbot board.")))));
 }
 
 function syncButtons() {
