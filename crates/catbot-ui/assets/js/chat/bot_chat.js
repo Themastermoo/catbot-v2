@@ -3,17 +3,18 @@ import { h, fill, options, soon } from "../dom.js";
 import { state, set, watch, botOr, engineById, load } from "../store.js";
 import { get, post, id } from "../api.js";
 import { on } from "../events.js";
-import { onFinished, runningIn, stopTurn, expect } from "../turns.js";
+import { onWords, onFinished, runningIn, stopTurn, expect } from "../turns.js";
 import { botMark } from "../mascots.js";
 import { mountAsks } from "../asks.js";
 import { attempt, openMenu, toast } from "../dialogs.js";
-import { speak, stopSpeaking, autoSpeak, setAutoSpeak } from "../voice.js";
+import { speak, stopSpeaking, autoSpeak, setAutoSpeak, createSpeechStream } from "../voice.js";
 import { saveBot, APPROVALS } from "../bot_store.js";
 import { openModelMenu } from "../panels/model_menu.js";
 import { chooseDrawer } from "../panels/connections.js";
 import { showBotSettings } from "../panels/bot_settings.js";
 import { createMessages } from "./messages.js";
 import { createComposer } from "./composer.js";
+import { createLiveVoice } from "./live_voice.js";
 import { createThreadList } from "./threads.js";
 import { createLater } from "./later.js";
 import { createGauge, openContext } from "./context.js";
@@ -36,9 +37,14 @@ export function createBotChat({ runStudio }) {
   const approval = h("button", { class: "pill pill-button pill-muted", "aria-haspopup": "menu", title: "When this bot asks you first", onclick: () => openMenu(approval, APPROVALS.map(([mode, label, hint]) => ({ label: h("span", null, label, h("small", null, hint)), checked: (botOr(state.activeBot).approval_mode || "default") === mode, run: () => attempt(() => saveBot(state.activeBot, { approval_mode: mode }), { failed: "Not changed" }) }))) });
   const threadSelect = h("select", { id: "thread-select", class: "thread-select", "aria-label": "Chat", title: "Switch to another chat", onchange: () => openThread(state.activeBot, threadSelect.value) });
   const threads = createThreadList({ open: openThread, reload: reloadThreads, create: () => newThread() });
-  const voice = h("button", { class: "icon-btn", title: "Read each reply aloud", onclick: () => { setAutoSpeak(!autoSpeak); voiceFace(); } });
+  const voice = h("button", { class: "icon-btn", title: "Read each reply aloud (fast first-word streaming)", onclick: () => { setAutoSpeak(!autoSpeak); voiceFace(); } });
   const voiceFace = () => { voice.textContent = autoSpeak ? "🔊" : "🔇"; voice.classList.toggle("active", autoSpeak); voice.setAttribute("aria-pressed", String(autoSpeak)); voice.setAttribute("aria-label", autoSpeak ? "Auto voice on" : "Voice off"); };
   voiceFace();
+  const liveVoice = createLiveVoice({
+    send: (words) => sendTurn(words, []),
+    isBusy: () => Boolean(runningIn(state.activeThreadId)),
+    stopBusy: () => { const turn = runningIn(state.activeThreadId); if (turn) stopTurn(turn.turn_id).catch(() => {}); },
+  });
   const gauge = createGauge({ threadId: () => state.activeThreadId, onCompacted: () => gauge.refresh() });
   const ribbon = h("div", { class: "chat-ribbon", data: { catFollow: true } },
     h("div", { class: "chat-ribbon-left" }, avatar, name, threadSelect, model, approval),
@@ -46,6 +52,7 @@ export function createBotChat({ runStudio }) {
       h("button", { class: "icon-btn", "aria-label": "☰ Chats", title: "All chats with this bot", onclick: threads.toggle }, "☰"),
       h("button", { class: "icon-btn", "aria-label": "+ Thread", title: "Start a new chat", onclick: () => newThread() }, "+"),
       h("button", { class: "icon-btn", "aria-label": "↶ Undo", title: "What the turns changed, and undo", onclick: () => state.activeThreadId && openChanges(state.activeThreadId) }, "↶"),
+      liveVoice.button,
       voice,
       h("button", { class: "icon-btn", "aria-label": "Stop the voice", title: "Stop the voice", onclick: stopSpeaking }, "■"),
       h("button", { class: "icon-btn", "aria-label": "✎ Edit Bot & AI", title: "Edit this bot's AI, approval level, folders, team, picture and instructions", onclick: () => showBotSettings(state.activeBot) }, "✎"),
@@ -70,7 +77,7 @@ export function createBotChat({ runStudio }) {
     stop: () => { const turn = runningIn(state.activeThreadId); if (turn) attempt(() => stopTurn(turn.turn_id), { failed: "Could not stop it" }); },
     sources: (kind) => (kind === "/" ? COMMANDS.map(([insert, hint]) => ({ insert, label: "", hint })) : state.bots.map((b) => ({ insert: `@${b.bot_id}`, label: b.name, hint: b.title || b.name, icon: () => botMark(b, 20) }))),
   });
-  fill(root, ribbon, warn, threads.box, stream, asks, later.line, composer.form);
+  fill(root, ribbon, warn, threads.box, stream, asks, later.line, liveVoice.bar, composer.form);
 
   // ---- Which chat
   let opening = 0;
@@ -181,11 +188,32 @@ export function createBotChat({ runStudio }) {
   }
   watch(["bots", "teams", "engines", "threads", "activeThreadId", "activeBot", "turns", "asks", "justRepliedBot"], drawHead);
 
+  const speechStreams = new Map();
+  onWords((turn) => {
+    if (turn.thread_id !== state.activeThreadId || state.chatMode !== "bot") return;
+    if (!(autoSpeak || liveVoice.active())) return;
+    if (!turn.text) return;
+    let stream = speechStreams.get(turn.turn_id);
+    if (!stream) {
+      stream = createSpeechStream(turn.bot_id);
+      speechStreams.set(turn.turn_id, stream);
+    }
+    stream.push(turn.text);
+  });
+
   onFinished((e) => {
     if (e.thread_id !== state.activeThreadId) return;
     messages.finished(e);
     gauge.refresh();
-    if (autoSpeak && e.ok && e.message?.content && state.chatMode === "bot") speak(e.message.content, e.bot_id);
+    const stream = speechStreams.get(e.turn_id);
+    speechStreams.delete(e.turn_id);
+    if ((autoSpeak || liveVoice.active()) && e.ok && state.chatMode === "bot") {
+      if (stream) stream.finish(e.message?.content || "");
+      else if (e.message?.content) speak(e.message.content, e.bot_id);
+    } else if (stream) {
+      stream.cancel();
+    }
+    liveVoice.notifyTurnDone();
   });
   // It comes for every change, a kept draft too, so several make one look.
   const lookAgain = soon(() => {

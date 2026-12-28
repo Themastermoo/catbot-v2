@@ -10,7 +10,7 @@ const LONGEST = 5 * 60 * 1000;
 const NONE = "This window has no microphone. Open Catbot in your browser to talk, or type.";
 
 /** Recorded sound as a 16 kHz mono WAV, which is what the listener reads. */
-async function toWav(blob) {
+export async function toWav(blob) {
   const ctx = new AudioContext();
   let sound;
   try { sound = await ctx.decodeAudioData(await blob.arrayBuffer()); } finally { ctx.close(); }
@@ -30,7 +30,7 @@ async function toWav(blob) {
   return new Blob([view], { type: "audio/wav" });
 }
 
-const base64 = (blob) => new Promise((ok, no) => {
+export const base64 = (blob) => new Promise((ok, no) => {
   const r = new FileReader();
   r.onload = () => ok(r.result.slice(r.result.indexOf(",") + 1));
   r.onerror = () => no(new Error("the sound could not be read"));
