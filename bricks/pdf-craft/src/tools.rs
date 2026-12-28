@@ -89,10 +89,23 @@ impl PdfToolProvider {
             theme: args["theme"].as_str().map(PdfTheme::parse).unwrap_or_default(),
         };
 
-        // Render PDF on a blocking thread so compression / LibreOffice never stalls Tokio.
+        // Render PDF on a blocking thread (or import an already-built .pdf directly into Catbot's PDFs box).
         let rendered = if let Some(sp) = source_path {
             let file = ws.resolve_read(sp)?;
-            if is_office_extension(&file) {
+            let is_existing_pdf = file
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+            if is_existing_pdf {
+                let bytes = tokio::fs::read(&file)
+                    .await
+                    .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
+                if !bytes.starts_with(b"%PDF-") {
+                    return Err(format!("{} is not a valid PDF file.", file.display()));
+                }
+                let page_count = crate::reader::quick_page_count(&bytes).max(1);
+                crate::creator::RenderedPdf { bytes, page_count, engine: "imported-pdf" }
+            } else if is_office_extension(&file) {
                 tokio::task::spawn_blocking(move || create_pdf_from_office(&file))
                     .await
                     .map_err(|e| e.to_string())?
@@ -146,7 +159,7 @@ impl PdfToolProvider {
         }
 
         let summary = format!(
-            "Created PDF \"{}\" ({} page{}, {:.1} KB, engine: {}) and attached it in chat.{}",
+            "Published PDF \"{}\" ({} page{}, {:.1} KB, engine: {}) to Catbot's PDFs box and attached it in chat.{}",
             safe_name,
             rendered.page_count,
             if rendered.page_count == 1 { "" } else { "s" },
@@ -234,7 +247,7 @@ impl ToolProviderPort for PdfToolProvider {
         vec![
             ToolDef {
                 name: "pdf_create".into(),
-                description: "Create a cleanly typeset PDF from Markdown text (`markdown`) or directly from an existing `.md`, `.txt`, `.html`, `.docx`, `.odt`, `.xlsx`, or `.pptx` file (`source_path`). Supports headings, bold/italic/code, lists, shaded tables, code blocks, blockquotes, themes (`clean`, `classic`, `minimal`), and page sizes (`letter`, `a4`, `legal`). Automatically attaches the clickable PDF in chat and optionally saves to `output_path`.".into(),
+                description: "Create or publish a PDF into Catbot's PDFs box and attach it in chat. Pass Markdown text (`markdown`), OR pass `source_path` to convert an existing `.md`, `.txt`, `.html`, `.docx`, `.odt`, `.xlsx`, `.pptx` file—or pass an already-built `.pdf` file in `source_path` to publish it straight into Catbot's PDFs box. Supports headings, bold/italic/code, lists, shaded tables, code blocks, blockquotes, themes (`clean`, `classic`, `minimal`), and page sizes (`letter`, `a4`, `legal`).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

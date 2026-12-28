@@ -395,6 +395,50 @@ impl ConnectorHost {
         }
         out
     }
+
+    /// Lists all PDF assets newest-first without being truncated by non-PDF image uploads.
+    pub fn list_pdf_assets(&self, limit: usize) -> Vec<AssetRecord> {
+        let guard = self.ledger.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = guard.connection().prepare(
+            "SELECT asset_id, kind, filename, mime_type, size_bytes, sha256_hex, producer_id, parent_asset_id, created_at
+             FROM asset_catalog
+             WHERE lower(mime_type) = 'application/pdf'
+                OR (lower(filename) LIKE '%.pdf' AND lower(mime_type) != 'text/html')
+             ORDER BY created_at DESC LIMIT ?1",
+        ) && let Ok(rows) = stmt.query_map(params![limit as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, String>(8)?,
+            ))
+        }) {
+            for (aid, kind_s, filename, mime_type, size, sha, producer_id, parent_s, c_at) in
+                rows.flatten()
+            {
+                if let Ok(asset_id) = Uuid::parse_str(&aid) {
+                    out.push(AssetRecord {
+                        asset_id,
+                        kind: str_to_kind(&kind_s),
+                        filename,
+                        mime_type,
+                        size_bytes: size.max(0) as u64,
+                        sha256_hex: sha,
+                        producer_id,
+                        parent_asset_id: parent_s.and_then(|s| Uuid::parse_str(&s).ok()),
+                        created_at: parse_dt(&c_at),
+                    });
+                }
+            }
+        }
+        out
+    }
 }
 
 impl AssetBusPort for ConnectorHost {

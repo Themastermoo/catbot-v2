@@ -1412,8 +1412,9 @@ impl AssembledHost {
         ));
         {
             let host_assets = connector_host.clone();
+            let host_bus = bus.clone();
             let keep_pdf: pdf_craft::KeepPdf = Arc::new(move |filename, bytes| {
-                host_assets
+                let rec = host_assets
                     .store_asset_bytes(
                         "pdf-craft".into(),
                         asset_bus::AssetKind::Document,
@@ -1422,8 +1423,13 @@ impl AssembledHost {
                         bytes,
                         None,
                     )
-                    .map(|rec| rec.asset_id)
-                    .map_err(|e| format!("couldn't store PDF asset: {e}"))
+                    .map_err(|e| format!("couldn't store PDF asset: {e}"))?;
+                host_bus.publish(FoundationEvent {
+                    topic: "assets.changed".into(),
+                    source_brick: "pdf-craft".into(),
+                    payload: serde_json::json!({ "asset_id": rec.asset_id, "filename": rec.filename, "mime_type": "application/pdf" }),
+                });
+                Ok(rec.asset_id)
             });
             tool_shelf.add(Arc::new(pdf_craft::PdfToolProvider::new(
                 bot_access.clone(),

@@ -34,11 +34,16 @@ pub fn remote() -> Router<Arc<AssembledHost>> {
 
 fn shared_routes() -> Router<Arc<AssembledHost>> {
     Router::new()
+        .route("/rpc/v1/pdfs", get(list_pdfs))
         .route("/rpc/v1/pdfs/create", post(create_pdf))
         .route("/rpc/v1/pdfs/import", post(import_pdf))
         .route("/rpc/v1/pdfs/{id}/info", get(pdf_info))
         .route("/rpc/v1/pdfs/{id}/page/{page}", get(pdf_page_png))
         .route("/rpc/v1/pdfs/{id}/text", get(pdf_text))
+}
+
+async fn list_pdfs(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    Json(json!({ "pdfs": host.connector_host.list_pdf_assets(500) }))
 }
 
 #[derive(Deserialize)]

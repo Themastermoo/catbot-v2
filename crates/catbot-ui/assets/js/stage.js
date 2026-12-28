@@ -7,6 +7,7 @@ import { on } from "./events.js";
 import { botMark } from "./mascots.js";
 import { attempt, toast } from "./dialogs.js";
 import { bytes, shortWhen } from "./words.js";
+import { isPdfAsset } from "./pdfs.js";
 
 const log = [];
 let consoleBox = null;
@@ -135,13 +136,13 @@ export function mountSkydiveViewport(container) {
 export const stageWidget = {
   id: "stage", icon: "🖼", short: "Artifacts",
   title: () => "Artifacts",
-  badge: () => String(state.assets.length),
+  badge: () => String(state.assets.filter((a) => !isPdfAsset(a)).length),
   mount(body) {
     const list = h("div", { class: "stack" });
     const draw = () => {
       const q = query.trim().toLowerCase();
-      const shown = state.assets.filter((a) => !q || `${a.filename} ${a.producer_id} ${a.kind}`.toLowerCase().includes(q)).slice(0, 60);
-      if (!shown.length) return fill(list, h("div", { class: "mono" }, q ? `No artifacts match "${query}".` : "No artifacts yet. Files and pictures from your bots appear here."));
+      const shown = state.assets.filter((a) => !isPdfAsset(a) && (!q || `${a.filename} ${a.producer_id} ${a.kind}`.toLowerCase().includes(q))).slice(0, 60);
+      if (!shown.length) return fill(list, h("div", { class: "mono" }, q ? `No artifacts match "${query}".` : "No artifacts yet. Files and pictures from your bots appear here (PDFs live in the PDFs box)."));
       reconcile(list, shown, (a) => a.asset_id, () => "", assetCard);
     };
     fill(body,

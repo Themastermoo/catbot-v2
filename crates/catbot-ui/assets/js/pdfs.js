@@ -29,6 +29,7 @@ let draftMarkdown = "";
 let redraw = () => {};
 
 function allPdfs() {
+  if (Array.isArray(state.pdfs) && state.pdfs.length) return state.pdfs;
   return state.assets.filter(isPdfAsset);
 }
 
@@ -98,7 +99,7 @@ async function handleFilePick(file) {
       done: `Imported ${file.name}`,
     });
     if (res?.asset_id) {
-      await load("assets");
+      await load("pdfs", "assets");
       selectPdf(res.asset_id);
     }
     return;
@@ -162,7 +163,7 @@ function buildComposer() {
       landscape: draftLandscape,
     }), { button: e.submitter, failed: "Could not create PDF", done: "Created PDF." });
     if (res?.asset_id) {
-      await load("assets");
+      await load("pdfs", "assets");
       selectPdf(res.asset_id);
     }
   };
@@ -316,7 +317,7 @@ export const pdfsWidget = {
     };
 
     redraw = draw;
-    watch("assets", draw);
+    watch(["pdfs", "assets"], draw);
     draw();
   },
 };

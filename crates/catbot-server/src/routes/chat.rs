@@ -356,9 +356,15 @@ async fn upload(State(host): Host, headers: HeaderMap, body: Bytes) -> Answer {
         "video" => AssetKind::Video,
         _ => AssetKind::Document,
     };
-    let asset = off_thread(move || host.connector_host.store_asset_bytes("chat".into(), kind, name, mime, &body, None))
+    let host_for_store = host.clone();
+    let asset = off_thread(move || host_for_store.connector_host.store_asset_bytes("chat".into(), kind, name, mime, &body, None))
         .await?
         .map_err(|e| Wrong(StatusCode::INTERNAL_SERVER_ERROR, format!("The file could not be kept: {e}")))?;
+    host.publish(
+        "assets.changed",
+        "chat",
+        json!({ "asset_id": asset.asset_id, "filename": asset.filename, "mime_type": asset.mime_type }),
+    );
     Ok(Json(json!({ "asset": asset })))
 }
 

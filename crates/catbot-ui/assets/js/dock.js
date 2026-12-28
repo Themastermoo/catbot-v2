@@ -108,7 +108,7 @@ const ITEMS = {
   stage: { id: "stage", icon: "🖼", label: () => "Artifacts", title: "Artifacts", desc: "All files, documents, and outputs published by bots onto the Asset Bus." },
   generations: { id: "generations", icon: "✨", label: () => "Generations", title: "Generations", desc: "Gallery of images and concept art rendered by Studio V2 or picture tools.", count: () => state.assets.filter(isGeneration).length || null },
   apps: { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", desc: "Play and test interactive web apps or games built by your bots.", count: () => state.pages.length || null },
-  pdfs: { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", desc: "View PDF pages, extract text, or turn Markdown and files into styled PDFs.", count: () => state.assets.filter(isPdfAsset).length || null },
+  pdfs: { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", desc: "View PDF pages, extract text, or turn Markdown and files into styled PDFs.", count: () => (state.pdfs.length || state.assets.filter(isPdfAsset).length) || null },
   skydive: { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive", desc: "Watch and control live desktop driving with an instant Double-Esc Kill Switch.", badge: () => (state.drive.hud?.active ? { text: "ON", cls: "ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "warn" } : null) },
   audit: { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log", desc: "Chronological log of approvals, tool calls, and system actions." },
   gpus: { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck", desc: "Real-time VRAM usage and lease deck for your AMD and NVIDIA cards." },
@@ -297,7 +297,7 @@ export function startDock(el) {
   bar = el;
   const settingsBtn = document.getElementById("btn-top-settings");
   if (settingsBtn) settingsBtn.onclick = () => toggleSettings();
-  watch(["drive", "slots", "modules", "devices", "pages", "mcpServers", "asks", "inbox", "assets"], drawBar);
+  watch(["drive", "slots", "modules", "devices", "pages", "mcpServers", "asks", "inbox", "assets", "pdfs"], drawBar);
   onBoardChange(drawBar);
   drawBar();
 }

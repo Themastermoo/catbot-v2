@@ -79,7 +79,8 @@ startMobile();
 watch(["bots", "teams"], () => refreshHead("bots"));
 watch(["chatMode", "activeBot", "activeTeamId", "activeChannelId", "teams", "channels"], () => refreshHead("chat"));
 watch("projectEntries", () => refreshHead("projects"));
-watch("assets", () => { refreshHead("stage"); refreshHead("generations"); refreshHead("pdfs"); });
+watch("assets", () => { refreshHead("stage"); refreshHead("generations"); });
+watch("pdfs", () => refreshHead("pdfs"));
 watch("pages", () => refreshHead("apps"));
 watch("audit", () => refreshHead("audit"));
 watch("gpus", () => refreshHead("gpus"));
@@ -195,6 +196,7 @@ on("back", async () => {
   try { if ((await get("/assets/version.json")).version !== mine) toast("Catbot was updated.", "error", { label: "Load the new page", run: () => location.reload() }); } catch { /* an older app */ }
 });
 on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.preview || ""}`));
+on("assets.changed", () => load("assets", "pdfs"));
 on("expansions.changed", () => load("modules", "workspaces", "localModels"));
 
 startAsks();
