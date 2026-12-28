@@ -100,55 +100,197 @@ export const remoteWidget = {
   },
 };
 
-const GROUPS = [
-  [
-    { id: "chief", icon: "★", label: () => "Chief", title: "Chief of Staff" },
-    { id: "bots", icon: "👥", label: () => "Bots", title: "Teams & Bots" },
-    { id: "chat", icon: "◈", label: () => "Chat", title: "Bot & Team Chat" },
-    { id: "projects", icon: "📁", label: () => "Projects", title: "Projects" },
-    { id: "stage", icon: "🖼", label: () => "Artifacts", title: "Artifacts" },
-  ],
-  [
-    { id: "generations", icon: "✨", label: () => "Generations", title: "Generations", pill: () => { const n = state.assets.filter(isGeneration).length; return n ? { text: String(n), cls: "pill-muted" } : null; } },
-    { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", pill: () => (state.pages.length ? { text: String(state.pages.length), cls: "pill-ok" } : null) },
-    { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", pill: () => { const n = state.assets.filter(isPdfAsset).length; return n ? { text: String(n), cls: "pill-ok" } : null; } },
-    { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive (Drive & Viewport)", pill: () => (state.drive.hud?.active ? { text: "ON", cls: "pill-ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "pill-warn" } : null) },
-    { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log" },
-    { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck" },
-    { id: "inbox", icon: "📥", label: () => "Inbox", title: "Team Inbox & Branches", pill: () => (waiting() ? { text: String(waiting()), cls: "pill-warn" } : null) },
-    { id: "models", icon: "⚙", label: () => `Models (${state.slots.length})`, title: "Local Models" },
-    { id: "modules", icon: "🧩", label: () => "Modules", title: "Standalone Modules (Install & Update Independently)", pill: () => { const n = (state.modules?.installed || []).filter((m) => m.online).length; return n ? { text: String(n), cls: "pill-ok" } : null; } },
-    { id: "remote", icon: "📡", label: () => "Remote", title: "Remote Door & Apps" },
-  ],
-  [
-    { id: "team", icon: "🗺", label: () => "Team", title: "Team Hub" },
-    { id: "auto", icon: "⏰", label: () => "Auto", title: "Automation" },
-  ],
+const ITEMS = {
+  chief: { id: "chief", icon: "★", label: () => "Chief", title: "Chief of Staff" },
+  bots: { id: "bots", icon: "👥", label: () => "Bots", title: "Teams & Bots" },
+  chat: { id: "chat", icon: "◈", label: () => "Chat", title: "Bot & Team Chat" },
+  projects: { id: "projects", icon: "📁", label: () => "Projects", title: "Projects" },
+  stage: { id: "stage", icon: "🖼", label: () => "Artifacts", title: "Artifacts" },
+  generations: { id: "generations", icon: "✨", label: () => "Generations", title: "Generations", count: () => state.assets.filter(isGeneration).length || null },
+  apps: { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", count: () => state.pages.length || null },
+  pdfs: { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", count: () => state.assets.filter(isPdfAsset).length || null },
+  skydive: { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive (Drive & Viewport)", badge: () => (state.drive.hud?.active ? { text: "ON", cls: "ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "warn" } : null) },
+  audit: { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log" },
+  gpus: { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck" },
+  inbox: { id: "inbox", icon: "📥", label: () => "Inbox", title: "Team Inbox & Branches", badge: () => (waiting() ? { text: String(waiting()), cls: "warn" } : null) },
+  models: { id: "models", icon: "⚙", label: () => "Models", title: "Local Models", count: () => state.slots.length || null },
+  modules: { id: "modules", icon: "🧩", label: () => "Modules", title: "Standalone Modules", count: () => (state.modules?.installed || []).filter((m) => m.online).length || null },
+  remote: { id: "remote", icon: "📡", label: () => "Remote", title: "Remote Door & Apps" },
+  team: { id: "team", icon: "🗺", label: () => "Team Hub", title: "Team Hub" },
+  auto: { id: "auto", icon: "⏰", label: () => "Auto", title: "Automation" },
+};
+
+const CATEGORIES = [
+  { id: "media", label: "Media", ids: ["stage", "pdfs", "generations", "apps"] },
+  { id: "team", label: "Team", ids: ["chief", "bots", "chat", "team", "inbox"] },
+  { id: "system", label: "System", ids: ["projects", "gpus", "models", "modules", "skydive", "remote", "auto", "audit"] },
 ];
+
+const PIN_KEY = "catbot_v2_pinned_fences";
+const DEFAULT_PINS = ["bots", "chat", "projects", "pdfs", "inbox"];
+
+function loadPins() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PIN_KEY) || "null");
+    if (Array.isArray(raw)) return raw.filter((k) => Boolean(ITEMS[k]));
+  } catch { /* ignore */ }
+  return [...DEFAULT_PINS];
+}
+
+let pinned = loadPins();
+let openCatId = null;
+let popoverEl = null;
+
+function savePins() {
+  try { localStorage.setItem(PIN_KEY, JSON.stringify(pinned)); } catch { /* ignore */ }
+}
+
+function togglePin(itemId) {
+  if (pinned.includes(itemId)) pinned = pinned.filter((k) => k !== itemId);
+  else pinned = [...pinned, itemId];
+  savePins();
+  drawBar();
+  if (openCatId) drawPopover();
+}
+
+function closePopover() {
+  if (popoverEl) {
+    popoverEl.remove();
+    popoverEl = null;
+  }
+  if (openCatId) {
+    openCatId = null;
+    drawBar();
+  }
+}
+
+document.addEventListener("pointerdown", (e) => {
+  if (!popoverEl) return;
+  if (popoverEl.contains(e.target) || e.target.closest?.("[data-cat-trigger]")) return;
+  closePopover();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && popoverEl) closePopover();
+});
+
+function itemBadge(item) {
+  if (item.badge) return item.badge();
+  const n = item.count?.();
+  return n ? { text: String(n), cls: "muted" } : null;
+}
+
+function drawPopover(anchor) {
+  const cat = CATEGORIES.find((c) => c.id === openCatId);
+  if (!cat) return closePopover();
+  const btn = anchor || bar?.querySelector(`[data-cat-trigger="${cat.id}"]`);
+  if (!btn) return closePopover();
+
+  if (!popoverEl) {
+    popoverEl = h("div", { class: "cat-popover", role: "menu", "aria-label": `${cat.label} fences` });
+    document.body.append(popoverEl);
+  }
+
+  fill(popoverEl,
+    h("div", { class: "cat-popover-head" },
+      h("span", null, cat.label),
+      h("span", { class: "mono" }, "Click to toggle · 📌 pin")),
+    h("div", { class: "cat-popover-list" }, cat.ids.map((itemId) => {
+      const item = ITEMS[itemId];
+      if (!item) return null;
+      const open = isOpen(itemId);
+      const isPinned = pinned.includes(itemId);
+      const b = itemBadge(item);
+      return h("div", { class: `cat-row ${open ? "open" : ""}` },
+        h("button", {
+          type: "button",
+          class: "cat-row-main",
+          role: "menuitemcheckbox",
+          "aria-checked": String(open),
+          onclick: () => { toggleCard(itemId); drawPopover(btn); },
+        },
+          h("span", { class: `cat-check ${open ? "on" : ""}`, "aria-hidden": "true" }, open ? "✓" : ""),
+          h("span", { class: "cat-ico", "aria-hidden": "true" }, item.icon),
+          h("span", { class: "cat-title" }, item.title),
+          b ? h("span", { class: `cat-count ${b.cls}` }, b.text) : null),
+        h("button", {
+          type: "button",
+          class: `cat-pin-btn ${isPinned ? "pinned" : ""}`,
+          title: isPinned ? `Unpin ${item.label()} from top strip` : `Pin ${item.label()} to top strip`,
+          "aria-label": isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`,
+          onclick: (e) => { e.stopPropagation(); togglePin(itemId); },
+        }, "📌"));
+    })));
+
+  const r = btn.getBoundingClientRect();
+  const w = Math.max(240, popoverEl.offsetWidth || 256);
+  const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left));
+  popoverEl.style.left = `${left}px`;
+  popoverEl.style.top = `${r.bottom + 6}px`;
+}
+
+function catAttention(cat) {
+  let openCount = 0;
+  let warn = false;
+  let active = false;
+  for (const itemId of cat.ids) {
+    if (isOpen(itemId)) openCount++;
+    const b = itemBadge(ITEMS[itemId]);
+    if (b?.cls === "warn") warn = true;
+    if (b?.cls === "ok") active = true;
+  }
+  return { openCount, warn, active };
+}
 
 function drawBar() {
   if (!bar) return;
   const at = document.activeElement?.dataset?.dock;
-  const items = [];
-  GROUPS.forEach((group, gi) => {
-    if (gi > 0) items.push(h("span", { class: "dock-sep", "aria-hidden": "true" }));
-    for (const item of group) {
-      const open = isOpen(item.id);
-      const p = item.pill?.();
-      items.push(h("button", {
-        class: `btn btn-sm dock-btn ${open ? "active" : ""}`,
-        "aria-pressed": String(open),
-        title: `${open ? "Close" : "Open"} ${item.title} card`,
-        data: { dock: item.id },
-        onclick: () => toggleCard(item.id),
-      },
-        h("span", { class: `dock-dot ${open ? "on" : ""}`, "aria-hidden": "true" }),
-        h("span", null, `${item.icon} ${item.label()}`),
-        p ? h("span", { class: `pill dock-pill ${p.cls}` }, p.text) : null));
-    }
+  const pinEls = pinned.map((itemId) => {
+    const item = ITEMS[itemId];
+    if (!item) return null;
+    const open = isOpen(itemId);
+    const b = itemBadge(item);
+    return h("button", {
+      type: "button",
+      class: `dock-chip ${open ? "active" : ""}`,
+      "aria-pressed": String(open),
+      title: `${open ? "Close" : "Open"} ${item.title} (right-click to unpin)`,
+      data: { dock: itemId },
+      onclick: () => toggleCard(itemId),
+      oncontextmenu: (e) => { e.preventDefault(); togglePin(itemId); toast(`Unpinned ${item.label()}.`); },
+    },
+      h("span", null, item.label()),
+      b ? h("span", { class: `chip-count ${b.cls}` }, b.text) : null);
   });
-  fill(bar, h("div", { class: "dockbar-left" }, items));
+
+  const catEls = CATEGORIES.map((cat) => {
+    const { openCount, warn, active } = catAttention(cat);
+    const isMenuOpen = openCatId === cat.id;
+    return h("button", {
+      type: "button",
+      class: `dock-cat ${isMenuOpen ? "open" : ""} ${openCount ? "has-open" : ""}`,
+      "aria-haspopup": "menu",
+      "aria-expanded": String(isMenuOpen),
+      data: { catTrigger: cat.id },
+      onclick: (e) => {
+        const trigger = e.currentTarget;
+        if (openCatId === cat.id) return closePopover();
+        openCatId = cat.id;
+        drawBar();
+        drawPopover(trigger);
+      },
+    },
+      warn ? h("span", { class: "cat-dot warn", "aria-hidden": "true" }) : active ? h("span", { class: "cat-dot ok", "aria-hidden": "true" }) : null,
+      h("span", null, cat.label),
+      h("span", { class: "cat-caret", "aria-hidden": "true" }, "▾"));
+  });
+
+  fill(bar,
+    h("div", { class: "dockbar-pins" }, pinEls),
+    h("span", { class: "dock-sep", "aria-hidden": "true" }),
+    h("div", { class: "dockbar-cats" }, catEls));
+
   if (at) bar.querySelector(`[data-dock="${at}"]`)?.focus();
+  if (openCatId && popoverEl) drawPopover();
 }
 
 export function startDock(el) {
