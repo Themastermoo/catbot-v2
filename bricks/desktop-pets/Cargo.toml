@@ -1,0 +1,13 @@
+[package]
+name = "desktop-pets"
+description = "Catbot V2 Desktop Pets brick (desktop.pets/v1): persisted pet roster and overlay preferences."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }

@@ -125,6 +125,14 @@ mod platform {
                     ..Default::default()
                 }
                 .into(),
+                StandardItem {
+                    label: "Toggle Desktop Pets".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.proxy.send_event(AppEvent::TogglePets);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
                 MenuItem::Separator,
                 CheckmarkItem {
                     label: "Keep working when closed".into(),

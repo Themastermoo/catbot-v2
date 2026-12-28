@@ -599,6 +599,7 @@ dependencies = [
  "computer-drive",
  "connector-host",
  "crew-port",
+ "desktop-pets",
  "drive-targets",
  "email-box",
  "engine-bridge",
@@ -1134,6 +1135,17 @@ dependencies = [
  "quote",
  "rustc_version",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "desktop-pets"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "sql-ledger",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

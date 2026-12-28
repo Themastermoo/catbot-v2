@@ -175,6 +175,15 @@ pub fn watch_host(
         loop {
             match rx.blocking_recv() {
                 Ok(ev) => {
+                    if ev.topic == "pet.open_chat"
+                        && let Some(bot_id) = ev.payload["bot_id"].as_str()
+                    {
+                        let _ = proxy.send_event(AppEvent::OpenChat {
+                            bot_id: bot_id.to_string(),
+                            thread_id: None,
+                        });
+                        continue;
+                    }
                     if matches!(ev.topic.as_str(), "ask.opened" | "ask.closed" | "inbox.changed")
                         && proxy.send_event(AppEvent::WaitingChanged(waiting_count(&host))).is_err()
                     {

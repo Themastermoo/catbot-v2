@@ -42,6 +42,7 @@ const ICON_RGBA_64: &[u8] = include_bytes!("../assets/icon/catbot-v2-64.rgba");
 pub enum AppEvent {
     ShowWindow,
     OpenChat { bot_id: String, thread_id: Option<String> },
+    TogglePets,
     WaitingChanged(usize),
     Quit,
 }
@@ -421,10 +422,61 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut webview = Some(builder.build(window.as_ref().unwrap())?);
 
     let mut hinted_tray_once = false;
+    let mut pet_window: Option<tao::window::Window> = None;
+    let mut pet_webview: Option<wry::WebView> = None;
+    let main_window_id = window.as_ref().map(|w| w.id());
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, elwt, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let open_pet_stage = |elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
+                              pet_window: &mut Option<tao::window::Window>,
+                              pet_webview: &mut Option<wry::WebView>,
+                              base_url: &str| {
+            if pet_window.is_some() {
+                return;
+            }
+            let pw = WindowBuilder::new()
+                .with_title("Catbot V2 Pets")
+                .with_inner_size(LogicalSize::new(380.0, 140.0))
+                .with_decorations(false)
+                .with_always_on_top(true)
+                .with_transparent(true)
+                .with_resizable(false)
+                .build(elwt);
+            let Ok(pw) = pw else { return; };
+            let url = format!("{base_url}/pets/stage");
+            let wb = WebViewBuilder::new()
+                .with_url(&url)
+                .with_transparent(true);
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd"
+            ))]
+            let built = {
+                use tao::platform::unix::WindowExtUnix;
+                use wry::WebViewBuilderExtUnix;
+                pw.default_vbox().and_then(|v| wb.build_gtk(v).ok())
+            };
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd"
+            )))]
+            let built = wb.build(&pw).ok();
+            if let Some(wv) = built {
+                *pet_window = Some(pw);
+                *pet_webview = Some(wv);
+            }
+        };
+
         let shutdown = |tray_guard: &mut Option<tray::TrayGuard>,
+                        pet_webview: &mut Option<wry::WebView>,
+                        pet_window: &mut Option<tao::window::Window>,
                         webview: &mut Option<wry::WebView>,
                         window: &mut Option<tao::window::Window>,
                         studio_guard: &mut Option<StudioProcessGuard>,
@@ -434,6 +486,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 t.shutdown();
             }
             drop(tray_guard.take());
+            drop(pet_webview.take());
+            drop(pet_window.take());
             if let Some(w) = window.as_ref() {
                 w.set_visible(false);
             }
@@ -446,21 +500,34 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
         match event {
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::Focused(is_focused),
                 ..
-            } => {
+            } if Some(window_id) == main_window_id => {
                 focused.store(is_focused, Ordering::Relaxed);
             }
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if pet_window.as_ref().is_some_and(|pw| pw.id() == window_id) {
+                    drop(pet_webview.take());
+                    drop(pet_window.take());
+                    return;
+                }
                 let keep_in_tray = tray_guard.is_some() && DesktopPrefs::load(&home_dir).keep_in_tray;
                 if keep_in_tray {
                     if let Some(ref w) = window {
                         w.set_visible(false);
                     }
                     focused.store(false, Ordering::Relaxed);
+                    if let Some(ref sg) = server_guard
+                        && sg.host.desktop_pets.prefs().show_when_closed
+                        && !sg.host.desktop_pets.list().is_empty()
+                    {
+                        open_pet_stage(elwt, &mut pet_window, &mut pet_webview, &target_url);
+                    }
                     if !hinted_tray_once {
                         hinted_tray_once = true;
                         notify::show_tray_hint();
@@ -468,6 +535,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 } else {
                     shutdown(
                         &mut tray_guard,
+                        &mut pet_webview,
+                        &mut pet_window,
                         &mut webview,
                         &mut window,
                         &mut studio_guard,
@@ -479,6 +548,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Event::UserEvent(AppEvent::ShowWindow) => {
                 if let Some(ref w) = window {
                     bring_window_forward(w, &focused);
+                }
+            }
+            Event::UserEvent(AppEvent::TogglePets) => {
+                if pet_window.is_some() {
+                    drop(pet_webview.take());
+                    drop(pet_window.take());
+                } else {
+                    open_pet_stage(elwt, &mut pet_window, &mut pet_webview, &target_url);
                 }
             }
             Event::UserEvent(AppEvent::OpenChat { bot_id, thread_id }) => {
@@ -501,6 +578,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Event::UserEvent(AppEvent::Quit) => {
                 shutdown(
                     &mut tray_guard,
+                    &mut pet_webview,
+                    &mut pet_window,
                     &mut webview,
                     &mut window,
                     &mut studio_guard,
@@ -513,6 +592,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     t.shutdown();
                 }
                 drop(tray_guard.take());
+                drop(pet_webview.take());
+                drop(pet_window.take());
                 drop(webview.take());
                 drop(window.take());
                 drop(studio_guard.take());

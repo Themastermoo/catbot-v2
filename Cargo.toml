@@ -64,6 +64,7 @@ members = [
     "bricks/task-board",
     "bricks/review-check",
     "bricks/chief",
+    "bricks/desktop-pets",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -165,3 +166,4 @@ burst = { path = "bricks/burst" }
 task-board = { path = "bricks/task-board" }
 review-check = { path = "bricks/review-check" }
 chief = { path = "bricks/chief" }
+desktop-pets = { path = "bricks/desktop-pets" }

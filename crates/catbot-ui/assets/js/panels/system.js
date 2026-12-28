@@ -1,7 +1,7 @@
 // Catbot itself: pages it published, its voice, how it looks, devices, the audit log, and V1.
 import { h, fill, options, reconcile } from "../dom.js";
 import { state, watch, load } from "../store.js";
-import { get, post, put, del, id, hasDeviceKey, setDeviceKey } from "../api.js";
+import { get, post, put, patch, del, id, hasDeviceKey, setDeviceKey } from "../api.js";
 import { attempt, confirmDialog, showLoaded, openDialog } from "../dialogs.js";
 import { shortWhen } from "../words.js";
 import { devicesView } from "../dock.js";
@@ -47,10 +47,37 @@ export const looksPanel = {
   id: "appearance", group: "Catbot", icon: "🌗", title: "Appearance & App",
   mount(body) {
     const appBox = h("div", { class: "stack" });
+    const petsBox = h("div", { class: "stack" });
     fill(body,
       card(h("label", { class: "card-row" }, h("strong", null, "Light or dark"), h("select", { onchange: (e) => setTheme(e.target.value) }, options(THEMES, theme()))), small("This choice is for this device only.")),
-      appBox);
+      appBox,
+      petsBox);
     if (!hasDeviceKey()) {
+      get("/rpc/v1/pets").then((res) => {
+        const selected = new Set((res.pets || []).map((p) => p.bot_id));
+        const pp = { show_when_closed: true, show_status_bubbles: true, ...(res.prefs || {}) };
+        const savePetPrefs = (chg) => attempt(async () => {
+          const r = await put("/rpc/v1/pets", chg);
+          Object.assign(pp, r.prefs || chg);
+        }, { failed: "Could not save pet preference" });
+        const drawPets = () => fill(petsBox, card(
+          row(h("strong", null, "🐾 Desktop Pets"), h("a", { class: "btn btn-sm", href: "/pets/stage", target: "_blank", rel: "noopener" }, "↗ Preview Stage")),
+          small("Selected bots appear as desktop pets when Catbot V2 tucks into the tray (or via tray -> Toggle Desktop Pets). Click any pet to jump straight into its chat."),
+          toggle("Show desktop pets when window closes to tray", pp.show_when_closed, (show_when_closed) => savePetPrefs({ show_when_closed })),
+          toggle("Show working / approval status bubbles", pp.show_status_bubbles, (show_status_bubbles) => savePetPrefs({ show_status_bubbles })),
+          h("div", { class: "card-row wrap" }, state.bots.map((b) => h("label", { class: "pill pill-muted" },
+            h("input", {
+              type: "checkbox",
+              checked: selected.has(b.bot_id),
+              onchange: (e) => attempt(async () => {
+                const on = e.target.checked;
+                await patch(`/rpc/v1/pets/${id(b.bot_id)}`, { pet: on });
+                if (on) selected.add(b.bot_id); else selected.delete(b.bot_id);
+              }, { failed: "Could not update desktop pet" }),
+            }),
+            h("span", null, ` ${b.name}`))))));
+        drawPets();
+      }).catch(() => {});
       get("/rpc/v1/desktop/prefs").then((res) => {
         const p = { keep_in_tray: true, notify_finished: true, notify_asking: true, notify_messages: true, ...(res.prefs || {}) };
         let startAtLogin = Boolean(res.start_at_login);

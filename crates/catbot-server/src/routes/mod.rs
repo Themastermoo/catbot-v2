@@ -10,12 +10,13 @@ mod chat;
 mod desktop;
 mod engines;
 mod expansions;
+mod pets;
 mod team;
 pub(crate) mod teams;
 mod tools;
 
 pub fn home() -> Router<Arc<AssembledHost>> {
-    chat::home().merge(desktop::home()).merge(engines::home()).merge(expansions::home()).merge(team::home()).merge(teams::home()).merge(tools::home())
+    chat::home().merge(desktop::home()).merge(engines::home()).merge(expansions::home()).merge(pets::home()).merge(team::home()).merge(teams::home()).merge(tools::home())
 }
 
 pub fn remote() -> Router<Arc<AssembledHost>> {

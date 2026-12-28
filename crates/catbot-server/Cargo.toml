@@ -57,6 +57,7 @@ workspace-tools = { workspace = true }
 # Teamwork and automation
 burst = { workspace = true }
 chief = { workspace = true }
+desktop-pets = { workspace = true }
 crew-port = { workspace = true }
 inbox = { workspace = true }
 job-runs = { workspace = true }

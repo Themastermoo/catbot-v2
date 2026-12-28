@@ -556,6 +556,7 @@ pub struct AssembledHost {
     pub voice_engine: Arc<VoiceEngineCoordinator>,
     pub team: Arc<TeamDesk>,
     pub app_connectors: Arc<SqliteAppConnectors>,
+    pub desktop_pets: Arc<desktop_pets::SqliteDesktopPets>,
     pub tools: ToolBricks,
     pub kde_target: Arc<KdeWaylandLiveTarget>,
     pub drive_frame_buffer: Mutex<DriveFrameBuffer>,
@@ -623,6 +624,7 @@ impl AssembledHost {
         )?);
         let computer_drive = Arc::new(ComputerDriveCoordinator::new(Arc::clone(&ledger))?);
         let remote_door = Arc::new(SqliteRemoteDoor::new(Arc::clone(&ledger))?);
+        let desktop_pets = Arc::new(desktop_pets::SqliteDesktopPets::new(Arc::clone(&ledger))?);
         let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
         if !in_memory
             && chat_hub.list_teams().map(|t| t.is_empty()).unwrap_or(false)
@@ -881,6 +883,11 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(BurstBrick))?;
         foundation.registry.register(Arc::new(ReviewCheckBrick))?;
         foundation.registry.register(Arc::new(ChiefBrick))?;
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "desktop-pets",
+            provides: &[desktop_pets::CONTRACT],
+            requires: &[sql_ledger::CONTRACT],
+        }))?;
         foundation.boot()?;
 
         Ok(Arc::new(Self {
@@ -916,6 +923,7 @@ impl AssembledHost {
             voice_engine,
             team,
             app_connectors,
+            desktop_pets,
             tools,
             kde_target,
             drive_frame_buffer,
