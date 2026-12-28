@@ -1,0 +1,617 @@
+//! Integration tests covering Catbot V2 Starter Codex & Markdown Browser spec section 7.
+//!
+//! Every test uses isolated temporary directories and injected `HostConfig` inputs — never the
+//! real `$HOME`, never `~/VaultCodex`, and never `~/.local/share/catbot-v2`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use catbot_foundation::HostConfig;
+use catbot_server::{AssembledHost, build_router};
+use codex_starter::{
+    CodexChoice, CodexSource, CodexStarterPort, Report, ResolveInputs, STARTER_FILES,
+    STARTER_FOLDERS,
+};
+use reqwest::{Client, StatusCode};
+use serde_json::{Value, json};
+use turn_port::{ToolContext, ToolProviderPort};
+use uuid::Uuid;
+
+fn isolated_config(home_dir: PathBuf, memory_vault: PathBuf) -> HostConfig {
+    HostConfig {
+        home_dir,
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        codex_vault: None,
+        memory_vault: Some(memory_vault),
+        codex_env: None,
+    }
+}
+
+async fn serve(host: Arc<AssembledHost>) -> (String, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = build_router(host);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("http://{addr}"), addr.to_string())
+}
+
+fn http() -> Client {
+    Client::builder().no_proxy().build().unwrap()
+}
+
+fn collect_mtimes(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
+    let mut map = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let ft = entry.file_type().unwrap();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                map.insert(rel, entry.metadata().unwrap().modified().unwrap());
+            }
+        }
+    }
+    map
+}
+
+/// Section 7 row 1 (`REQ-CXS-005`, `020`–`025`): empty home, no env -> `<home>/VaultCodex` has all contents.
+#[tokio::test]
+async fn empty_home_creates_starter_codex_with_all_contents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let cfg = isolated_config(home.clone(), tmp.path().join("memory"));
+
+    let host = AssembledHost::boot(cfg, false, Some(vec![])).unwrap();
+    let st = host.codex_status();
+    let codex = home.join("VaultCodex");
+    assert_eq!(st.path.as_deref(), Some(codex.as_path()));
+    assert_eq!(st.source, CodexSource::Own);
+
+    for folder in STARTER_FOLDERS {
+        assert!(codex.join(folder).is_dir(), "missing starter folder {folder}");
+    }
+    for &(rel, _) in STARTER_FILES {
+        let p = codex.join(rel);
+        assert!(p.is_file(), "missing starter file {rel}");
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.starts_with("---\n"), "{rel} missing frontmatter");
+        assert!(text.contains("type:") && text.contains("summary:") && text.contains("created:"));
+    }
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 2 (`REQ-CXS-010`): second start changes no starter files (compare modification times).
+#[tokio::test]
+async fn second_start_changes_no_starter_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let mem = tmp.path().join("memory");
+    let codex = home.join("VaultCodex");
+
+    let host1 = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    host1.shutdown().unwrap();
+
+    let before = collect_mtimes(&codex);
+    assert_eq!(before.len(), STARTER_FILES.len());
+    std::thread::sleep(Duration::from_millis(25));
+
+    let host2 = AssembledHost::boot(isolated_config(home, mem), false, Some(vec![])).unwrap();
+    let after = collect_mtimes(&codex);
+    assert_eq!(before, after, "second start must not touch any starter file");
+    host2.shutdown().unwrap();
+}
+
+/// Section 7 row 3 (`REQ-CXS-010`): user edits `00 Home.md`, then restart -> the edit stays.
+#[tokio::test]
+async fn user_edit_to_home_survives_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let mem = tmp.path().join("memory");
+    let home_md = home.join("VaultCodex/00 Home.md");
+
+    let host1 = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    host1.shutdown().unwrap();
+
+    let custom = "---\ntype: home\nsummary: My edited home\ncreated: 2026-12-28\n---\n\n# Edited\n";
+    std::fs::write(&home_md, custom).unwrap();
+
+    let host2 = AssembledHost::boot(isolated_config(home, mem), false, Some(vec![])).unwrap();
+    assert_eq!(std::fs::read_to_string(&home_md).unwrap(), custom);
+    host2.shutdown().unwrap();
+}
+
+/// Section 7 row 4 (`REQ-CXS-004`, `011`): `~/VaultCodex` exists -> Catbot uses it and writes nothing in it.
+#[tokio::test]
+async fn existing_user_codex_is_used_without_writing_to_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let user_codex = tmp.path().join("user_home/VaultCodex");
+    std::fs::create_dir_all(&user_codex).unwrap();
+    std::fs::write(user_codex.join("OnlyMine.md"), "# Mine\n").unwrap();
+
+    let mut cfg = isolated_config(home.clone(), tmp.path().join("memory"));
+    cfg.codex_vault = Some(user_codex.clone());
+
+    let host = AssembledHost::boot(cfg, false, Some(vec![])).unwrap();
+    let st = host.codex_status();
+    assert_eq!(st.path.as_deref(), Some(user_codex.as_path()));
+    assert_eq!(st.source, CodexSource::Found);
+    assert!(!home.join("VaultCodex").exists(), "must not create starter when user Codex exists");
+
+    let entries: Vec<String> = std::fs::read_dir(&user_codex)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["OnlyMine.md"], "must write nothing into user's Codex");
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 5 (`REQ-CXS-007`): Catbot's own Codex saved, then `~/VaultCodex` made -> Catbot keeps its own.
+#[tokio::test]
+async fn saved_own_codex_wins_over_later_user_vault_codex() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let mem = tmp.path().join("memory");
+
+    let host1 = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    assert_eq!(host1.codex_status().source, CodexSource::Own);
+    host1.shutdown().unwrap();
+
+    let later_user_codex = tmp.path().join("user_home/VaultCodex");
+    std::fs::create_dir_all(&later_user_codex).unwrap();
+    std::fs::write(later_user_codex.join("Later.md"), "# Later\n").unwrap();
+
+    let mut cfg2 = isolated_config(home.clone(), mem);
+    cfg2.codex_vault = Some(later_user_codex.clone());
+    let host2 = AssembledHost::boot(cfg2, false, Some(vec![])).unwrap();
+    assert_eq!(host2.codex_status().path, Some(home.join("VaultCodex")));
+    assert_eq!(host2.codex_status().source, CodexSource::Own);
+    host2.shutdown().unwrap();
+}
+
+/// Section 7 row 6 (`REQ-CXS-001`, `002`): `CATBOT_CODEX=/x` uses `/x`; `CATBOT_CODEX=off` uses no Codex and makes none.
+#[tokio::test]
+async fn env_var_overrides_or_disables_codex() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Case A: CATBOT_CODEX=/x
+    let custom = tmp.path().join("custom_x");
+    std::fs::create_dir_all(&custom).unwrap();
+    std::fs::write(custom.join("Custom.md"), "# Custom\n").unwrap();
+    let home_a = tmp.path().join("data_a");
+    let mut cfg_a = isolated_config(home_a.clone(), tmp.path().join("mem_a"));
+    cfg_a.codex_env = Some(custom.to_string_lossy().into_owned());
+    let host_a = AssembledHost::boot(cfg_a, false, Some(vec![])).unwrap();
+    assert_eq!(host_a.codex_status().path, Some(custom.clone()));
+    assert_eq!(host_a.codex_status().source, CodexSource::Env);
+    assert!(!home_a.join("VaultCodex").exists());
+    assert!(!custom.join("00 Home.md").exists(), "must not write starter files into CATBOT_CODEX");
+    host_a.shutdown().unwrap();
+
+    // Case B: CATBOT_CODEX=off
+    let home_b = tmp.path().join("data_b");
+    let mut cfg_b = isolated_config(home_b.clone(), tmp.path().join("mem_b"));
+    cfg_b.codex_env = Some("off".into());
+    let host_b = AssembledHost::boot(cfg_b, false, Some(vec![])).unwrap();
+    assert_eq!(host_b.codex_status().path, None);
+    assert_eq!(host_b.codex_status().source, CodexSource::Off);
+    assert!(!home_b.join("VaultCodex").exists());
+    assert_eq!(host_b.memory_index.bank_root("codex").unwrap(), None);
+    host_b.shutdown().unwrap();
+}
+
+/// Section 7 row 7 (`REQ-CXS-012`, `013`): own Codex deleted -> recreated; user Codex gone -> no Codex, one notice.
+#[tokio::test]
+async fn deleted_own_codex_recreated_and_missing_user_codex_notifies_once() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Own Codex deleted -> recreated on next start.
+    let home_own = tmp.path().join("data_own");
+    let mem_own = tmp.path().join("mem_own");
+    let host1 = AssembledHost::boot(isolated_config(home_own.clone(), mem_own.clone()), false, Some(vec![])).unwrap();
+    host1.shutdown().unwrap();
+
+    std::fs::remove_dir_all(home_own.join("VaultCodex")).unwrap();
+    assert!(!home_own.join("VaultCodex").exists());
+
+    let host2 = AssembledHost::boot(isolated_config(home_own.clone(), mem_own), false, Some(vec![])).unwrap();
+    assert!(home_own.join("VaultCodex/00 Home.md").is_file());
+    assert_eq!(host2.codex_status().source, CodexSource::Own);
+    assert!(host2.team.inbox.as_ref().unwrap().list(50).is_empty());
+    host2.shutdown().unwrap();
+
+    // User Codex gone -> starts with no Codex, creates no new one, posts ONE notice across restarts.
+    let home_usr = tmp.path().join("data_usr");
+    let mem_usr = tmp.path().join("mem_usr");
+    let user_codex = tmp.path().join("user_codex");
+    std::fs::create_dir_all(&user_codex).unwrap();
+
+    let mut cfg_u = isolated_config(home_usr.clone(), mem_usr.clone());
+    cfg_u.codex_vault = Some(user_codex.clone());
+    let h1 = AssembledHost::boot(cfg_u.clone(), false, Some(vec![])).unwrap();
+    assert_eq!(h1.codex_status().source, CodexSource::Found);
+    h1.shutdown().unwrap();
+
+    std::fs::remove_dir_all(&user_codex).unwrap();
+
+    let h2 = AssembledHost::boot(cfg_u.clone(), false, Some(vec![])).unwrap();
+    assert_eq!(h2.codex_status().path, None);
+    assert_eq!(h2.codex_status().source, CodexSource::None);
+    assert!(!home_usr.join("VaultCodex").exists(), "must not create a new Codex when user Codex is missing");
+    let notices = h2.team.inbox.as_ref().unwrap().list(50);
+    assert_eq!(notices.len(), 1, "expected one notice, got {notices:?}");
+    assert_eq!(notices[0].key.as_deref(), Some("codex:problem"));
+    h2.shutdown().unwrap();
+
+    // Another restart while still missing: still only one notice.
+    let h3 = AssembledHost::boot(cfg_u, false, Some(vec![])).unwrap();
+    assert_eq!(h3.team.inbox.as_ref().unwrap().list(50).len(), 1);
+    h3.shutdown().unwrap();
+}
+
+/// Section 7 row 8 (`REQ-CXS-015`): data folder read-only -> Catbot starts, no Codex, one notice, reason in log.
+#[cfg(unix)]
+#[tokio::test]
+async fn readonly_data_folder_starts_without_codex_and_logs_notice() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("ro_data");
+    std::fs::create_dir_all(home.join("backups")).unwrap();
+    let mem = tmp.path().join("mem_writable");
+
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = std::mem::DropGuard::new(home.clone(), |p| {
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
+    });
+
+    let cfg = isolated_config(home.clone(), mem);
+    let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
+    let st = host.codex_status();
+    assert_eq!(st.path, None);
+    assert_eq!(st.source, CodexSource::None);
+    assert!(
+        st.startup_log.as_deref().is_some_and(|l| l.contains(&home.join("VaultCodex").display().to_string())),
+        "startup log should include full path and error reason: {:?}",
+        st.startup_log
+    );
+    let notices = host.team.inbox.as_ref().unwrap().list(50);
+    assert_eq!(notices.len(), 1, "expected one Inbox notice for read-only data folder");
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 10 (`REQ-CXS-031`–`033`): bot with Codex access reads/writes `<home>/VaultCodex/01 Inbox/x.md`;
+/// bot without access is refused; no bot can read `catbot_v2.db`.
+#[tokio::test]
+async fn bot_access_allows_starter_codex_only_when_granted_and_hides_db() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let cfg = isolated_config(home.clone(), tmp.path().join("memory"));
+    let host = AssembledHost::boot(cfg, false, Some(vec![])).unwrap();
+
+    // Ensure a bot with codex_access=true and a bot with codex_access=false exist.
+    let mut allowed = host.chat_hub.get_bot("moxie").unwrap();
+    allowed.codex_access = true;
+    allowed.approval_mode = "bypassPermissions".into();
+    host.chat_hub.upsert_bot(allowed).unwrap();
+
+    let mut denied = host.chat_hub.get_bot("palette").unwrap();
+    denied.codex_access = false;
+    denied.approval_mode = "bypassPermissions".into();
+    host.chat_hub.upsert_bot(denied).unwrap();
+
+    let ws_allowed = home.join("bots/moxie");
+    let ws_denied = home.join("bots/palette");
+    std::fs::create_dir_all(&ws_allowed).unwrap();
+    std::fs::create_dir_all(&ws_denied).unwrap();
+
+    let ctx_allowed = ToolContext {
+        bot_id: "moxie".into(),
+        thread_id: None,
+        turn_id: Uuid::new_v4(),
+        approval_mode: "bypassPermissions".into(),
+        workspace_dir: ws_allowed,
+    };
+    let ctx_denied = ToolContext {
+        bot_id: "palette".into(),
+        thread_id: None,
+        turn_id: Uuid::new_v4(),
+        approval_mode: "bypassPermissions".into(),
+        workspace_dir: ws_denied,
+    };
+
+    let target = home.join("VaultCodex/01 Inbox/x.md");
+    let write_res = host
+        .tool_shelf
+        .call(
+            &ctx_allowed,
+            "write_file",
+            &json!({ "path": target, "content": "# X\nhello starter codex" }),
+        )
+        .await;
+    assert!(write_res.ok, "bot with codex_access must write starter Codex: {write_res:?}");
+
+    let read_res = host
+        .tool_shelf
+        .call(&ctx_allowed, "read_file", &json!({ "path": target }))
+        .await;
+    assert!(read_res.ok && read_res.text.contains("hello starter codex"), "{read_res:?}");
+
+    let denied_read = host
+        .tool_shelf
+        .call(&ctx_denied, "read_file", &json!({ "path": target }))
+        .await;
+    assert!(!denied_read.ok, "bot without codex_access must be refused: {denied_read:?}");
+
+    let db_path = home.join("catbot_v2.db");
+    assert!(db_path.is_file());
+    let db_read = host
+        .tool_shelf
+        .call(&ctx_allowed, "read_file", &json!({ "path": db_path }))
+        .await;
+    assert!(!db_read.ok, "no bot may read catbot_v2.db: {db_read:?}");
+
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 11 (`REQ-CXS-030`): memory vault has a `Codex` link to starter Codex and bot prompt names it.
+#[cfg(unix)]
+#[tokio::test]
+async fn memory_vault_links_starter_codex_and_prompt_names_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let mem = tmp.path().join("memory");
+    let host = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+
+    let starter_dir = home.join("VaultCodex");
+    assert_eq!(std::fs::read_link(mem.join("Codex")).unwrap(), starter_dir);
+    assert_eq!(host.memory_index.bank_root("codex").unwrap(), Some(starter_dir.clone()));
+
+    let mut bot = host.chat_hub.get_bot("moxie").unwrap();
+    bot.codex_access = true;
+    let prompt = host.bot_access.told(&bot, true);
+    assert!(prompt.contains(&starter_dir.display().to_string()), "{prompt}");
+    assert!(prompt.contains("00 Home.md"), "{prompt}");
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 12 (`REQ-CXS-040`–`042`): Settings route returns path + source, change takes effect
+/// on the next turn without restart, and Home Door refuses website requests with 403.
+#[tokio::test]
+async fn settings_codex_route_updates_next_turn_and_enforces_home_door() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let mem = tmp.path().join("memory");
+    let host = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    let (base, host_hdr) = serve(host.clone()).await;
+    let client = http();
+
+    // GET returns starter path & source label.
+    let got: Value = client.get(format!("{base}/rpc/v1/settings/codex")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(got["path"].as_str(), Some(home.join("VaultCodex").to_string_lossy().as_ref()));
+    assert_eq!(got["source"].as_str(), Some("own"));
+    assert_eq!(got["source_label"].as_str(), Some("Catbot made this"));
+
+    // Website Origin gets 403 on both GET and POST (Home Door).
+    let evil_get = client
+        .get(format!("{base}/rpc/v1/settings/codex"))
+        .header("Host", &host_hdr)
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil_get.status(), StatusCode::FORBIDDEN);
+
+    let evil_post = client
+        .post(format!("{base}/rpc/v1/settings/codex"))
+        .header("Host", &host_hdr)
+        .header("Origin", "https://evil.example")
+        .json(&json!({ "path": tmp.path().to_string_lossy() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil_post.status(), StatusCode::FORBIDDEN);
+
+    // Switch to a different Codex folder; verify next turn uses it immediately without restart.
+    let alt = tmp.path().join("alt_codex");
+    std::fs::create_dir_all(&alt).unwrap();
+    std::fs::write(alt.join("UniqueAlt.md"), "---\ntype: note\nsummary: Switched vault\ncreated: 2026-12-28\n---\n# Alt\n").unwrap();
+
+    let post_resp = client
+        .post(format!("{base}/rpc/v1/settings/codex"))
+        .json(&json!({ "path": alt.to_string_lossy() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_resp.status(), StatusCode::OK);
+    let saved: Value = post_resp.json().await.unwrap();
+    assert_eq!(saved["source"].as_str(), Some("saved"));
+
+    let mut bot = host.chat_hub.get_bot("moxie").unwrap();
+    bot.codex_access = true;
+    let prompt = host.bot_access.told(&bot, true);
+    assert!(prompt.contains("UniqueAlt.md"), "next turn prompt must reflect new Codex: {prompt}");
+    assert!(home.join("VaultCodex/00 Home.md").is_file(), "old Codex must not be moved or deleted");
+    assert!(!alt.join("00 Home.md").exists(), "must not write starter files into user-chosen Codex");
+
+    // Change persists across restart.
+    host.shutdown().unwrap();
+    let rebooted = AssembledHost::boot(isolated_config(home, mem), false, Some(vec![])).unwrap();
+    assert_eq!(rebooted.codex_status().path, Some(alt.canonicalize().unwrap()));
+    assert_eq!(rebooted.codex_status().source, CodexSource::Saved);
+    rebooted.shutdown().unwrap();
+}
+
+/// Section 7 row 13 (`REQ-CXS-016`): starter Codex made -> no message, no Inbox item.
+#[tokio::test]
+async fn making_starter_codex_posts_no_inbox_notice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = AssembledHost::boot(
+        isolated_config(tmp.path().join("data"), tmp.path().join("memory")),
+        false,
+        Some(vec![]),
+    )
+    .unwrap();
+    assert_eq!(host.codex_status().source, CodexSource::Own);
+    assert!(host.team.inbox.as_ref().unwrap().list(50).is_empty());
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 14 (§5.1 brick substitution): stub `codex-starter` returning `None` -> Catbot boots without Codex.
+#[tokio::test]
+async fn stub_codex_starter_brick_boots_without_codex() {
+    struct NoneStarter;
+    impl CodexStarterPort for NoneStarter {
+        fn resolve(&self, _inputs: &ResolveInputs) -> CodexChoice {
+            CodexChoice {
+                path: None,
+                source: CodexSource::None,
+                missing_saved: None,
+            }
+        }
+        fn prepare(&self, _dir: &Path) -> std::io::Result<Report> {
+            Ok(Report::default())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let cfg = isolated_config(home.clone(), tmp.path().join("memory"));
+    let host = AssembledHost::boot_with_codex_starter(
+        cfg,
+        true,
+        Some(vec![]),
+        Some(Arc::new(NoneStarter)),
+    )
+    .unwrap();
+
+    assert_eq!(host.codex_status().path, None);
+    assert!(!home.join("VaultCodex").exists());
+    let (base, _) = serve(host.clone()).await;
+    let vaults: Value = http().get(format!("{base}/rpc/v1/notes/vaults")).send().await.unwrap().json().await.unwrap();
+    let banks: Vec<&str> = vaults["vaults"].as_array().unwrap().iter().filter_map(|v| v["bank"].as_str()).collect();
+    assert_eq!(banks, vec!["catbot-memory"]);
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 18 (`REQ-MDB-010`): `[[Codex/00 Home]]` in the memory vault opens the Codex note over HTTP.
+#[cfg(unix)]
+#[tokio::test]
+async fn memory_vault_codex_link_opens_codex_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = AssembledHost::boot(
+        isolated_config(tmp.path().join("data"), tmp.path().join("memory")),
+        false,
+        Some(vec![]),
+    )
+    .unwrap();
+    let (base, _) = serve(host.clone()).await;
+
+    let resp = http()
+        .get(format!("{base}/rpc/v1/notes/note?bank=catbot-memory&path=Codex/00%20Home.md"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["bank"].as_str(), Some("codex"));
+    assert_eq!(body["path"].as_str(), Some("00 Home.md"));
+    assert!(body["text"].as_str().unwrap().contains("# Codex Home"));
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 20 (`REQ-MDB-011`, `019`): `../`, absolute path, and escaping link refused; `.png` served; `.db` refused.
+#[tokio::test]
+async fn notes_routes_refuse_escapes_and_non_images_and_serve_png() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let host = AssembledHost::boot(isolated_config(home.clone(), tmp.path().join("memory")), false, Some(vec![])).unwrap();
+    let codex = home.join("VaultCodex");
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-data";
+    std::fs::write(codex.join("diagram.png"), png_bytes).unwrap();
+    std::fs::write(codex.join("secret.db"), b"SQLite format 3\0").unwrap();
+    let outside = tmp.path().join("outside.md");
+    std::fs::write(&outside, "# Outside\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, codex.join("escape.md")).unwrap();
+
+    let (base, _) = serve(host.clone()).await;
+    let client = http();
+
+    for bad in [
+        format!("{base}/rpc/v1/notes/note?bank=codex&path=../outside.md"),
+        format!("{base}/rpc/v1/notes/note?bank=codex&path=/etc/passwd"),
+        format!("{base}/rpc/v1/notes/file?bank=codex&path=secret.db"),
+        format!("{base}/rpc/v1/notes/file?bank=codex&path=../catbot_v2.db"),
+    ] {
+        let status = client.get(&bad).send().await.unwrap().status();
+        assert_eq!(status, StatusCode::FORBIDDEN, "expected 403 for {bad}");
+    }
+    #[cfg(unix)]
+    {
+        let status = client
+            .get(format!("{base}/rpc/v1/notes/note?bank=codex&path=escape.md"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    let ok_png = client
+        .get(format!("{base}/rpc/v1/notes/file?bank=codex&path=diagram.png"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_png.status(), StatusCode::OK);
+    assert_eq!(ok_png.headers().get("content-type").unwrap(), "image/png");
+    assert_eq!(ok_png.bytes().await.unwrap().as_ref(), png_bytes);
+
+    host.shutdown().unwrap();
+}
+
+/// Section 7 row 21 (`REQ-MDB-020`): a request from a website to each `/rpc/v1/notes/*` route gets 403.
+#[tokio::test]
+async fn notes_routes_refuse_website_origin_with_403() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = AssembledHost::boot(
+        isolated_config(tmp.path().join("data"), tmp.path().join("memory")),
+        true,
+        Some(vec![]),
+    )
+    .unwrap();
+    let (base, host_hdr) = serve(host.clone()).await;
+    let client = http();
+
+    for (method, path) in [
+        ("GET", "/rpc/v1/notes/vaults"),
+        ("GET", "/rpc/v1/notes/tree?bank=codex"),
+        ("GET", "/rpc/v1/notes/note?bank=codex&path=00%20Home.md"),
+        ("GET", "/rpc/v1/notes/file?bank=codex&path=pic.png"),
+        ("POST", "/rpc/v1/notes/open-folder"),
+    ] {
+        let req = client
+            .request(method.parse().unwrap(), format!("{base}{path}"))
+            .header("Host", &host_hdr)
+            .header("Origin", "https://evil.example");
+        let resp = if method == "POST" {
+            req.json(&json!({ "bank": "codex" })).send().await.unwrap()
+        } else {
+            req.send().await.unwrap()
+        };
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "expected 403 for website request to {method} {path}"
+        );
+    }
+
+    host.shutdown().unwrap();
+}

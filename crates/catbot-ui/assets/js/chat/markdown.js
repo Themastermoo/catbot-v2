@@ -7,8 +7,8 @@ import { assetUrl } from "../api.js";
 const DEEPEST = 12;
 
 /** Shows `text` in `box`. Words added at the end redraw only the last block. `notes(target)` turns on [[links]]. */
-export function showMarkdown(box, text, { notes } = {}) {
-  const ctx = { notes };
+export function showMarkdown(box, text, { notes, linkState, vaultImage } = {}) {
+  const ctx = { notes, linkState, vaultImage };
   let at = 0;
   const list = split(String(text || "").replace(/\r\n?/g, "\n").split("\n"), 0).map((b) => ({ ...b, n: at++ }));
   reconcile(box, list, (b) => b.n, (b) => `${b.type}\n${b.raw}`, (b) => draw(b, 0, ctx));
@@ -283,12 +283,32 @@ function inline(el, text, depth, ctx, inLink = false) {
       const end = seek("]]", i + 2);
       const inner = end === -1 ? "" : text.slice(i + 2, end);
       if (!inner.trim() || inner.includes("[") || inner.includes("\n")) { plain += "[["; i += 2; continue; }
-      if (plain.endsWith("!")) plain = plain.slice(0, -1);
+      const embed = plain.endsWith("!");
+      if (embed) plain = plain.slice(0, -1);
       flush();
       const bar = inner.indexOf("|");
       const target = (bar === -1 ? inner : inner.slice(0, bar)).trim();
       const shown = target.split("#")[0] || target;
-      el.append(h("button", { class: "md-note", onclick: () => ctx.notes(target) }, (bar === -1 ? "" : inner.slice(bar + 1).trim()) || shown.split("/").pop()));
+      const label = (bar === -1 ? "" : inner.slice(bar + 1).trim()) || shown.split("/").pop();
+      if (embed && ctx.vaultImage) {
+        const url = ctx.vaultImage(target);
+        if (url) {
+          el.append(h("img", { class: "md-picture", src: url, alt: label || "Picture", loading: "lazy" }));
+          i = end + 2;
+          continue;
+        }
+        if (/\.(png|jpe?g|gif|webp|svg)$/i.test(shown)) {
+          el.append(h("span", { class: "md-no-picture" }, `Picture "${label}" is not in this vault.`));
+          i = end + 2;
+          continue;
+        }
+      }
+      const resolved = ctx.linkState ? ctx.linkState(target) : true;
+      if (resolved) {
+        el.append(h("button", { class: "md-note", onclick: () => ctx.notes(target) }, label));
+      } else {
+        el.append(h("span", { class: "md-note md-note-missing", title: "Note not found" }, label));
+      }
       i = end + 2;
     } else if ((c === "[" && !inLink) || (c === "!" && text[i + 1] === "[")) {
       const found = link(text, i + (c === "!" ? 2 : 1), seek);
@@ -296,8 +316,11 @@ function inline(el, text, depth, ctx, inLink = false) {
       flush();
       const asset = assetIdOf(found.href);
       if (c === "!") {
-        // Outside pictures would tell their maker who looks, so only their description shows.
-        el.append(asset ? assetPicture(asset, found.words) : h("span", { class: "md-no-picture", title: "Catbot shows no pictures from outside" }, icon("M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5", 12), ` ${found.words || "picture"}`));
+        const localUrl = !asset && ctx.vaultImage ? ctx.vaultImage(found.href) : null;
+        // Outside pictures would tell their maker who looks, so only vault/asset pictures show.
+        if (asset) el.append(assetPicture(asset, found.words));
+        else if (localUrl) el.append(h("img", { class: "md-picture", src: localUrl, alt: found.words || "Picture", loading: "lazy" }));
+        else el.append(h("span", { class: "md-no-picture", title: "Catbot shows no pictures from outside" }, icon("M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5", 12), ` ${found.words || "picture"}`));
       } else {
         let holder = null;
         if (asset) holder = h("button", { class: "md-note", data: { openAsset: asset, assetName: found.words } });

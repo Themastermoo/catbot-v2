@@ -28,6 +28,9 @@ pub struct HostConfig {
     pub codex_vault: Option<PathBuf>,
     /// Optional CatbotMemory Markdown vault path.
     pub memory_vault: Option<PathBuf>,
+    /// Raw value of `CATBOT_CODEX` environment variable (injected in tests; read from env in `Default`).
+    #[serde(default, skip_serializing)]
+    pub codex_env: Option<String>,
 }
 
 /// The desktop shell, CLI and default configuration must agree and leave V1 on 8788.
@@ -62,6 +65,7 @@ impl Default for HostConfig {
             listen_addr: DEFAULT_LISTEN.parse().expect("valid loopback addr"),
             codex_vault: codex.exists().then_some(codex),
             memory_vault: memory.exists().then_some(memory),
+            codex_env: std::env::var("CATBOT_CODEX").ok(),
         }
     }
 }
@@ -91,8 +95,9 @@ impl HostConfig {
         if path.exists() {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
-            let cfg: Self = toml::from_str(&text)
+            let mut cfg: Self = toml::from_str(&text)
                 .map_err(|e| FoundationError::ConfigError(e.to_string()))?;
+            cfg.codex_env = std::env::var("CATBOT_CODEX").ok();
             cfg.validate()?;
             Ok(cfg)
         } else {

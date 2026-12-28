@@ -482,21 +482,55 @@ test("a webhook trigger shows its address once; a skill is saved as a SKILL.md",
   await t.done();
 });
 
-test("a note's [[links]] open other notes, and a missing one says so", { skip }, async () => {
+test("notes browser: open panel, folder, note, link, Back, backlink at desktop and phone width", { skip }, async () => {
+  // Desktop width
   const t = await open();
   await t.page.locator("[data-dock=settings]").click();
   await t.page.locator("[data-panel=memory]").click();
+  await t.page.locator(".notes-folder[data-folder='20 Projects'] > summary").click();
+  await t.page.locator(".notes-item[data-note-path='20 Projects/Catbot.md']").click();
+  await t.page.locator(".notes-reader", { hasText: "codex / 20 Projects/Catbot.md" }).waitFor();
+  await t.page.locator(".notes-props", { hasText: "project" }).waitFor();
+  assert.match(await t.page.locator(".notes-reader").innerText(), /<b>plain<\/b>/);
+  // Follow a [[link]]
+  await t.page.locator(".notes-reader .md-note", { hasText: "Ada" }).click();
+  await t.page.locator(".notes-reader", { hasText: "codex / 10 People/Ada.md" }).waitFor();
+  // Go Back
+  await t.page.getByRole("button", { name: "← Back" }).click();
+  await t.page.locator(".notes-reader", { hasText: "codex / 20 Projects/Catbot.md" }).waitFor();
+  // Open a backlink
+  await t.page.locator(".notes-backlink", { hasText: "00 Home" }).click();
+  await t.page.locator(".notes-reader", { hasText: "codex / 00 Home.md" }).waitFor();
+  // Missing link is distinct and does nothing when clicked
+  const missing = t.page.locator(".notes-reader .md-note-missing", { hasText: "Missing note" });
+  await missing.waitFor();
+  await missing.click();
+  await t.page.locator(".notes-reader", { hasText: "codex / 00 Home.md" }).waitFor();
+  // Search still works
   await t.page.getByLabel("Search your notes").fill("catbot");
   await t.page.getByLabel("Search your notes").press("Enter");
   await t.page.locator(".thread-hit").click();
-  await t.page.locator(".note .md-note", { hasText: "Ada" }).click();
-  await t.page.locator(".note", { hasText: "codex / People/Ada.md" }).waitFor();
-  assert.match(await t.page.locator(".note").innerText(), /<b>plain<\/b>/);
-  await t.page.locator(".note .md-note", { hasText: "Missing note" }).click();
-  await t.page.locator(".note-problem", { hasText: 'no note called "Missing note"' }).waitFor();
-  await t.page.getByRole("button", { name: "← Back" }).click();
-  await t.page.locator(".note", { hasText: "codex / Projects/Catbot.md" }).waitFor();
+  await t.page.locator(".notes-reader", { hasText: "codex / 20 Projects/Catbot.md" }).waitFor();
   await t.done();
+
+  // Phone width: tree and note take turns with a back arrow
+  const p = await open({}, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  await p.page.locator(".mobile-nav-btn", { hasText: "More" }).tap();
+  await p.page.locator(".mobile-more-btn", { hasText: "Settings" }).tap();
+  await p.page.locator("[data-panel=memory]").tap();
+  await p.page.locator(".notes-folder[data-folder='20 Projects'] > summary").tap();
+  await p.page.locator(".notes-item[data-note-path='20 Projects/Catbot.md']").tap();
+  await p.page.locator(".notes-reader", { hasText: "codex / 20 Projects/Catbot.md" }).waitFor();
+  assert.equal(await p.page.locator(".notes-tree").isVisible(), false, "tree hides while reading on phone");
+  await p.page.locator(".notes-reader .md-note", { hasText: "Ada" }).tap();
+  await p.page.locator(".notes-reader", { hasText: "codex / 10 People/Ada.md" }).waitFor();
+  await p.page.getByRole("button", { name: "← Back" }).tap();
+  await p.page.locator(".notes-reader", { hasText: "codex / 20 Projects/Catbot.md" }).waitFor();
+  await p.page.locator(".notes-backlink", { hasText: "00 Home" }).tap();
+  await p.page.locator(".notes-reader", { hasText: "codex / 00 Home.md" }).waitFor();
+  await p.page.getByRole("button", { name: "Back to folders" }).tap();
+  await p.page.locator(".notes-tree").waitFor({ state: "visible" });
+  await p.done();
 });
 
 test("a team chat sends, and shows who answers", { skip }, async () => {

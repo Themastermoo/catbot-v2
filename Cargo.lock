@@ -554,6 +554,7 @@ dependencies = [
  "chat-hub",
  "chief",
  "chrono",
+ "codex-starter",
  "comfy-client",
  "command-sandbox",
  "composio-client",
@@ -578,6 +579,7 @@ dependencies = [
  "key-box",
  "keys-port",
  "local-infer",
+ "markdown-browser",
  "mcp-client",
  "memory-index",
  "os-bridge",
@@ -767,6 +769,14 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "codex-starter"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "serde",
+ "tempfile",
+]
 
 [[package]]
 name = "color_quant"
@@ -2798,6 +2808,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ec00bda90c6e645a54506c630c2820cd6b1890cfd2b0a169b50f74b2b8c7c86"
 dependencies = [
  "hashify",
+]
+
+[[package]]
+name = "markdown-browser"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "codex-starter",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

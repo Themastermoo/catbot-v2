@@ -161,9 +161,23 @@ impl SqliteMemoryIndex {
             BankScope::SharedTeam(t) => ("team", Some(t.as_str())),
             BankScope::GlobalReadOnly => ("global", None),
         };
-        let guard = self.ledger.lock().unwrap();
-        // Not "OR REPLACE": that would drop the bank's notes with it.
-        guard.connection().execute(
+        let root_str = root_path.to_string_lossy().to_string();
+        let mut guard = self.ledger.lock().unwrap();
+        let existing_root: Option<String> = guard
+            .connection()
+            .query_row(
+                "SELECT root_path FROM memory_banks WHERE bank_id = ?1",
+                params![bank_id],
+                |r| r.get(0),
+            )
+            .ok();
+        let tx = guard.connection_mut().transaction()?;
+        if existing_root.as_deref().is_some_and(|old| old != root_str) {
+            tx.execute("DELETE FROM memory_files WHERE bank_id = ?1", params![bank_id])?;
+            tx.execute("DELETE FROM memory_fts WHERE bank_id = ?1", params![bank_id])?;
+        }
+        // Not "OR REPLACE": when root_path is unchanged, keep the bank's indexed notes.
+        tx.execute(
             "INSERT INTO memory_banks (bank_id, scope, owner_id, root_path, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(bank_id) DO UPDATE SET scope = excluded.scope, owner_id = excluded.owner_id,
@@ -172,11 +186,37 @@ impl SqliteMemoryIndex {
                 bank_id,
                 scope_kind,
                 owner_id,
-                root_path.to_string_lossy().to_string(),
+                root_str,
                 Utc::now().to_rfc3339()
             ],
         )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Removes a bank and its indexed notes.
+    pub fn unregister_bank(&self, bank_id: &str) -> Result<(), MemoryError> {
+        let mut guard = self.ledger.lock().unwrap();
+        let tx = guard.connection_mut().transaction()?;
+        tx.execute("DELETE FROM memory_files WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM memory_fts WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM memory_banks WHERE bank_id = ?1", params![bank_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns the registered root folder for `bank_id`, if present.
+    pub fn bank_root(&self, bank_id: &str) -> Result<Option<PathBuf>, MemoryError> {
+        let guard = self.ledger.lock().unwrap();
+        let root: Option<String> = guard
+            .connection()
+            .query_row(
+                "SELECT root_path FROM memory_banks WHERE bank_id = ?1",
+                params![bank_id],
+                |r| r.get(0),
+            )
+            .ok();
+        Ok(root.map(PathBuf::from))
     }
 
     /// Every bank and its folder.

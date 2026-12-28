@@ -119,6 +119,8 @@ Only the home door changes teams. Event `teams.changed` `{}` follows each change
 | `GET/PUT /rpc/v1/comfyui` · `GET/PUT /rpc/v1/blender` | Connection, status and bots |
 | `DELETE /rpc/v1/pages/{slug}` | Take a page down |
 | `POST /rpc/v1/memory/reindex` · `GET /rpc/v1/memory/note?bank=&path=` | Index the vaults · read one note |
+| `GET/POST /rpc/v1/settings/codex` · `POST /rpc/v1/settings/codex/open` | Current Codex path and source · switch Codex folder for the next turn · open Codex folder (home door only) |
+| `GET /rpc/v1/notes/vaults` · `/tree?bank=` · `/note?bank=&path=` · `/file?bank=&path=` · `POST /rpc/v1/notes/open-folder` | Read-only Markdown Browser: vaults, folder tree, note with properties/links/backlinks, in-vault pictures · open vault folder (home door only) |
 
 Changing keys, accounts, connections and installs is for the home door only.
 

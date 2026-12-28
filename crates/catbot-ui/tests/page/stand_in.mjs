@@ -358,8 +358,87 @@ export function startStandIn({ port = 0, missing = [], wordDelay = 12, locked = 
   on("GET", "/rpc/v1/pictures", () => ({ pictures: w.pictures }));
   for (const what of ["comfyui", "blender"]) { on("GET", `/rpc/v1/${what}`, () => w[what]); on("PUT", `/rpc/v1/${what}`, (b) => Object.assign(w[what], b)); }
   on("POST", "/rpc/v1/memory/reindex", () => ({ ok: true, notes: 12 }));
-  on("GET", "/rpc/v1/memory/search", (b, p, q) => ({ hits: [{ bank_id: "codex", rel_path: "Projects/Catbot.md", title: "Catbot", summary: "The bot app", snippet: `…${q.get("q")}…` }] }));
+  on("GET", "/rpc/v1/memory/search", (b, p, q) => ({ hits: [{ bank_id: "codex", rel_path: "20 Projects/Catbot.md", title: "Catbot", summary: "The bot app", snippet: `…${q.get("q")}…` }] }));
   on("GET", "/rpc/v1/memory/note", (b, p, q) => (q.get("path").startsWith("Missing") ? fail(404, "No note by that name.") : { bank: q.get("bank"), path: q.get("path"), title: q.get("path"), text: `# ${q.get("path")}\n\nSee [[People/Ada|Ada]] and [[Missing note]].\n\n<b>plain</b>` }));
+
+  // ---- Codex settings & Markdown Browser
+  let codexSettings = { path: "/tmp/catbot-test/VaultCodex", source: "own", source_label: "Catbot made this" };
+  const fakeNotes = {
+    codex: {
+      tree: [
+        { path: "10 People", is_folder: true },
+        { path: "10 People/Ada.md", is_folder: false },
+        { path: "20 Projects", is_folder: true },
+        { path: "20 Projects/Catbot.md", is_folder: false },
+        { path: "00 Home.md", is_folder: false },
+      ],
+      notes: {
+        "00 Home.md": {
+          text: "# Codex Home\n\nSee [[20 Projects/Catbot|Catbot]] and [[Missing note]].\n\n<b>plain</b>",
+          properties: [{ key: "type", value: "home" }, { key: "summary", value: "Front door of the Codex." }],
+          links: [{ target: "20 Projects/Catbot", resolved: "20 Projects/Catbot.md" }, { target: "Missing note", resolved: null }],
+          images: [],
+          backlinks: ["20 Projects/Catbot.md"],
+        },
+        "20 Projects/Catbot.md": {
+          text: "# Catbot\n\nBuilt with [[10 People/Ada|Ada]]. Back to [[00 Home|Home]].\n\n<b>plain</b>",
+          properties: [{ key: "type", value: "project" }, { key: "summary", value: "The bot app." }],
+          links: [{ target: "10 People/Ada", resolved: "10 People/Ada.md" }, { target: "00 Home", resolved: "00 Home.md" }],
+          images: [],
+          backlinks: ["00 Home.md"],
+        },
+        "10 People/Ada.md": {
+          text: "# Ada\n\nWorks on [[20 Projects/Catbot|Catbot]].\n\n<b>plain</b>",
+          properties: [{ key: "type", value: "person" }],
+          links: [{ target: "20 Projects/Catbot", resolved: "20 Projects/Catbot.md" }],
+          images: [],
+          backlinks: ["20 Projects/Catbot.md"],
+        },
+      },
+    },
+    "catbot-memory": {
+      tree: [{ path: "Home.md", is_folder: false }],
+      notes: {
+        "Home.md": {
+          text: "# Memory\n\nSee [[Codex/00 Home|Codex Home]].",
+          properties: [{ key: "type", value: "home" }],
+          links: [{ target: "Codex/00 Home", resolved: "Codex/00 Home.md" }],
+          images: [],
+          backlinks: [],
+        },
+      },
+    },
+  };
+  on("GET", "/rpc/v1/settings/codex", () => codexSettings);
+  on("POST", "/rpc/v1/settings/codex", (b) => {
+    if (!b.path) return fail(400, "Choose a folder path.");
+    codexSettings = { path: b.path, source: "saved", source_label: "Chosen in Settings" };
+    return { ok: true, ...codexSettings };
+  });
+  on("POST", "/rpc/v1/settings/codex/open", () => ({ ok: true, path: codexSettings.path }));
+  on("POST", "/rpc/v1/notes/open-folder", (b) => ({ ok: true, bank: b.bank, path: codexSettings.path }));
+  on("GET", "/rpc/v1/notes/vaults", () => ({
+    vaults: [
+      { bank: "codex", name: "Codex", path: codexSettings.path },
+      { bank: "catbot-memory", name: "Memory", path: "/tmp/catbot-test/memory" },
+    ],
+  }));
+  on("GET", "/rpc/v1/notes/tree", (b, p, q) => {
+    const bank = q.get("bank");
+    if (!fakeNotes[bank]) return fail(404, "No such vault.");
+    return { bank, entries: fakeNotes[bank].tree };
+  });
+  on("GET", "/rpc/v1/notes/note", (b, p, q) => {
+    let bank = q.get("bank");
+    let notePath = q.get("path");
+    if (bank === "catbot-memory" && notePath.startsWith("Codex/")) {
+      bank = "codex";
+      notePath = notePath.slice("Codex/".length);
+    }
+    const found = fakeNotes[bank]?.notes[notePath];
+    if (!found) return fail(404, "There is no such note.");
+    return { bank, path: notePath, ...found };
+  });
 
   // ---- The tests' own handles
   on("POST", "/__test/ask", (b) => { ask({ turn_id: randomUUID(), thread_id: b.thread_id || w.main.thread_id, bot_id: b.bot_id || "codemonkey" }, b); return { ok: true }; });

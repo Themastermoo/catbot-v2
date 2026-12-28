@@ -2,7 +2,7 @@
 //! settings (`chat-hub`) to the bricks that keep the rules.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use chat_hub::{BotProfile, BotTeam, SqliteChatHub};
 use memory_index::map::{Depth, map_section};
@@ -15,7 +15,7 @@ use workspace_tools::{BotFolders, Folders};
 
 /// Folders in Catbot's own home that a bot may meet. The rest (keys, the database) is hidden even
 /// from a bot whose folder holds all of it.
-const NOT_SECRET: &[&str] = &["bots", "memory", "assets", "pages"];
+const NOT_SECRET: &[&str] = &["bots", "memory", "assets", "pages", "VaultCodex"];
 
 pub struct BotAccess {
     pub hub: Arc<SqliteChatHub>,
@@ -23,7 +23,7 @@ pub struct BotAccess {
     pub home: PathBuf,
     /// Catbot's own address, as a command would name it.
     pub own_door: String,
-    pub codex: Option<PathBuf>,
+    pub codex: RwLock<Option<PathBuf>>,
     pub vault: Option<PathBuf>,
 }
 
@@ -32,8 +32,16 @@ fn owner(bot: &BotProfile) -> NoteOwner {
 }
 
 impl BotAccess {
-    fn codex_for(&self, bot: &BotProfile) -> Option<&Path> {
-        self.codex.as_deref().filter(|c| bot.codex_access && c.is_dir())
+    pub fn codex_path(&self) -> Option<PathBuf> {
+        self.codex.read().unwrap().clone()
+    }
+
+    pub fn set_codex(&self, next: Option<PathBuf>) {
+        *self.codex.write().unwrap() = next;
+    }
+
+    fn codex_for(&self, bot: &BotProfile) -> Option<PathBuf> {
+        self.codex_path().filter(|c| bot.codex_access && c.is_dir())
     }
 
     fn vault(&self) -> Option<&Path> {
@@ -72,7 +80,7 @@ impl BotAccess {
     pub fn folders_of(&self, bot: &BotProfile, ctx: &ToolContext) -> Folders {
         let mut roots = vec![ctx.workspace_dir.clone()];
         roots.extend(self.vault().map(Path::to_path_buf));
-        roots.extend(self.codex_for(bot).map(Path::to_path_buf));
+        roots.extend(self.codex_for(bot));
         let mut read_only = Vec::new();
         for extra in &bot.extra_folders {
             if extra.mode.eq_ignore_ascii_case("write") { roots.push(extra.path.clone()) } else { read_only.push(extra.path.clone()) }
@@ -87,8 +95,8 @@ impl BotAccess {
             let my_teams: Vec<String> = self.team_of(bot).into_iter().map(|t| t.name).collect();
             hidden.extend(vault::hidden_from(vault, &vault::note_name(&bot.name), &my_teams));
         }
-        if let Some(codex) = self.codex.as_ref().filter(|c| !bot.codex_access && !ctx.workspace_dir.starts_with(c)) {
-            hidden.push(codex.clone());
+        if let Some(codex) = self.codex_path().filter(|c| !bot.codex_access && !ctx.workspace_dir.starts_with(c)) {
+            hidden.push(codex);
         }
         if let Ok(entries) = std::fs::read_dir(&self.home) {
             hidden.extend(entries.flatten().filter(|e| !NOT_SECRET.iter().any(|n| e.file_name() == *n)).map(|e| e.path()));
@@ -163,7 +171,7 @@ impl BotAccess {
             text.push_str(&parts.join(" "));
         }
         let codex = self.codex_for(bot);
-        if let Some(codex) = codex {
+        if let Some(ref codex) = codex {
             text.push_str(&format!(
                 "\n\nCodex, the shared memory of all the person's bots, is an Obsidian vault of Markdown notes at {}. When a question is \
                  about the person, their projects or earlier decisions, look there: the map below says what's where, so open only the \

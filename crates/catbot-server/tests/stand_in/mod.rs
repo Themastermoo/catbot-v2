@@ -108,6 +108,7 @@ impl Home {
             listen_addr: addr,
             codex_vault: Some(tmp.path().join("codex")),
             memory_vault: Some(tmp.path().join("vault")),
+            codex_env: None,
         };
         let host = AssembledHost::boot(config, in_memory, Some(vec![])).unwrap();
         let ollama = Ollama::default();

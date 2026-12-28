@@ -32,6 +32,8 @@ members = [
     "bricks/connector-host",
     "bricks/project-port",
     "bricks/project-hub",
+    "bricks/codex-starter",
+    "bricks/markdown-browser",
     "bricks/memory-index",
     "bricks/stage-port",
     "bricks/voice-port",
@@ -132,6 +134,8 @@ asset-bus = { path = "bricks/asset-bus" }
 connector-host = { path = "bricks/connector-host" }
 project-port = { path = "bricks/project-port" }
 project-hub = { path = "bricks/project-hub" }
+codex-starter = { path = "bricks/codex-starter" }
+markdown-browser = { path = "bricks/markdown-browser" }
 memory-index = { path = "bricks/memory-index" }
 stage-port = { path = "bricks/stage-port" }
 voice-port = { path = "bricks/voice-port" }

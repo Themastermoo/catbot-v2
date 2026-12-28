@@ -99,10 +99,68 @@ fn link_codex(dir: &Path, codex: &Path) -> bool {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(codex, &link);
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_dir(codex, &link);
+    let made = link_codex_windows(codex, &link);
     #[cfg(not(any(unix, windows)))]
     let made: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
     made.is_ok()
+}
+
+/// On Windows, try a directory symlink first; if Developer Mode / privilege is absent,
+/// fall back to an NTFS directory junction (`cmd /C mklink /J`).
+#[cfg(windows)]
+fn link_codex_windows(codex: &Path, link: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if std::os::windows::fs::symlink_dir(codex, link).is_ok() {
+        return Ok(());
+    }
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(codex)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("mklink /J exited with {status}")))
+    }
+}
+
+/// Updates `dir/Codex` when the user chooses a different Codex folder at runtime (`REQ-CXS-042`).
+/// Replaces only an existing symlink/junction (never deletes a real directory).
+pub fn relink_codex(dir: &Path, codex: Option<&Path>) -> bool {
+    let link = dir.join(CODEX_LINK);
+    if let Ok(meta) = link.symlink_metadata() {
+        #[cfg(unix)]
+        let is_link = meta.file_type().is_symlink();
+        #[cfg(windows)]
+        let is_link = {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        };
+        #[cfg(not(any(unix, windows)))]
+        let is_link = false;
+
+        if is_link {
+            #[cfg(unix)]
+            let _ = std::fs::remove_file(&link);
+            #[cfg(windows)]
+            let _ = std::fs::remove_dir(&link);
+        } else {
+            clear_cache();
+            return link.is_dir();
+        }
+    }
+    clear_cache();
+    match codex {
+        Some(target) => link_codex(dir, target),
+        None => false,
+    }
 }
 
 /// Whether the vault leads into the Codex.

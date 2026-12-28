@@ -4,7 +4,7 @@
 //! migrations in dependency order, and starts bricks cleanly before any network door opens.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use agent_team::SqliteAgentTeam;
 use approval_desk::ApprovalDesk;
@@ -14,8 +14,10 @@ use approval_port::ApprovalPort;
 use asset_bus::AssetBusPort;
 use catbot_foundation::{Brick, BrickManifest, EventBus, Foundation, FoundationError, FoundationEvent, HostConfig};
 use chat_hub::{RunnerLinks, RunnerSettings, SqliteChatHub, TurnRunner, TurnRunnerHandle};
+use codex_starter::{CodexChoice, CodexSource, CodexStarterPort, ResolveInputs, SavedCodex, StarterCodex};
 use computer_drive::ComputerDriveCoordinator;
 use connector_host::ConnectorHost;
+use crew_port::{News, NewsKind, NewsPort};
 use drive_targets::{
     DockerSandboxConfig, DockerVirtualDesktopTarget, DriveFrameBuffer, KdeWaylandLiveTarget,
 };
@@ -55,6 +57,18 @@ use crate::tool_wiring::{Around, ToolBricks, pictures::ClaudeOnce};
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
 const BOARD_LAYOUT_SETTING_KEY: &str = "ui.board_layout_2d";
 const CHIEF_BOT_SETTING_KEY: &str = "ui.chief_bot_id";
+const CODEX_PATH_SETTING_KEY: &str = "codex.path";
+const CODEX_SOURCE_SETTING_KEY: &str = "codex.source";
+const CODEX_NOTICE_SETTING_KEY: &str = "codex.notice_key";
+const CODEX_PROBLEM_INBOX_KEY: &str = "codex:problem";
+
+/// Current Codex location, source, and any startup warning logged during boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexState {
+    pub path: Option<PathBuf>,
+    pub source: CodexSource,
+    pub startup_log: Option<String>,
+}
 
 struct LedgerBrick;
 impl Brick for LedgerBrick {
@@ -569,6 +583,7 @@ pub struct AssembledHost {
     pub projects_dir: PathBuf,
     pub layout: Mutex<WorkspaceLayout>,
     pub chief_bot_id: Arc<Mutex<Option<String>>>,
+    pub codex_state: RwLock<CodexState>,
 }
 
 impl AssembledHost {
@@ -577,6 +592,21 @@ impl AssembledHost {
         config: HostConfig,
         in_memory: bool,
         gpus_override: Option<Vec<GpuDevice>>,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        Self::boot_with_codex_starter(
+            config,
+            in_memory,
+            gpus_override,
+            Some(Arc::new(StarterCodex)),
+        )
+    }
+
+    /// Boots Catbot V2 with an injectable `codex-starter` brick (or `None` to run without it).
+    pub fn boot_with_codex_starter(
+        config: HostConfig,
+        in_memory: bool,
+        gpus_override: Option<Vec<GpuDevice>>,
+        codex_starter: Option<Arc<dyn CodexStarterPort>>,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let mut foundation = Foundation::new(config.clone())?;
 
@@ -599,16 +629,144 @@ impl AssembledHost {
             Arc::clone(&approval_port),
         )?);
 
+        // Resolve Codex via `codex-starter` before registering banks and preparing the memory vault.
+        let saved_codex = {
+            let guard = ledger.lock().unwrap();
+            let saved_path = guard
+                .get_setting(CODEX_PATH_SETTING_KEY)
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty());
+            let saved_source = guard
+                .get_setting(CODEX_SOURCE_SETTING_KEY)
+                .ok()
+                .flatten()
+                .and_then(|s| CodexSource::from_str_opt(&s));
+            saved_path
+                .zip(saved_source)
+                .map(|(p, source)| SavedCodex {
+                    path: PathBuf::from(p),
+                    source,
+                })
+        };
+
+        let choice = match codex_starter.as_ref() {
+            Some(starter) => starter.resolve(&ResolveInputs {
+                env_codex: config.codex_env.clone(),
+                saved: saved_codex.clone(),
+                default_codex_dir: config.codex_vault.clone(),
+                home_dir: config.home_dir.clone(),
+            }),
+            None => CodexChoice {
+                path: None,
+                source: CodexSource::None,
+                missing_saved: None,
+            },
+        };
+
+        let mut codex_path: Option<PathBuf> = None;
+        let mut codex_source = choice.source;
+        let mut codex_startup_log: Option<String> = None;
+        let mut codex_problem: Option<(String, String, String)> = None;
+
+        match choice.source {
+            CodexSource::Own => {
+                if let (Some(starter), Some(dir)) = (codex_starter.as_ref(), choice.path.as_ref()) {
+                    match starter.prepare(dir) {
+                        Ok(_) => {
+                            codex_path = Some(dir.clone());
+                            if saved_codex.is_none() {
+                                let mut guard = ledger.lock().unwrap();
+                                let _ = guard.set_setting(
+                                    CODEX_PATH_SETTING_KEY,
+                                    &dir.to_string_lossy(),
+                                );
+                                let _ = guard.set_setting(
+                                    CODEX_SOURCE_SETTING_KEY,
+                                    CodexSource::Own.as_str(),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            codex_source = CodexSource::None;
+                            let msg = format!(
+                                "catbot: could not make starter Codex at {}: {err}",
+                                dir.display()
+                            );
+                            eprintln!("{msg}");
+                            codex_startup_log = Some(msg);
+                            codex_problem = Some((
+                                format!("prepare_failed:{}", dir.display()),
+                                "Could not create starter Codex".into(),
+                                format!(
+                                    "Catbot could not create its starter Codex at {}: {err}. Catbot started without a Codex.",
+                                    dir.display()
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    codex_source = CodexSource::None;
+                }
+            }
+            CodexSource::Found => {
+                if let Some(dir) = choice.path {
+                    codex_path = Some(dir.clone());
+                    if saved_codex.is_none() {
+                        let mut guard = ledger.lock().unwrap();
+                        let _ = guard.set_setting(CODEX_PATH_SETTING_KEY, &dir.to_string_lossy());
+                        let _ = guard.set_setting(
+                            CODEX_SOURCE_SETTING_KEY,
+                            CodexSource::Found.as_str(),
+                        );
+                    }
+                }
+            }
+            CodexSource::Saved | CodexSource::Env => {
+                codex_path = choice.path;
+            }
+            CodexSource::Off => {
+                codex_path = None;
+            }
+            CodexSource::None => {
+                codex_path = None;
+                if let Some(missing) = choice.missing_saved {
+                    let msg = format!(
+                        "catbot: saved Codex folder not found at {}",
+                        missing.display()
+                    );
+                    eprintln!("{msg}");
+                    codex_startup_log = Some(msg);
+                    codex_problem = Some((
+                        format!("missing:{}", missing.display()),
+                        "Saved Codex folder not found".into(),
+                        format!(
+                            "Catbot could not find your saved Codex folder at {}. Catbot started without a Codex. Choose another folder in Settings if you moved it.",
+                            missing.display()
+                        ),
+                    ));
+                }
+            }
+        }
+
         // Register read-only Markdown vaults if configured and present on disk.
-        if let Some(ref codex) = config.codex_vault
-            && codex.exists()
+        if let Some(ref codex) = codex_path
+            && codex.is_dir()
         {
-            let _ = memory_index.register_bank("codex", &BankScope::GlobalReadOnly, codex);
+            let _ = memory_index.register_bank(memory_index::CODEX_BANK, &BankScope::GlobalReadOnly, codex);
+        } else {
+            let _ = memory_index.unregister_bank(memory_index::CODEX_BANK);
         }
         // The bots' memory vault: the person's, or one in Catbot's own folder.
         let memory_vault = config.memory_vault.clone().unwrap_or_else(|| config.home_dir.join("memory"));
-        let memory_vault = memory_index::vault::prepare(&memory_vault, config.codex_vault.as_deref()).is_ok().then_some(memory_vault);
+        let memory_vault = memory_index::vault::prepare(&memory_vault, codex_path.as_deref()).is_ok().then_some(memory_vault);
         if let Some(ref mem) = memory_vault {
+            if let Some(ref codex) = codex_path
+                && codex.is_dir()
+                && mem.join(memory_index::vault::CODEX_LINK).read_link().ok().as_deref() != Some(codex.as_path())
+            {
+                let _ = memory_index::vault::relink_codex(mem, Some(codex));
+            }
             let _ = memory_index.register_bank(memory_index::VAULT_BANK, &BankScope::GlobalReadOnly, mem);
         }
 
@@ -767,6 +925,40 @@ impl AssembledHost {
             engine_hub: Arc::clone(&engine_hub),
             chief_bot_id: Arc::clone(&chief_bot_id),
         }));
+        // Tell the user once via Inbox if a user Codex went missing or starter creation failed.
+        // Normal starter Codex creation posts no message and no Inbox item (REQ-CXS-016).
+        if let Some((notice_key, title, body)) = codex_problem {
+            let already = ledger
+                .lock()
+                .unwrap()
+                .get_setting(CODEX_NOTICE_SETTING_KEY)
+                .ok()
+                .flatten();
+            if already.as_deref() != Some(notice_key.as_str()) {
+                if let Some(inbox) = team.inbox.as_ref() {
+                    inbox.tell(News {
+                        kind: NewsKind::NeedsFixing,
+                        title,
+                        body,
+                        bot_id: None,
+                        thread_id: None,
+                        key: Some(CODEX_PROBLEM_INBOX_KEY.into()),
+                    });
+                }
+                let _ = ledger
+                    .lock()
+                    .unwrap()
+                    .set_setting(CODEX_NOTICE_SETTING_KEY, &notice_key);
+            }
+        } else {
+            if let Some(inbox) = team.inbox.as_ref() {
+                inbox.settle(CODEX_PROBLEM_INBOX_KEY);
+            }
+            let _ = ledger
+                .lock()
+                .unwrap()
+                .set_setting(CODEX_NOTICE_SETTING_KEY, "");
+        }
         let home_dir = config.home_dir.clone();
 
         // Chat: questions, tools and turns.
@@ -785,7 +977,7 @@ impl AssembledHost {
             projects: project_hub.clone(),
             home: config.home_dir.clone(),
             own_door: own_door.clone(),
-            codex: config.codex_vault.clone(),
+            codex: RwLock::new(codex_path.clone()),
             vault: memory_vault,
         });
         struct SandboxAdapter(Arc<command_sandbox::SqliteCommandSandbox>);
@@ -933,7 +1125,25 @@ impl AssembledHost {
             provides: &[update_manager::CONTRACT],
             requires: &[],
         }))?;
+        if codex_starter.is_some() {
+            foundation.registry.register(Arc::new(PlainBrick {
+                id: "codex-starter",
+                provides: &[codex_starter::CONTRACT],
+                requires: &[],
+            }))?;
+        }
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "markdown-browser",
+            provides: &[markdown_browser::CONTRACT],
+            requires: &[],
+        }))?;
         foundation.boot()?;
+
+        let codex_state = RwLock::new(CodexState {
+            path: codex_path,
+            source: codex_source,
+            startup_log: codex_startup_log,
+        });
 
         Ok(Arc::new(Self {
             foundation: Mutex::new(foundation),
@@ -981,7 +1191,73 @@ impl AssembledHost {
             projects_dir,
             layout: Mutex::new(layout),
             chief_bot_id,
+            codex_state,
         }))
+    }
+
+    pub fn codex_status(&self) -> CodexState {
+        self.codex_state.read().unwrap().clone()
+    }
+
+    /// Saves a user-chosen Codex folder and switches to it without restart (`REQ-CXS-042`).
+    /// Does not move, delete, or write into the old or new folder.
+    pub fn set_codex_folder(&self, raw_path: PathBuf) -> Result<CodexState, String> {
+        let trimmed = raw_path.to_string_lossy().trim().to_string();
+        if trimmed.is_empty() {
+            return Err("Choose a folder path.".into());
+        }
+        let next = PathBuf::from(trimmed);
+        if !next.is_absolute() {
+            return Err("Choose a full folder path.".into());
+        }
+        if !next.is_dir() {
+            return Err(format!("Folder does not exist: {}", next.display()));
+        }
+        let next = next.canonicalize().unwrap_or(next);
+
+        {
+            let mut guard = self.ledger.lock().unwrap();
+            guard
+                .set_setting(CODEX_PATH_SETTING_KEY, &next.to_string_lossy())
+                .map_err(|e| format!("Could not save Codex path: {e}"))?;
+            guard
+                .set_setting(CODEX_SOURCE_SETTING_KEY, CodexSource::Saved.as_str())
+                .map_err(|e| format!("Could not save Codex source: {e}"))?;
+            let _ = guard.set_setting(CODEX_NOTICE_SETTING_KEY, "");
+        }
+
+        self.memory_index
+            .register_bank(memory_index::CODEX_BANK, &BankScope::GlobalReadOnly, &next)
+            .map_err(|e| format!("Could not register Codex vault: {e}"))?;
+        let _ = self.memory_index.refresh(memory_index::CODEX_BANK, &next);
+
+        if let Some(ref vault) = self.bot_access.vault {
+            let _ = memory_index::vault::relink_codex(vault, Some(&next));
+        } else {
+            memory_index::map::clear_cache();
+        }
+        self.bot_access.set_codex(Some(next.clone()));
+
+        if let Some(inbox) = self.team.inbox.as_ref() {
+            inbox.settle(CODEX_PROBLEM_INBOX_KEY);
+        }
+
+        let updated = CodexState {
+            path: Some(next.clone()),
+            source: CodexSource::Saved,
+            startup_log: None,
+        };
+        *self.codex_state.write().unwrap() = updated.clone();
+        self.publish(
+            "codex.changed",
+            "codex-starter",
+            serde_json::json!({
+                "path": next,
+                "source": CodexSource::Saved.as_str(),
+                "source_label": CodexSource::Saved.label(),
+            }),
+        );
+        Ok(updated)
     }
 
     pub fn save_layout(&self, layout: WorkspaceLayout) -> Result<(), String> {

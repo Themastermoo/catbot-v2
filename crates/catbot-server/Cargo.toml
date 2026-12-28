@@ -36,6 +36,8 @@ futures-util = { workspace = true }
 gpu-lease = { workspace = true }
 infer-port = { workspace = true }
 local-infer = { workspace = true }
+codex-starter = { workspace = true }
+markdown-browser = { workspace = true }
 memory-index = { workspace = true }
 os-bridge = { workspace = true }
 project-hub = { workspace = true }
