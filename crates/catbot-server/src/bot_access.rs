@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chat_hub::{BotProfile, SqliteChatHub};
+use chat_hub::{BotProfile, BotTeam, SqliteChatHub};
 use memory_index::map::{Depth, map_section};
 use memory_index::vault::{self, NoteOwner};
 use memory_index::{CODEX_BANK, MemoryAccess, MemoryReaders};
@@ -40,6 +40,24 @@ impl BotAccess {
         self.vault.as_deref().filter(|v| v.is_dir())
     }
 
+    fn team_of(&self, bot: &BotProfile) -> Option<BotTeam> {
+        let id = bot.team_id.as_deref()?;
+        self.hub.list_teams().ok()?.into_iter().find(|t| t.team_id == id)
+    }
+
+    /// Ensures `Departments/<team>.md` exists in the memory vault and returns its relative path.
+    pub fn ensure_team_note(&self, team_name: &str, instructions: &str) -> Result<String, String> {
+        let dir = self.vault().ok_or_else(|| "No memory vault is set up.".to_string())?;
+        vault::ensure_team_note(dir, team_name, instructions).map_err(|e| format!("Could not prepare team note: {e}"))
+    }
+
+    /// Moves `Departments/<old>.md` to `Departments/<new>.md` when a team is renamed.
+    pub fn team_renamed(&self, old_name: &str, new_name: &str) {
+        if let Some(dir) = self.vault().filter(|_| old_name != new_name) {
+            let _ = vault::rename_team_note(dir, old_name, new_name);
+        }
+    }
+
     fn projects_of(&self, bot: &BotProfile) -> (Vec<ProjectRecord>, Vec<ProjectRecord>) {
         let teams: Vec<String> = bot.team_id.clone().into_iter().collect();
         let all = self.projects.list_projects().unwrap_or_default();
@@ -66,7 +84,8 @@ impl BotAccess {
 
         let mut hidden = Vec::new();
         if let Some(vault) = self.vault() {
-            hidden.extend(vault::hidden_from(vault, &vault::note_name(&bot.name)));
+            let my_teams: Vec<String> = self.team_of(bot).into_iter().map(|t| t.name).collect();
+            hidden.extend(vault::hidden_from(vault, &vault::note_name(&bot.name), &my_teams));
         }
         if let Some(codex) = self.codex.as_ref().filter(|c| !bot.codex_access && !ctx.workspace_dir.starts_with(c)) {
             hidden.push(codex.clone());
@@ -108,9 +127,40 @@ impl BotAccess {
         if !projects.is_empty() {
             text.push_str(&format!("\n\nYour projects: {}.", projects.join("; ")));
         }
-        let team = bot.team_id.as_ref().and_then(|id| self.hub.list_teams().ok()?.into_iter().find(|t| t.team_id == *id));
-        if let Some(team) = team.filter(|t| !t.instructions.trim().is_empty()) {
-            text.push_str(&format!("\n\nYour team, {}: {}", team.name, team.instructions.trim()));
+        let team = self.team_of(bot);
+        if let Some(team) = &team {
+            let names: std::collections::HashMap<String, String> = self
+                .hub
+                .list_bots()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|b| (b.bot_id, b.name))
+                .collect();
+            let who = |id: &str| match names.get(id) {
+                Some(name) if !name.is_empty() => format!("{name} (@{id})"),
+                _ => format!("@{id}"),
+            };
+            let mut parts = vec![format!("Your team: {}.", team.name)];
+            if let Some(chief_id) = team.chief_bot_id.as_deref() {
+                if chief_id == bot.bot_id {
+                    parts.push("You lead this team.".into());
+                } else {
+                    parts.push(format!("Lead: {}.", who(chief_id)));
+                }
+            }
+            let peers: Vec<String> = team.members.iter().filter(|m| m.as_str() != bot.bot_id).map(|m| who(m)).collect();
+            if !peers.is_empty() {
+                parts.push(format!("Teammates: {}.", peers.join(", ")));
+            }
+            if let Some(dir) = self.vault() {
+                let _ = vault::ensure_team_note(dir, &team.name, &team.instructions);
+                parts.push(format!("Shared note: {}.", vault::team_note(&team.name)));
+            }
+            if !team.instructions.trim().is_empty() {
+                parts.push(format!("Instructions: {}", team.instructions.trim()));
+            }
+            text.push_str("\n\n");
+            text.push_str(&parts.join(" "));
         }
         let codex = self.codex_for(bot);
         if let Some(codex) = codex {
@@ -123,14 +173,14 @@ impl BotAccess {
                  vault's AGENTS.md if it has one, and follow it.",
                 codex.display()
             ));
-            text.push_str(&map_section("Codex", codex, depth, None));
+            text.push_str(&map_section("Codex", codex, depth, None, &[]));
         }
         if let Some(dir) = self.vault() {
             let me = owner(bot);
             let _ = vault::ensure_bot_note(dir, &me);
-            text.push_str(&vault::prompt(dir, &me, codex.is_some() && vault::has_codex(dir), depth));
+            text.push_str(&vault::prompt(dir, &me, team.as_ref().map(|t| t.name.as_str()), codex.is_some() && vault::has_codex(dir), depth));
             if whole {
-                text.push_str("\nYour own note and journal are private to you. Read and write them with Catbot's tools (read_file, write_file, edit_file), not your own.");
+                text.push_str("\nYour own note, journal, and team note are private. Read and write them with Catbot's tools (read_file, write_file, edit_file), not your own.");
             }
         }
         text
@@ -157,6 +207,13 @@ impl MemoryReaders for BotAccess {
         if !bot.codex_access {
             denied.push(CODEX_BANK.into());
         }
-        Some(MemoryAccess { bot_id: bot.bot_id, note_name: vault::note_name(&bot.name), teams: bot.team_id.into_iter().collect(), denied_banks: denied })
+        let team_notes: Vec<String> = self.team_of(&bot).into_iter().map(|t| t.name).collect();
+        Some(MemoryAccess {
+            bot_id: bot.bot_id,
+            note_name: vault::note_name(&bot.name),
+            teams: bot.team_id.into_iter().collect(),
+            team_notes,
+            denied_banks: denied,
+        })
     }
 }

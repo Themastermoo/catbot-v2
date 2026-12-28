@@ -6,6 +6,7 @@ import { post, put, del, id, hasDeviceKey } from "./api.js";
 import { IDENTITY_COLORS } from "./mascots.js";
 import { openDialog, openMenu, attempt, confirmDialog, toast } from "./dialogs.js";
 import { showBotSettings } from "./panels/bot_settings.js";
+import { openPanel } from "./panels/window.js";
 
 const teamById = (key) => state.teams.find((t) => t.team_id === key) || null;
 const say = (what, detail) => document.dispatchEvent(new CustomEvent(what, { detail }));
@@ -96,12 +97,18 @@ async function deleteTeam(teamId) {
   load("projects");
 }
 
+async function openTeamNote(teamId) {
+  const note = await attempt(() => post(`/rpc/v1/teams/${id(teamId)}/note`), { failed: "Could not open team note" });
+  if (note?.path) openPanel("memory", { bank: note.bank || "catbot-memory", path: note.path });
+}
+
 export function openTeamMenu(at, teamId) {
   const team = teamById(teamId);
   if (!team) return;
   const place = state.teams.indexOf(team);
   openMenu(at, [
     { label: "Open team chat", run: () => say("catbot:open-team", teamId) },
+    { label: "Team note", run: () => openTeamNote(teamId) },
     { label: "Name, chief and instructions…", run: () => openTeamSettings(team) }, null,
     { label: "Move up", disabled: place === 0, run: () => shift(teamId, -1) },
     { label: "Move down", disabled: place === state.teams.length - 1, run: () => shift(teamId, 1) }, null,

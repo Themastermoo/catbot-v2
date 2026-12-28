@@ -1073,6 +1073,7 @@ impl AssembledHost {
             bot_id: bot_id.into(),
             note_name: bot_id.into(),
             teams: Vec::new(),
+            team_notes: Vec::new(),
             denied_banks: vec![memory_index::CODEX_BANK.into()],
         })
     }

@@ -78,14 +78,17 @@ pub struct MemoryAccess {
     pub bot_id: String,
     /// The bot's name as its notes are named ([`vault::note_name`]).
     pub note_name: String,
+    /// Team IDs the bot belongs to (for `SharedTeam` bank scopes).
     pub teams: Vec<String>,
+    /// Team display/note names the bot belongs to (for `Departments/<team>.md` in [`VAULT_BANK`]).
+    pub team_notes: Vec<String>,
     /// Banks this bot has no access to (the Codex, a project that is not its own).
     pub denied_banks: Vec<String>,
 }
 
 impl MemoryAccess {
     fn may_read(&self, bank_id: &str, rel_path: &str) -> bool {
-        bank_id != VAULT_BANK || !vault::belongs_to_another(rel_path, &self.note_name)
+        bank_id != VAULT_BANK || !vault::belongs_to_another_for(rel_path, &self.note_name, &self.team_notes)
     }
 }
 
@@ -286,7 +289,17 @@ impl SqliteMemoryIndex {
 
     /// Searches the banks the bot may read, by its id and teams alone.
     pub fn query_for_bot(&self, bot_id: &str, bot_teams: &[String], query: &str, limit: usize) -> Result<Vec<MemoryHit>, MemoryError> {
-        self.search(&MemoryAccess { bot_id: bot_id.into(), note_name: bot_id.into(), teams: bot_teams.to_vec(), denied_banks: Vec::new() }, query, limit)
+        self.search(
+            &MemoryAccess {
+                bot_id: bot_id.into(),
+                note_name: bot_id.into(),
+                teams: bot_teams.to_vec(),
+                team_notes: bot_teams.to_vec(),
+                denied_banks: Vec::new(),
+            },
+            query,
+            limit,
+        )
     }
 
     /// Searches the banks the bot may read, without other bots' own notes.
@@ -557,5 +570,30 @@ mod tests {
         }
         assert!(idx.read_note(None, VAULT_BANK, "Bots/Mia.md").is_ok(), "the person reads all notes");
         assert!(idx.read_note(None, VAULT_BANK, "../out.md").is_err());
+    }
+
+    #[test]
+    fn memory_search_and_read_isolate_department_notes_by_team() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        vault::prepare(&vault, None).unwrap();
+        vault::ensure_team_note(&vault, "Art Team", "Secret sapphire pigment.").unwrap();
+        vault::ensure_team_note(&vault, "Ops", "Secret sapphire deploy key.").unwrap();
+
+        let idx = SqliteMemoryIndex::new(Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()))).unwrap();
+        idx.register_bank(VAULT_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+        idx.refresh_all().unwrap();
+
+        let art_bot = MemoryAccess { bot_id: "palette".into(), note_name: "Palette".into(), teams: vec!["art-team".into()], team_notes: vec!["Art Team".into()], denied_banks: vec![] };
+        let solo_bot = MemoryAccess { bot_id: "scout".into(), note_name: "Scout".into(), ..Default::default() };
+
+        let art_hits: Vec<String> = idx.search(&art_bot, "sapphire", 10).unwrap().into_iter().map(|h| h.rel_path).collect();
+        assert_eq!(art_hits, ["Departments/Art Team.md"]);
+        assert!(idx.read_note(Some(&art_bot), VAULT_BANK, "Departments/Art Team.md").is_ok());
+        assert!(idx.read_note(Some(&art_bot), VAULT_BANK, "Departments/Ops.md").is_err());
+
+        assert!(idx.search(&solo_bot, "sapphire", 10).unwrap().is_empty());
+        assert!(idx.read_note(Some(&solo_bot), VAULT_BANK, "Departments/Art Team.md").is_err());
+        assert!(idx.read_note(None, VAULT_BANK, "Departments/Ops.md").is_ok(), "the person reads any team note");
     }
 }

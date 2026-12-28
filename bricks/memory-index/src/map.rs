@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::vault::belongs_to_another;
+use crate::vault::{belongs_to_another_for, note_name};
 
 /// How much of a vault a map shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,19 +39,28 @@ const MOST_NOTES: usize = 20_000;
 /// How much of a note's start is read for its summary.
 const HEAD_BYTES: u64 = 4096;
 
-type Kept = HashMap<(PathBuf, Depth, String), (Instant, String)>;
+type Kept = HashMap<(PathBuf, Depth, String, Vec<String>), (Instant, String)>;
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 
+/// Drops cached vault maps (e.g. after creating or renaming a note).
+pub fn clear_cache() {
+    if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        kept.clear();
+    }
+}
+
 /// The map of the vault at `root`, from the last minute's if there is one. Empty when the vault
-/// has no notes. With `me`, a bot's note name, the other bots' own notes are left out.
-pub fn map(root: &Path, depth: Depth, me: Option<&str>) -> String {
-    let key = (root.to_path_buf(), depth, me.unwrap_or_default().to_string());
+/// has no notes. With `me`, a bot's note name, other bots' and other teams' notes are left out.
+pub fn map(root: &Path, depth: Depth, me: Option<&str>, my_teams: &[String]) -> String {
+    let mut teams: Vec<String> = my_teams.iter().map(|t| note_name(t).to_lowercase()).collect();
+    teams.sort();
+    let key = (root.to_path_buf(), depth, me.unwrap_or_default().to_string(), teams);
     if let Some((when, text)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&key)
         && when.elapsed() < KEEP
     {
         return text.clone();
     }
-    let text = make(root, depth, me);
+    let text = make(root, depth, me, my_teams);
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, (Instant::now(), text.clone()));
     text
 }
@@ -62,10 +71,10 @@ struct Note {
     summary: Option<String>,
 }
 
-fn make(root: &Path, depth: Depth, me: Option<&str>) -> String {
+fn make(root: &Path, depth: Depth, me: Option<&str>, my_teams: &[String]) -> String {
     let mut notes = notes(root, depth == Depth::Notes);
     if let Some(me) = me {
-        notes.retain(|n| !belongs_to_another(&n.path, me));
+        notes.retain(|n| !belongs_to_another_for(&n.path, me, my_teams));
     }
     if notes.is_empty() {
         return String::new();
@@ -230,8 +239,8 @@ fn folders(notes: &[Note]) -> String {
 }
 
 /// A vault's map under a heading that says how to use it (empty when the vault has no notes).
-pub fn map_section(name: &str, root: &Path, depth: Depth, me: Option<&str>) -> String {
-    let map = map(root, depth, me);
+pub fn map_section(name: &str, root: &Path, depth: Depth, me: Option<&str>, my_teams: &[String]) -> String {
+    let map = map(root, depth, me, my_teams);
     if map.is_empty() {
         return String::new();
     }
@@ -266,7 +275,7 @@ mod tests {
     #[test]
     fn every_note_is_listed_by_folder_with_its_summary() {
         let dir = vault();
-        let text = make(dir.path(), Depth::Notes, None);
+        let text = make(dir.path(), Depth::Notes, None, &[]);
         assert!(text.starts_with("(top of the vault)\n- 00 Home.md — Front door of the vault.\n- AGENTS.md\n"), "{text}");
         assert!(text.contains("20 Projects/\n- Catbot.md — A Rust chat app for a team of bots.\n"), "summary wins over description: {text}");
         assert!(text.contains("20 Projects/Garden/\n- Beds.md — Where the beds are.\n"));
@@ -278,7 +287,7 @@ mod tests {
     #[test]
     fn the_folder_map_counts_notes() {
         let dir = vault();
-        let text = make(dir.path(), Depth::Folders, None);
+        let text = make(dir.path(), Depth::Folders, None, &[]);
         assert_eq!(text, "At the top: 00 Home.md, AGENTS.md\n20 Projects/ — 3 notes (in Catbot/ 1, Garden/ 1)\n");
     }
 
@@ -290,7 +299,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, format!("---\nsummary: {}\n---\n", "a day of work ".repeat(10))).unwrap();
         }
-        let text = make(dir.path(), Depth::Notes, None);
+        let text = make(dir.path(), Depth::Notes, None, &[]);
         assert!(text.len() <= MOST_NOTES_TEXT);
         assert!(text.contains("70 Journal/ — 2000 notes (too many to list"), "{}", &text[..300.min(text.len())]);
         assert!(text.contains("- Catbot.md — A Rust chat app"));
@@ -303,12 +312,12 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         std::fs::write(other.path().join("Elsewhere.md"), "x").unwrap();
         std::os::unix::fs::symlink(other.path(), dir.path().join("Codex")).unwrap();
-        assert!(!make(dir.path(), Depth::Notes, None).contains("Elsewhere"));
+        assert!(!make(dir.path(), Depth::Notes, None, &[]).contains("Elsewhere"));
     }
 
     #[test]
     fn an_empty_vault_has_no_map() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(map(dir.path(), Depth::Folders, None), "");
+        assert_eq!(map(dir.path(), Depth::Folders, None, &[]), "");
     }
 }

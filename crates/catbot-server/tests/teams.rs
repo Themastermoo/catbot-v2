@@ -23,7 +23,9 @@ async fn serve(app: axum::Router) -> String {
 
 async fn bench() -> Bench {
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+    let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+    cfg.memory_vault = Some(tmp.path().join("memory"));
+    cfg.codex_vault = None;
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
     let home = serve(build_router(host.clone())).await;
     let remote = serve(build_remote_router(host.clone())).await;
@@ -92,9 +94,110 @@ async fn only_the_home_computer_changes_teams() {
     let b = bench().await;
     b.ok("POST", "/rpc/v1/teams", json!({ "name": "One" })).await;
     let (client, away) = (Client::new(), &b.remote);
-    for (method, path) in [("DELETE", "/rpc/v1/teams/one"), ("PUT", "/rpc/v1/team-order"), ("POST", "/rpc/v1/teams"), ("POST", "/rpc/v1/teams/one/members")] {
+    for (method, path) in [("DELETE", "/rpc/v1/teams/one"), ("PUT", "/rpc/v1/team-order"), ("POST", "/rpc/v1/teams"), ("POST", "/rpc/v1/teams/one/members"), ("POST", "/rpc/v1/teams/one/note")] {
         let r = client.request(method.parse().unwrap(), format!("{away}{path}")).json(&json!({ "team_ids": [], "name": "x", "bot_id": "moxie" })).send().await.unwrap();
         assert!(r.status().is_client_error(), "{method} {path}: {}", r.status());
     }
     assert_eq!(b.host.chat_hub.list_teams().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn shared_team_note_is_isolated_follows_renames_and_survives_delete() {
+    let b = bench().await;
+    let vault = b.host.bot_access.vault.clone().expect("boot creates memory vault");
+
+    b.ok("POST", "/rpc/v1/teams", json!({ "name": "Art", "chief_bot_id": "palette", "instructions": "Bold ink and color." })).await;
+    b.ok("POST", "/rpc/v1/teams/art/members", json!({ "bot_id": "moxie" })).await;
+    b.ok("POST", "/rpc/v1/teams", json!({ "name": "Ops", "chief_bot_id": "codemonkey", "instructions": "Keep uptime high." })).await;
+
+    // POST /rpc/v1/teams/{id}/note returns bank + Departments/<team>.md and GET reads it.
+    let note = b.ok("POST", "/rpc/v1/teams/art/note", json!({})).await;
+    assert_eq!(note["bank"], "catbot-memory");
+    assert_eq!(note["path"], "Departments/Art.md");
+    assert!(vault.join("Departments/Art.md").is_file());
+    assert_eq!(b.send("POST", "/rpc/v1/teams/missing/note", json!({})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(b.send("GET", "/rpc/v1/teams/missing/note", json!({})).await.0, StatusCode::NOT_FOUND);
+
+    // Put a distinctive keyword in each team's note and refresh the vault index.
+    let art_path = vault.join("Departments/Art.md");
+    let ops_path = vault.join("Departments/Ops.md");
+    std::fs::write(&art_path, "---\ntype: department\ndepartment: \"Art\"\n---\n\n# Art\n\nShared indigo-cobalt palette.\n").unwrap();
+    std::fs::write(&ops_path, "---\ntype: department\ndepartment: \"Ops\"\n---\n\n# Ops\n\nShared indigo-cobalt deploy runbook.\n").unwrap();
+    b.ok("POST", "/rpc/v1/memory/reindex", json!({})).await;
+
+    // Memory search isolates Departments/ per team.
+    let art_hits = b.ok("GET", "/rpc/v1/memory/search?bot_id=palette&q=indigo-cobalt", json!({})).await["hits"].as_array().unwrap().clone();
+    assert_eq!(art_hits.len(), 1);
+    assert_eq!(art_hits[0]["rel_path"], "Departments/Art.md");
+
+    let ops_hits = b.ok("GET", "/rpc/v1/memory/search?bot_id=codemonkey&q=indigo-cobalt", json!({})).await["hits"].as_array().unwrap().clone();
+    assert_eq!(ops_hits.len(), 1);
+    assert_eq!(ops_hits[0]["rel_path"], "Departments/Ops.md");
+
+    // An unassigned bot sees neither team note in search or file tools.
+    let loner_hits = b.ok("GET", "/rpc/v1/memory/search?bot_id=gamewright&q=indigo-cobalt", json!({})).await["hits"].as_array().unwrap().clone();
+    assert!(loner_hits.is_empty());
+
+    let palette_bot = b.host.chat_hub.get_bot("palette").unwrap();
+    let loner_bot = b.host.chat_hub.get_bot("gamewright").unwrap();
+    let ctx = turn_port::ToolContext {
+        bot_id: "palette".into(),
+        thread_id: None,
+        turn_id: uuid::Uuid::nil(),
+        approval_mode: "default".into(),
+        workspace_dir: b._tmp.path().to_path_buf(),
+    };
+    let palette_hidden = b.host.bot_access.folders_of(&palette_bot, &ctx).hidden;
+    assert!(palette_hidden.contains(&ops_path) && !palette_hidden.contains(&art_path));
+    let loner_hidden = b.host.bot_access.folders_of(&loner_bot, &ctx).hidden;
+    assert!(loner_hidden.contains(&art_path) && loner_hidden.contains(&ops_path));
+
+    // The person can read the note through /rpc/v1/memory/note.
+    let read_back = b.ok("GET", "/rpc/v1/memory/note?bank=catbot-memory&path=Departments/Art.md", json!({})).await;
+    assert!(read_back["text"].as_str().unwrap().contains("Shared indigo-cobalt palette."));
+
+    // Rename follows the note and preserves custom edits.
+    b.ok("POST", "/rpc/v1/teams", json!({ "team_id": "art", "name": "Design", "chief_bot_id": "palette", "instructions": "Bold ink and color." })).await;
+    assert!(!art_path.exists());
+    let design_path = vault.join("Departments/Design.md");
+    let design_text = std::fs::read_to_string(&design_path).unwrap();
+    assert!(design_text.contains("# Design") && design_text.contains("Shared indigo-cobalt palette."));
+    assert_eq!(b.ok("GET", "/rpc/v1/teams/art/note", json!({})).await["path"], "Departments/Design.md");
+
+    // Deleting the team leaves the note on disk.
+    b.ok("DELETE", "/rpc/v1/teams/art", json!({})).await;
+    assert!(design_path.is_file(), "team note must stay on disk after team deletion");
+}
+
+#[tokio::test]
+async fn bots_know_their_team_lead_teammates_and_shared_note() {
+    let b = bench().await;
+    b.ok("POST", "/rpc/v1/teams", json!({ "name": "Art", "chief_bot_id": "palette", "instructions": "Sketch before painting." })).await;
+    b.ok("POST", "/rpc/v1/teams/art/members", json!({ "bot_id": "moxie" })).await;
+    b.ok("POST", "/rpc/v1/teams", json!({ "name": "Ops", "chief_bot_id": "codemonkey" })).await;
+
+    let palette = b.host.chat_hub.get_bot("palette").unwrap();
+    let moxie = b.host.chat_hub.get_bot("moxie").unwrap();
+    let solo = b.host.chat_hub.get_bot("gamewright").unwrap();
+
+    // Lead sees: team name, "You lead this team.", teammate, shared note, instructions, and NOT Ops.md.
+    let lead_prompt = b.host.bot_access.told(&palette, true);
+    assert!(lead_prompt.contains("Your team: Art."), "{lead_prompt}");
+    assert!(lead_prompt.contains("You lead this team."), "{lead_prompt}");
+    assert!(lead_prompt.contains("Teammates: Moxie (@moxie)."), "{lead_prompt}");
+    assert!(lead_prompt.contains("Shared note: Departments/Art.md."), "{lead_prompt}");
+    assert!(lead_prompt.contains("Instructions: Sketch before painting."), "{lead_prompt}");
+    assert!(!lead_prompt.contains("Ops.md"), "other team's note must not leak into map: {lead_prompt}");
+
+    // Member sees: team name, Lead, teammate, shared note, instructions (even in compact local-model mode).
+    let member_prompt = b.host.bot_access.told(&moxie, false);
+    assert!(member_prompt.contains("Your team: Art."), "{member_prompt}");
+    assert!(member_prompt.contains("Lead: Palette (@palette)."), "{member_prompt}");
+    assert!(member_prompt.contains("Teammates: Palette (@palette)."), "{member_prompt}");
+    assert!(member_prompt.contains("Shared note: Departments/Art.md."), "{member_prompt}");
+
+    // Unassigned bot gets no team block and sees neither team note.
+    let solo_prompt = b.host.bot_access.told(&solo, true);
+    assert!(!solo_prompt.contains("Your team:"), "{solo_prompt}");
+    assert!(!solo_prompt.contains("Art.md") && !solo_prompt.contains("Ops.md"), "{solo_prompt}");
 }

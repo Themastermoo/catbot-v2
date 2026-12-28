@@ -4,20 +4,24 @@
 //! Home.md        what the folder is (written once; the person may edit it)
 //! AGENTS.md      how the bots keep their notes (written once)
 //! Bots/          one note for each bot ("Scout.md"), its own
+//! Departments/   one note for each team ("Art.md"), shared only by that team's bots
 //! Projects/      one note for each project, shared by the bots that work on it
 //! Journal/       one note for each bot and day ("2026-11-15 Scout.md"), its own
 //! Codex          a link to the person's Codex vault, not a copy
 //! ```
 //!
 //! The bots write the notes themselves; their instructions ([`prompt`]) tell them how. A bot's own
-//! note and journal are private to it: other bots don't find, list or open them.
+//! note and journal are private to it, and a team's note is private to that team: other bots don't
+//! find, list or open them.
 
 use std::path::{Path, PathBuf};
 
-use crate::map::{Depth, map_section};
+use crate::map::{Depth, clear_cache, map_section};
 
 /// The name of the folder inside the vault that leads to the Codex.
 pub const CODEX_LINK: &str = "Codex";
+/// The folder inside the vault holding shared per-team notes (same path as Catbot V1).
+pub const DEPARTMENTS_DIR: &str = "Departments";
 
 /// The bot, as far as its notes need to know it.
 #[derive(Debug, Clone, Default)]
@@ -26,14 +30,21 @@ pub struct NoteOwner {
     pub instructions: String,
 }
 
-/// Whether a note in the vault (its path, with `/`) is another bot's own.
-pub fn belongs_to_another(path: &str, me: &str) -> bool {
+/// Whether a note in the vault (its path, with `/`) belongs to another bot or another team.
+pub fn belongs_to_another_for(path: &str, me: &str, my_teams: &[String]) -> bool {
     let stem = |rest: &str| rest.strip_suffix(".md").unwrap_or(rest).to_lowercase();
     let me = me.to_lowercase();
     if let Some(rest) = path.strip_prefix("Bots/") {
         return match rest.split_once('/') {
             Some((folder, _)) => folder.to_lowercase() != me,
             None => stem(rest) != me,
+        };
+    }
+    if let Some(rest) = path.strip_prefix("Departments/") {
+        let mine = |target: &str| my_teams.iter().any(|t| note_name(t).to_lowercase() == target);
+        return match rest.split_once('/') {
+            Some((folder, _)) => !mine(&folder.to_lowercase()),
+            None => !mine(&stem(rest)),
         };
     }
     if let Some(rest) = path.strip_prefix("Journal/") {
@@ -45,21 +56,26 @@ pub fn belongs_to_another(path: &str, me: &str) -> bool {
     false
 }
 
-/// The other bots' own notes that are there now, for the file tools to keep from this bot.
-pub fn hidden_from(dir: &Path, me: &str) -> Vec<PathBuf> {
-    ["Bots", "Journal"]
+/// Whether a note in the vault (its path, with `/`) is another bot's or any team's own.
+pub fn belongs_to_another(path: &str, me: &str) -> bool {
+    belongs_to_another_for(path, me, &[])
+}
+
+/// The other bots' and other teams' notes that are there now, for the file tools to keep from this bot.
+pub fn hidden_from(dir: &Path, me: &str, my_teams: &[String]) -> Vec<PathBuf> {
+    ["Bots", DEPARTMENTS_DIR, "Journal"]
         .iter()
         .flat_map(|sub| walkdir::WalkDir::new(dir.join(sub)).follow_links(false).into_iter().flatten())
         .filter(|e| !e.file_type().is_dir())
         .map(|e| e.into_path())
-        .filter(|p| p.strip_prefix(dir).is_ok_and(|rel| belongs_to_another(&rel.to_string_lossy().replace('\\', "/"), me)))
+        .filter(|p| p.strip_prefix(dir).is_ok_and(|rel| belongs_to_another_for(&rel.to_string_lossy().replace('\\', "/"), me, my_teams)))
         .collect()
 }
 
 /// Makes the vault's folders and starting notes, and its link to the Codex if there is one.
 /// Anything already there is left alone, so the person's edits survive.
 pub fn prepare(dir: &Path, codex: Option<&Path>) -> std::io::Result<()> {
-    for sub in ["Bots", "Projects", "Journal"] {
+    for sub in ["Bots", DEPARTMENTS_DIR, "Projects", "Journal"] {
         std::fs::create_dir_all(dir.join(sub))?;
     }
     let linked = match codex {
@@ -116,6 +132,60 @@ pub fn bot_note(bot: &NoteOwner) -> String {
     format!("Bots/{}.md", note_name(&bot.name))
 }
 
+/// A team's shared note, relative to the vault (`Departments/<team>.md`, same path as Catbot V1).
+pub fn team_note(team_name: &str) -> String {
+    format!("{DEPARTMENTS_DIR}/{}.md", note_name(team_name))
+}
+
+/// Seeds a team's shared note if it does not exist yet; existing notes (including V1 ones) are left untouched.
+pub fn ensure_team_note(dir: &Path, team_name: &str, instructions: &str) -> std::io::Result<String> {
+    let rel = team_note(team_name);
+    let path = dir.join(&rel);
+    if path.exists() {
+        return Ok(rel);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let created = chrono::Local::now().format("%Y-%m-%d");
+    let safe_name = team_name.replace('"', "'");
+    let charter = if instructions.trim().is_empty() {
+        "Shared team notes, decisions, and handoffs.".to_string()
+    } else {
+        instructions.trim().to_string()
+    };
+    let text = format!(
+        "---\ntype: department\ndepartment: \"{safe_name}\"\ncreated: {created}\ntags: [catbot, department]\n---\n\n\
+         # {team_name}\n\n\
+         Shared note for the {team_name} team. Only this team's bots can read or add to it. Back to [[Home]].\n\n\
+         ## Charter\n\n{charter}\n\n\
+         ## Working on\n\n\
+         ## Decisions\n\n\
+         ## Notes\n"
+    );
+    std::fs::write(path, text)?;
+    clear_cache();
+    Ok(rel)
+}
+
+/// Moves a team's shared note when the team is renamed, updating its title and frontmatter.
+/// If the target already exists or the old note doesn't exist, nothing is overwritten.
+pub fn rename_team_note(dir: &Path, old_name: &str, new_name: &str) -> std::io::Result<()> {
+    let from = dir.join(team_note(old_name));
+    let to = dir.join(team_note(new_name));
+    if from == to || !from.exists() || to.exists() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&from)?;
+    let text = text
+        .replacen(&format!("department: \"{}\"", old_name.replace('"', "'")), &format!("department: \"{}\"", new_name.replace('"', "'")), 1)
+        .replacen(&format!("\n# {}\n", old_name), &format!("\n# {}\n", new_name), 1);
+    std::fs::write(&to, text)?;
+    std::fs::remove_file(&from)?;
+    clear_cache();
+    Ok(())
+}
+
 /// Seeds the bot's own note if it has none yet.
 pub fn ensure_bot_note(dir: &Path, bot: &NoteOwner) -> std::io::Result<()> {
     let path = dir.join(bot_note(bot));
@@ -162,17 +232,23 @@ pub fn rename_bot(dir: &Path, old: &NoteOwner, new: &NoteOwner) -> std::io::Resu
 /// What a bot is told about the vault, for its standing instructions: where it is, the start of
 /// the bot's own note (so it needn't read it before answering), how to keep the notes, and a map
 /// as deep as `depth`.
-pub fn prompt(dir: &Path, bot: &NoteOwner, codex: bool, depth: Depth) -> String {
+pub fn prompt(dir: &Path, bot: &NoteOwner, team_name: Option<&str>, codex: bool, depth: Depth) -> String {
     let today = chrono::Local::now().format("%Y-%m-%d");
     let me = note_name(&bot.name);
+    let my_teams: Vec<String> = team_name.filter(|t| !t.trim().is_empty()).map(|t| t.to_string()).into_iter().collect();
+    let team_line = my_teams
+        .first()
+        .map(|t| format!("- {}, your team's shared note (only your team can see it): read before team work and add rather than overwriting.\n", team_note(t)))
+        .unwrap_or_default();
     let mut text = format!(
         "\n\nYour memory vault is {path}: Markdown notes that Catbot's bots keep on this computer, linked to one another \
          with [[wikilinks]]. The person reads them in Obsidian. The notes in Bots and Journal \
-         under your name are yours alone; Projects are shared. You needn't read anything there before answering: the \
+         under your name are yours alone; Departments notes belong only to their team; Projects are shared. You needn't read anything there before answering: the \
          start of your own note is below and the map says what's where, so open a note only when the work needs it. \
          Keep these up to date as you work:\n\
          - Bots/{me}.md, about you: who you are, what you're working on, what you've learned. Put what matters most at \
          its top, and rewrite it so it stays current rather than growing forever.\n\
+         {team_line}\
          - Projects/<project name>.md, one note per project you work on, shared with the other bots: what it is, where \
          it lives, decisions, current state. Read it before working on a project; add to it, don't overwrite what other \
          bots wrote.\n\
@@ -194,7 +270,7 @@ pub fn prompt(dir: &Path, bot: &NoteOwner, codex: bool, depth: Depth) -> String 
         Some(start) => text.push_str(&format!("\n\nThe start of your note, Bots/{me}.md:\n{start}")),
         None => text.push_str(&format!("\n\nYou have no note yet: start Bots/{me}.md when you have something worth keeping.")),
     }
-    text.push_str(&map_section("your memory vault", dir, depth, Some(&me)));
+    text.push_str(&map_section("your memory vault", dir, depth, Some(&me), &my_teams));
     text
 }
 
@@ -238,6 +314,7 @@ fn home_note(codex: bool) -> String {
          their working sessions. The bots write them as they work; you can read and edit them too (in Obsidian, open \
          this folder as a vault).\n\n\
          - **Bots/** — one note per bot, named after it.\n\
+         - **Departments/** — one note per team, shared only by that team's bots.\n\
          - **Projects/** — one note per project, shared by every bot that works on it.\n\
          - **Journal/** — one note per bot per day, like `2026-11-15 Scout`.\n\
          {codex}\n\
@@ -249,6 +326,8 @@ const AGENTS: &str = "---\ntype: meta\ntags: [catbot]\n---\n\n# How the bots kee
 Every note starts with a little frontmatter (`type`, plus `bot` or `project` as fits, `tags`) and a `# Title`.\n\n\
 - **Your note** (`Bots/<your name>.md`): who you are, what you're working on, what you've learned. Keep it short and \
 current; rewrite sections instead of piling on.\n\
+- **Team note** (`Departments/<team>.md`): shared only with your team's bots. Read before team work; add to it rather \
+than overwrite what a teammate wrote.\n\
 - **Project notes** (`Projects/<project>.md`): shared. Read before you work on a project; add to it rather than \
 overwrite what another bot wrote, and date what you add. Say where the project lives (folders, repos).\n\
 - **Journal** (`Journal/YYYY-MM-DD <your name>.md`): a few lines per working session — what was asked, what you did, \
@@ -292,11 +371,54 @@ mod tests {
 
         ensure_bot_note(&vault, &owner("Scout")).unwrap();
         ensure_bot_note(&vault, &owner("Mia")).unwrap();
-        assert_eq!(hidden_from(&vault, "Scout"), [vault.join("Bots/Mia.md")]);
+        assert_eq!(hidden_from(&vault, "Scout", &[]), [vault.join("Bots/Mia.md")]);
         rename_bot(&vault, &owner("Scout"), &owner("Ranger")).unwrap();
         assert!(std::fs::read_to_string(vault.join("Bots/Ranger.md")).unwrap().contains("# Ranger"));
-        let told = prompt(&vault, &owner("Ranger"), false, Depth::Notes);
+        let told = prompt(&vault, &owner("Ranger"), None, false, Depth::Notes);
         assert!(told.contains("Find things.") && told.contains("- Ranger.md") && !told.contains("Mia"), "{told}");
         assert!(!told.contains("[[Codex/"), "a bot without the Codex isn't pointed at it");
+    }
+
+    #[test]
+    fn team_notes_are_isolated_per_team_and_follow_renames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        prepare(&vault, None).unwrap();
+
+        let art_rel = ensure_team_note(&vault, "Art Team", "Make bold concepts.").unwrap();
+        assert_eq!(art_rel, "Departments/Art Team.md");
+        ensure_team_note(&vault, "Ops", "Keep servers green.").unwrap();
+
+        // Existing V1 / user edits survive ensure_team_note.
+        std::fs::write(vault.join(&art_rel), "---\ntype: department\ndepartment: \"Art Team\"\n---\n\n# Art Team\n\nCustom V1 note.\n").unwrap();
+        ensure_team_note(&vault, "Art Team", "Ignored overwrite").unwrap();
+        assert!(std::fs::read_to_string(vault.join(&art_rel)).unwrap().contains("Custom V1 note."));
+
+        // Visibility rules: Art sees Art, not Ops; Ops sees Ops, not Art; unassigned sees neither.
+        assert!(!belongs_to_another_for("Departments/Art Team.md", "Palette", &["Art Team".into()]));
+        assert!(belongs_to_another_for("Departments/Ops.md", "Palette", &["Art Team".into()]));
+        assert!(belongs_to_another_for("Departments/Art Team.md", "Scout", &[]));
+        assert!(belongs_to_another_for("Departments/Ops/draft.md", "Palette", &["Art Team".into()]));
+
+        // File tools hide other teams' notes.
+        let hidden_art = hidden_from(&vault, "Palette", &["Art Team".into()]);
+        assert_eq!(hidden_art, [vault.join("Departments/Ops.md")]);
+        let hidden_solo = hidden_from(&vault, "Scout", &[]);
+        assert_eq!(hidden_solo.len(), 2);
+
+        // Prompt & vault map include own team note and exclude other teams.
+        let art_prompt = prompt(&vault, &owner("Palette"), Some("Art Team"), false, Depth::Notes);
+        assert!(art_prompt.contains("Departments/Art Team.md"), "{art_prompt}");
+        assert!(art_prompt.contains("- Art Team.md"), "{art_prompt}");
+        assert!(!art_prompt.contains("Ops.md"), "{art_prompt}");
+
+        let solo_prompt = prompt(&vault, &owner("Scout"), None, false, Depth::Notes);
+        assert!(!solo_prompt.contains("Art Team.md") && !solo_prompt.contains("Ops.md"), "{solo_prompt}");
+
+        // Rename moves the file and updates its title/frontmatter.
+        rename_team_note(&vault, "Art Team", "Design Studio").unwrap();
+        assert!(!vault.join("Departments/Art Team.md").exists());
+        let renamed = std::fs::read_to_string(vault.join("Departments/Design Studio.md")).unwrap();
+        assert!(renamed.contains("department: \"Design Studio\"") && renamed.contains("# Design Studio") && renamed.contains("Custom V1 note."));
     }
 }

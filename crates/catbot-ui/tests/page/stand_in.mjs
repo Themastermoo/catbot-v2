@@ -132,6 +132,11 @@ export function startStandIn({ port = 0, missing = [], wordDelay = 12, locked = 
     w.bots.find((x) => x.bot_id === b.bot_id).team_id = b.assigned !== false ? p.id : null;
     return { ok: true };
   });
+  on("POST", "/rpc/v1/teams/{id}/note", (b, p) => {
+    const t = w.teams.find((x) => x.team_id === p.id);
+    if (!t) return fail(404, "No such team.");
+    return { bank: "catbot-memory", path: `Departments/${t.name}.md`, team_id: t.team_id, name: t.name };
+  });
   on("GET", "/rpc/v1/engines", () => ({ engines: w.engines }));
   on("POST", "/rpc/v1/engines/{id}/key", (b, p) => { const e = w.engines.find((x) => x.id === p.id); e.key_last4 = `…${b.key.slice(-4)}`; e.ready = true; return { ok: true, key_last4: e.key_last4 }; });
   on("POST", "/rpc/v1/engines/{id}/key/clear", (b, p) => { const e = w.engines.find((x) => x.id === p.id); e.key_last4 = null; e.ready = false; return { ok: true }; });

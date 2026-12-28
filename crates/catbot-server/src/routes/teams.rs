@@ -10,6 +10,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use catbot_foundation::FoundationEvent;
 use chat_hub::{ChatHubError, TeamEdit};
+use memory_index::{VAULT_BANK, vault};
 use project_port::{OwnerRef, ProjectWorkspacePort};
 use serde::Deserialize;
 use serde_json::json;
@@ -23,12 +24,15 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .route("/rpc/v1/teams", get(teams).post(save))
         .route("/rpc/v1/teams/{id}", delete(remove))
         .route("/rpc/v1/teams/{id}/members", post(place))
+        .route("/rpc/v1/teams/{id}/note", get(team_note).post(ensure_team_note))
         .route("/rpc/v1/team-order", put(order))
 }
 
 /// A paired device sees the teams. Only the home computer changes them.
 pub fn remote() -> Router<Arc<AssembledHost>> {
-    Router::new().route("/rpc/v1/teams", get(teams))
+    Router::new()
+        .route("/rpc/v1/teams", get(teams))
+        .route("/rpc/v1/teams/{id}/note", get(team_note))
 }
 
 impl From<ChatHubError> for Refused {
@@ -55,10 +59,60 @@ async fn teams(State(host): Host) -> Answer {
     Ok(Json(json!({ "teams": host.chat_hub.list_teams()? })))
 }
 
+fn refresh_vault(host: &AssembledHost) {
+    if let Some(dir) = host.bot_access.vault.as_deref().filter(|v| v.is_dir()) {
+        let _ = host.memory_index.refresh(VAULT_BANK, dir);
+    }
+}
+
 async fn save(State(host): Host, Json(edit): Json<TeamEdit>) -> Answer {
+    let before = if edit.team_id.is_empty() {
+        None
+    } else {
+        host.chat_hub.list_teams()?.into_iter().find(|t| t.team_id == edit.team_id).map(|t| t.name)
+    };
     let team = host.chat_hub.save_team(edit)?;
+    if let Some(old_name) = before.filter(|old| old != &team.name) {
+        host.bot_access.team_renamed(&old_name, &team.name);
+    }
+    let _ = host.bot_access.ensure_team_note(&team.name, &team.instructions);
+    refresh_vault(&host);
     changed(&host);
     Ok(Json(json!({ "team": team })))
+}
+
+async fn team_note(State(host): Host, Path(team_id): Path<String>) -> Answer {
+    let team = host
+        .chat_hub
+        .list_teams()?
+        .into_iter()
+        .find(|t| t.team_id == team_id)
+        .ok_or(ChatHubError::UnknownTeam)?;
+    let path = vault::team_note(&team.name);
+    let exists = host
+        .bot_access
+        .vault
+        .as_deref()
+        .is_some_and(|dir| dir.join(&path).is_file());
+    if !exists {
+        return Err(Refused(StatusCode::NOT_FOUND, "This team does not have a note yet.".into()));
+    }
+    Ok(Json(json!({ "bank": VAULT_BANK, "path": path, "team_id": team.team_id, "name": team.name })))
+}
+
+async fn ensure_team_note(State(host): Host, Path(team_id): Path<String>) -> Answer {
+    let team = host
+        .chat_hub
+        .list_teams()?
+        .into_iter()
+        .find(|t| t.team_id == team_id)
+        .ok_or(ChatHubError::UnknownTeam)?;
+    let path = host
+        .bot_access
+        .ensure_team_note(&team.name, &team.instructions)
+        .map_err(|why| Refused(StatusCode::SERVICE_UNAVAILABLE, why))?;
+    refresh_vault(&host);
+    Ok(Json(json!({ "bank": VAULT_BANK, "path": path, "team_id": team.team_id, "name": team.name })))
 }
 
 #[derive(Deserialize)]
