@@ -15,13 +15,42 @@ stop() { printf '\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
 command -v x86_64-w64-mingw32-gcc >/dev/null || stop "MinGW missing: sudo apt install gcc-mingw-w64-x86-64"
 rustup target list --installed | grep -qx "$TARGET" || stop "Rust Windows target missing: rustup target add $TARGET"
 
+# Remap local build paths so shipped Windows binaries do not leak $HOME or the checkout path.
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+SEP=$'\x1f'
+ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:-}"
+if [[ -z "$ENCODED_RUSTFLAGS" && -n "${RUSTFLAGS:-}" ]]; then
+  read -r -a _existing_flags <<< "$RUSTFLAGS"
+  for _f in "${_existing_flags[@]}"; do
+    ENCODED_RUSTFLAGS="${ENCODED_RUSTFLAGS:+${ENCODED_RUSTFLAGS}${SEP}}${_f}"
+  done
+fi
+for _remap in \
+  "--remap-path-prefix=${HOME}=/home/builder" \
+  "--remap-path-prefix=${CARGO_HOME_DIR}=/cargo" \
+  "--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup" \
+  "--remap-path-prefix=${REPO}=/catbot-v2"; do
+  ENCODED_RUSTFLAGS="${ENCODED_RUSTFLAGS:+${ENCODED_RUSTFLAGS}${SEP}}${_remap}"
+done
+
+C_REMAP="-ffile-prefix-map=${HOME}=/home/builder -ffile-prefix-map=${CARGO_HOME_DIR}=/cargo -ffile-prefix-map=${REPO}=/catbot-v2"
+BUILD_CFLAGS="${CFLAGS:+$CFLAGS }${C_REMAP}"
+BUILD_CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }${C_REMAP}"
+
 say "Building Catbot V2 for Windows ($TARGET, v$VERSION)..."
-CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}" cargo build --release --target "$TARGET" -p catbot-app -p catbot-cli
+CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}" \
+  CARGO_ENCODED_RUSTFLAGS="$ENCODED_RUSTFLAGS" \
+  CFLAGS="$BUILD_CFLAGS" \
+  CXXFLAGS="$BUILD_CXXFLAGS" \
+  CFLAGS_x86_64_pc_windows_gnu="${CFLAGS_x86_64_pc_windows_gnu:+$CFLAGS_x86_64_pc_windows_gnu }${C_REMAP}" \
+  CXXFLAGS_x86_64_pc_windows_gnu="${CXXFLAGS_x86_64_pc_windows_gnu:+$CXXFLAGS_x86_64_pc_windows_gnu }${C_REMAP}" \
+  cargo build --release --target "$TARGET" -p catbot-app -p catbot-cli
 
 rm -rf "$OUT" "$REPO/dist/catbot-v2-windows.zip"
 mkdir -p "$OUT/app"
 cp "target/$TARGET/release/catbot-v2.exe" "$OUT/app/CatbotV2.exe"
-cp "target/$TARGET/release/catbot-cli.exe" "$OUT/app/catbot-cli.exe"
+cp "target/$TARGET/release/catbot.exe" "$OUT/app/catbot-cli.exe"
 LOADER="$(find "target/$TARGET" -path '*webview2-com-sys*/out/x64/WebView2Loader.dll' 2>/dev/null | head -1 || true)"
 if [[ -n "$LOADER" ]]; then
   cp "$LOADER" "$OUT/app/"
