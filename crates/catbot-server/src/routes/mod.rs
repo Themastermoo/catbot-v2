@@ -11,6 +11,7 @@ mod chat;
 mod desktop;
 mod engines;
 mod expansions;
+mod ops;
 mod pets;
 mod sandbox;
 mod team;
@@ -18,7 +19,7 @@ pub(crate) mod teams;
 mod tools;
 
 pub fn home() -> Router<Arc<AssembledHost>> {
-    bot_ops::home().merge(chat::home()).merge(desktop::home()).merge(engines::home()).merge(expansions::home()).merge(pets::home()).merge(sandbox::home()).merge(team::home()).merge(teams::home()).merge(tools::home())
+    bot_ops::home().merge(chat::home()).merge(desktop::home()).merge(engines::home()).merge(expansions::home()).merge(ops::home()).merge(pets::home()).merge(sandbox::home()).merge(team::home()).merge(teams::home()).merge(tools::home())
 }
 
 pub fn remote() -> Router<Arc<AssembledHost>> {

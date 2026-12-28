@@ -61,6 +61,7 @@ chief = { workspace = true }
 desktop-pets = { workspace = true }
 expansion-hub = { workspace = true }
 command-sandbox = { workspace = true }
+update-manager = { workspace = true }
 crew-port = { workspace = true }
 inbox = { workspace = true }
 job-runs = { workspace = true }

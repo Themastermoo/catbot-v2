@@ -559,6 +559,7 @@ pub struct AssembledHost {
     pub desktop_pets: Arc<desktop_pets::SqliteDesktopPets>,
     pub expansion_hub: Arc<expansion_hub::SqliteExpansionHub>,
     pub command_sandbox: Arc<command_sandbox::SqliteCommandSandbox>,
+    pub update_manager: Arc<update_manager::UpdateManager>,
     pub tools: ToolBricks,
     pub kde_target: Arc<KdeWaylandLiveTarget>,
     pub drive_frame_buffer: Mutex<DriveFrameBuffer>,
@@ -629,6 +630,7 @@ impl AssembledHost {
         let desktop_pets = Arc::new(desktop_pets::SqliteDesktopPets::new(Arc::clone(&ledger))?);
         let expansion_hub = Arc::new(expansion_hub::SqliteExpansionHub::new(Arc::clone(&ledger))?);
         let command_sandbox = Arc::new(command_sandbox::SqliteCommandSandbox::new(Arc::clone(&ledger))?);
+        let update_manager = Arc::new(update_manager::UpdateManager::new(&config.home_dir));
         let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
         if !in_memory
             && chat_hub.list_teams().map(|t| t.is_empty()).unwrap_or(false)
@@ -926,6 +928,11 @@ impl AssembledHost {
             provides: &[command_sandbox::CONTRACT],
             requires: &[sql_ledger::CONTRACT],
         }))?;
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "update-manager",
+            provides: &[update_manager::CONTRACT],
+            requires: &[],
+        }))?;
         foundation.boot()?;
 
         Ok(Arc::new(Self {
@@ -964,6 +971,7 @@ impl AssembledHost {
             desktop_pets,
             expansion_hub,
             command_sandbox,
+            update_manager,
             tools,
             kde_target,
             drive_frame_buffer,

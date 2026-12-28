@@ -1,0 +1,16 @@
+[package]
+name = "update-manager"
+description = "Catbot V2 Updates & Rollback brick (update.manager/v1): pre-upgrade binary/DB snapshots, settled markers, and safe rollback."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

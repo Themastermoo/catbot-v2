@@ -24,13 +24,13 @@ const FILES: &[(&str, &[u8])] = files![
     "js/api.js", "js/asks.js", "js/assets_view.js", "js/board.js", "js/board_model.js", "js/bot_store.js", "js/bots.js",
     "js/chief.js", "js/dialogs.js", "js/dock.js", "js/docking.js", "js/dom.js", "js/events.js", "js/gpus.js", "js/inbox.js",
     "js/main.js", "js/mascot_life.js", "js/mascots.js", "js/mobile.js", "js/pairing.js", "js/projects.js", "js/stage.js", "js/store.js", "js/studio_mode.js",
-    "js/team_menus.js", "js/theme.js", "js/turns.js", "js/voice.js", "js/words.js",
+    "js/team_menus.js", "js/theme.js", "js/tour.js", "js/turns.js", "js/voice.js", "js/words.js",
     "js/chat/attach.js", "js/chat/bot_chat.js", "js/chat/changes.js", "js/chat/composer.js", "js/chat/context.js",
     "js/chat/drafts.js", "js/chat/later.js", "js/chat/live_voice.js", "js/chat/markdown.js", "js/chat/messages.js", "js/chat/mic.js",
     "js/chat/step_words.js", "js/chat/steps.js", "js/chat/suggest.js", "js/chat/team_chat.js", "js/chat/threads.js",
     "js/panels/apps.js", "js/panels/bursts.js", "js/panels/bot_settings.js", "js/panels/chief_settings.js", "js/panels/connections.js",
     "js/panels/email.js", "js/panels/engines.js", "js/panels/expansions.js", "js/panels/handoffs.js", "js/panels/looks.js", "js/panels/memory.js",
-    "js/panels/model_menu.js", "js/panels/parts.js", "js/panels/sandbox.js", "js/panels/schedules.js", "js/panels/skills.js", "js/panels/system.js",
+    "js/panels/model_menu.js", "js/panels/parts.js", "js/panels/recovery.js", "js/panels/sandbox.js", "js/panels/schedules.js", "js/panels/skills.js", "js/panels/system.js",
     "js/panels/tasks.js", "js/panels/teammap.js", "js/panels/triggers.js", "js/panels/usage.js", "js/panels/window.js",
 ];
 

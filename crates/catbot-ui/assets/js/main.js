@@ -41,13 +41,15 @@ import { secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel }
 import { memoryPanel } from "./panels/memory.js";
 import { pagesPanel, voicePanel, looksPanel, devicesPanel, auditPanel, v1Panel, syncV1 } from "./panels/system.js";
 import { sandboxPanel } from "./panels/sandbox.js";
+import { recoveryPanel } from "./panels/recovery.js";
+import { maybeStartFirstRunTour } from "./tour.js";
 
 const $ = (id) => document.getElementById(id);
 
 startTheme();
 registerPanels(enginesPanel, usagePanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
   appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, expansionsPanel, pagesPanel, memoryPanel,
-  voicePanel, looksPanel, sandboxPanel, devicesPanel, auditPanel, v1Panel);
+  voicePanel, looksPanel, sandboxPanel, recoveryPanel, devicesPanel, auditPanel, v1Panel);
 
 // ---- The chat box holds a bot's chat or a team's.
 const botChat = createBotChat({ runStudio });
@@ -162,6 +164,10 @@ startMascots();
 addEventListener("resize", closeMenu);
 
 await load("bots");
+maybeStartFirstRunTour(state.bots.length);
+get("/rpc/v1/crashes").then((r) => {
+  if (r?.crashes?.length) toast(`${r.crashes.length} crash report${r.crashes.length === 1 ? "" : "s"} found from an earlier run.`, "error", { label: "Inspect", run: () => openPanel("recovery") });
+}).catch(() => {});
 const first = state.bots.find((b) => b.bot_id === state.activeBot) || state.bots[0];
 connect();
 startTurns();

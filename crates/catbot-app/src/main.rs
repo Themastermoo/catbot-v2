@@ -8,12 +8,11 @@
 //! 4. Native system tray icon (`ksni` StatusNotifierItem on Linux) + desktop notifications,
 //! 5. A native `tao` + `wry` desktop window pointed at the embedded Catbot V2 Fences UI.
 
+mod crash;
 mod notify;
 mod single;
 mod tray;
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -76,20 +75,6 @@ impl Drop for StudioProcessGuard {
             let _ = child.wait();
         }
     }
-}
-
-fn install_panic_log(home_dir: &Path) {
-    let log_path = home_dir.join("app-panic.log");
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Some(parent) = log_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-            let _ = writeln!(file, "catbot-v2 panic: {info}");
-        }
-        prev(info);
-    }));
 }
 
 fn parse_loopback_override_url(raw: &str) -> Result<String, String> {
@@ -322,7 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let cfg = load_desktop_config()?;
     let home_dir = cfg.home_dir.clone();
-    install_panic_log(&home_dir);
+    crash::install_crash_hook(&home_dir);
 
     let studio_addr = pick_studio_listen_addr();
     let studio_key = generate_studio_key();
@@ -367,6 +352,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Arc::clone(&focused),
             proxy.clone(),
         );
+        // Mark this version settled once it has stayed healthy for 20 seconds.
+        let settle_host = Arc::clone(&guard.host);
+        let _ = std::thread::Builder::new().name("catbot-v2-settle".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            let _ = settle_host.update_manager.mark_settled(env!("CARGO_PKG_VERSION"));
+        });
     }
 
     // Only start hidden if a tray icon is actually available to reopen the window.

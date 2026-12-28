@@ -67,6 +67,7 @@ members = [
     "bricks/desktop-pets",
     "bricks/expansion-hub",
     "bricks/command-sandbox",
+    "bricks/update-manager",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -171,3 +172,4 @@ chief = { path = "bricks/chief" }
 desktop-pets = { path = "bricks/desktop-pets" }
 expansion-hub = { path = "bricks/expansion-hub" }
 command-sandbox = { path = "bricks/command-sandbox" }
+update-manager = { path = "bricks/update-manager" }
