@@ -195,15 +195,18 @@ function playBoardFlip(before, { enteringId = null, focusId = null } = {}) {
     el.__boardAnimGen = gen;
     el.style.transition = "none";
     el.style.transformOrigin = "top left";
-    el.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+    el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale3d(${sx.toFixed(4)}, ${sy.toFixed(4)}, 1)`;
     el.style.willChange = "transform";
     el.style.zIndex = focused ? "32" : "25";
     if (focused) el.classList.add("card-gliding");
     animated.push({ el, entering: false, focused });
   }
-  if (!animated.length) return;
+  if (!animated.length) {
+    grid.classList.remove("is-transitioning");
+    return;
+  }
   grid.classList.add("is-transitioning");
-  // Wait two painted frames so WebKitGTK finishes reflow before starting the GPU glide/expand/contract.
+  // Wait two painted frames so WebKitGTK finishes reflow and promotes one GPU layer before gliding.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (animGen !== gen) return;
     let remaining = animated.length;
@@ -214,9 +217,9 @@ function playBoardFlip(before, { enteringId = null, focusId = null } = {}) {
     for (const { el, entering } of animated) {
       if (el.__boardAnimGen !== gen) continue;
       el.style.transition = entering
-        ? "transform 340ms cubic-bezier(0.16, 1, 0.3, 1) 40ms, opacity 240ms ease-out 40ms"
-        : "transform 340ms cubic-bezier(0.22, 1, 0.36, 1)";
-      el.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+        ? "transform 300ms cubic-bezier(0.16, 1, 0.3, 1) 30ms, opacity 220ms ease-out 30ms"
+        : "transform 300ms cubic-bezier(0.2, 0.9, 0.25, 1)";
+      el.style.transform = "translate3d(0, 0, 0) scale3d(1, 1, 1)";
       if (entering) el.style.opacity = "1";
       let cleaned = false;
       const clean = () => {
@@ -234,7 +237,7 @@ function playBoardFlip(before, { enteringId = null, focusId = null } = {}) {
       };
       const onEnd = (e) => { if (e.target === el && e.propertyName === "transform") clean(); };
       el.addEventListener("transitionend", onEnd);
-      setTimeout(clean, entering ? 440 : 420);
+      setTimeout(clean, 390);
     }
   }));
 }
@@ -281,17 +284,17 @@ export function closeCard(id) {
   el.__boardAnimGen = gen;
   grid?.classList.add("is-transitioning");
   el.style.willChange = "transform, opacity";
-  el.style.transition = "transform 160ms cubic-bezier(0.4, 0, 1, 1), opacity 150ms ease-in";
-  el.style.transform = "translate3d(0, 8px, 0) scale(0.95)";
+  el.style.transition = "transform 150ms cubic-bezier(0.4, 0, 1, 1), opacity 140ms ease-in";
+  el.style.transform = "translate3d(0, 8px, 0) scale3d(0.95, 0.95, 1)";
   el.style.opacity = "0";
   setTimeout(() => {
     el.style.transition = "";
     el.style.transform = "";
     el.style.opacity = "";
     el.style.willChange = "";
-    if (animGen === gen) grid?.classList.remove("is-transitioning");
+    // Keep `is-transitioning` active straight through finishClose -> playBoardFlip (zero blur flash).
     finishClose();
-  }, 165);
+  }, 155);
 }
 
 export function toggleCard(id, params) {
