@@ -1335,9 +1335,10 @@ body.drive-active::before {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  opacity: 0.4;
-  transform: scale(0.985);
-  transition: opacity 360ms ease-out 90ms, transform 420ms cubic-bezier(0.22, 1, 0.36, 1) 40ms;
+  opacity: 0;
+  transform: scale(0.975);
+  transition: opacity 380ms ease-out 100ms, transform 480ms cubic-bezier(0.16, 1, 0.3, 1) 50ms;
+  will-change: transform, opacity;
 }
 .studio-ws-inner.revealed {
   opacity: 1;
@@ -1429,7 +1430,7 @@ body.drive-active::before {
   background: #050811;
 }
 
-/* Two Digital Sliding Doors opening wide from the center seam */
+/* Two Digital Sliding Doors opening wide from the center seam (pure GPU transform, zero blur jank) */
 .digital-doors {
   position: absolute;
   inset: 0;
@@ -1437,6 +1438,26 @@ body.drive-active::before {
   display: flex;
   pointer-events: none;
   overflow: hidden;
+  contain: strict;
+}
+.digital-doors.doors-parked {
+  visibility: hidden;
+}
+.door-seam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--accent);
+  box-shadow: 0 0 18px 2px rgb(var(--c-glow) / 0.85);
+  opacity: 1;
+  transition: opacity 160ms ease-out;
+  z-index: 2;
+}
+.digital-doors.doors-open .door-seam {
+  opacity: 0;
 }
 .door-leaf {
   position: relative;
@@ -1445,22 +1466,21 @@ body.drive-active::before {
   display: flex;
   align-items: center;
   background:
-    repeating-linear-gradient(0deg, rgb(var(--c-glow) / 0.04) 0 1px, transparent 1px 28px),
-    linear-gradient(160deg, rgb(12 20 34 / 0.97), rgb(8 13 24 / 0.99));
-  backdrop-filter: blur(18px);
-  transform: translateX(0);
-  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+    repeating-linear-gradient(0deg, rgb(var(--c-glow) / 0.045) 0 1px, transparent 1px 28px),
+    linear-gradient(165deg, #0d1626 0%, #09101c 58%, #070c16 100%);
+  transform: translate3d(0, 0, 0);
+  transition: transform 490ms cubic-bezier(0.16, 1, 0.3, 1);
   will-change: transform;
 }
 .door-left {
   justify-content: flex-end;
-  border-right: 2px solid rgb(var(--c-glow) / 0.75);
-  box-shadow: 6px 0 28px rgb(var(--c-glow) / 0.35);
+  border-right: 1px solid rgb(var(--c-glow) / 0.65);
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.55);
 }
 .door-right {
   justify-content: flex-start;
-  border-left: 2px solid rgb(var(--c-glow) / 0.75);
-  box-shadow: -6px 0 28px rgb(var(--c-glow) / 0.35);
+  border-left: 1px solid rgb(var(--c-glow) / 0.65);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.55);
 }
 .door-emblem {
   font-family: var(--mono);
@@ -1468,14 +1488,14 @@ body.drive-active::before {
   font-weight: 700;
   letter-spacing: 0.22em;
   color: var(--accent);
-  padding: 6px 12px;
-  border-top: 1px solid rgb(var(--c-glow) / 0.38);
-  border-bottom: 1px solid rgb(var(--c-glow) / 0.38);
-  background: rgb(var(--c-glow) / 0.08);
+  padding: 6px 14px;
+  border-top: 1px solid rgb(var(--c-glow) / 0.42);
+  border-bottom: 1px solid rgb(var(--c-glow) / 0.42);
+  background: rgb(var(--c-glow) / 0.09);
   text-shadow: 0 0 12px rgb(var(--c-glow) / 0.65);
 }
-.digital-doors.doors-open .door-left { transform: translateX(-103%); }
-.digital-doors.doors-open .door-right { transform: translateX(103%); }
+.digital-doors.doors-open .door-left { transform: translate3d(-102%, 0, 0); }
+.digital-doors.doors-open .door-right { transform: translate3d(102%, 0, 0); }
 .digital-doors.doors-closing .door-leaf {
-  transition: transform 260ms cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 270ms cubic-bezier(0.4, 0, 0.2, 1);
 }

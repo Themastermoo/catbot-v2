@@ -29,6 +29,7 @@ function makeDoors() {
   return h("div", { class: "digital-doors", "aria-hidden": "true" },
     h("div", { class: "door-leaf door-left" },
       h("div", { class: "door-emblem door-emblem-left" }, "CATBOT")),
+    h("div", { class: "door-seam" }),
     h("div", { class: "door-leaf door-right" },
       h("div", { class: "door-emblem door-emblem-right" }, "STUDIO V2")));
 }
@@ -67,7 +68,7 @@ function buildStudioShell() {
 
   watch(["studioHealth", "assets", "bots", "activeBot"], () => {
     syncDot();
-    if (activeMode === "studio") drawSub();
+    if (activeMode === "studio" && !switching) drawSub();
   });
   return studioShell;
 }
@@ -184,25 +185,31 @@ export function switchMode(next) {
     switching = true;
     activeMode = "studio";
     syncButtons();
-    load("studioHealth", "assets");
     drawSub();
 
-    doorWrap.classList.remove("doors-open", "doors-closing");
+    doorWrap.classList.remove("doors-open", "doors-closing", "doors-parked");
     contentWrap.classList.remove("revealed");
     setExpansionWorkspace(shell);
 
     if (REDUCED()) {
-      doorWrap.classList.add("doors-open");
+      doorWrap.classList.add("doors-open", "doors-parked");
       contentWrap.classList.add("revealed");
       switching = false;
+      load("studioHealth", "assets");
       return;
     }
-    void shell.offsetWidth;
-    requestAnimationFrame(() => {
-      doorWrap.classList.add("doors-open");
-      contentWrap.classList.add("revealed");
-      setTimeout(() => { switching = false; }, 480);
-    });
+    // Wait two painted frames so WebKitGTK commits the closed-door layout cleanly before parting.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      setTimeout(() => {
+        doorWrap.classList.add("doors-open");
+        contentWrap.classList.add("revealed");
+        setTimeout(() => {
+          doorWrap.classList.add("doors-parked");
+          switching = false;
+          load("studioHealth", "assets");
+        }, 520);
+      }, 70);
+    }));
   } else {
     if (REDUCED()) {
       activeMode = "catbot";
@@ -211,16 +218,19 @@ export function switchMode(next) {
       return;
     }
     switching = true;
-    doorWrap.classList.add("doors-closing");
-    doorWrap.classList.remove("doors-open");
-    contentWrap.classList.remove("revealed");
-    setTimeout(() => {
-      activeMode = "catbot";
-      syncButtons();
-      setExpansionWorkspace(null);
-      doorWrap.classList.remove("doors-closing");
-      switching = false;
-    }, 280);
+    doorWrap.classList.remove("doors-parked");
+    requestAnimationFrame(() => {
+      doorWrap.classList.add("doors-closing");
+      doorWrap.classList.remove("doors-open");
+      contentWrap.classList.remove("revealed");
+      setTimeout(() => {
+        activeMode = "catbot";
+        syncButtons();
+        setExpansionWorkspace(null);
+        doorWrap.classList.remove("doors-closing");
+        switching = false;
+      }, 310);
+    });
   }
 }
 
