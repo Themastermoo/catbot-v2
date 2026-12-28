@@ -1,12 +1,31 @@
 //! Running a bot's command: a time limit, a cap on what it prints, and nothing left running.
 //! Also what "Always allow" on a command means.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use approval_port::{ASK_EACH_TIME, KIND_JOIN};
 
 use crate::reading::MOST_TEXT;
+
+/// Optional command wrapper injected by the host (e.g. `command-sandbox`).
+#[derive(Debug, Clone)]
+pub struct WrappedCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Optional host-provided command sandbox hook (`workspace-tools` never depends on a sandbox brick).
+pub trait CommandSandboxHook: Send + Sync {
+    fn wrap(
+        &self,
+        bot_id: &str,
+        cwd: &Path,
+        command: &str,
+        rw_dirs: &[PathBuf],
+        ro_dirs: &[PathBuf],
+    ) -> Result<Option<WrappedCommand>, String>;
+}
 
 pub(crate) const COMMAND_TIME: Duration = Duration::from_secs(120);
 
@@ -233,20 +252,33 @@ fn out_of_time(limit: Duration, text: &str) -> String {
     said
 }
 
-pub(crate) async fn run_command_for(command: &str, folder: &Path, limit: Duration) -> Result<String, String> {
-    #[cfg(windows)]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
-        c.creation_flags(0x0800_0000);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("sh");
-        c.args(["-c", command]);
+pub(crate) async fn run_command_for(
+    command: &str,
+    folder: &Path,
+    limit: Duration,
+    wrapped: Option<WrappedCommand>,
+) -> Result<String, String> {
+    let mut cmd = if let Some(w) = wrapped {
+        let mut c = tokio::process::Command::new(&w.program);
+        c.args(&w.args);
+        #[cfg(not(windows))]
         c.process_group(0);
         c
+    } else {
+        #[cfg(windows)]
+        {
+            let mut c = tokio::process::Command::new("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+            c.creation_flags(0x0800_0000);
+            c
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", command]);
+            c.process_group(0);
+            c
+        }
     };
     // Catbot's own settings and the AIs' keys are not the bot's.
     for (name, _) in std::env::vars_os() {
@@ -333,12 +365,12 @@ mod tests {
     #[tokio::test]
     async fn a_command_out_of_time_is_stopped_with_its_children_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let said = run_command_for("echo started; (sleep 1; touch late) & sleep 30", dir.path(), Duration::from_millis(300)).await.unwrap_err();
+        let said = run_command_for("echo started; (sleep 1; touch late) & sleep 30", dir.path(), Duration::from_millis(300), None).await.unwrap_err();
         assert!(said.contains("is unknown") && said.contains("started"), "{said}");
         tokio::time::sleep(Duration::from_millis(1300)).await;
         assert!(!dir.path().join("late").exists());
-        assert!(run_command_for("echo no; exit 3", dir.path(), COMMAND_TIME).await.unwrap_err().contains("stopped with 3"));
-        let long = run_command_for("yes | head -c 300000", dir.path(), COMMAND_TIME).await.unwrap();
+        assert!(run_command_for("echo no; exit 3", dir.path(), COMMAND_TIME, None).await.unwrap_err().contains("stopped with 3"));
+        let long = run_command_for("yes | head -c 300000", dir.path(), COMMAND_TIME, None).await.unwrap();
         assert!(long.len() < 101_000 && long.ends_with("(output cut short)"));
     }
 }

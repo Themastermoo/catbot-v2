@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use turn_port::{ApprovalAnswer, ApprovalAsk, ApprovalAskPort, ToolContext, ToolDef, ToolOutput, ToolProviderPort};
 use uuid::Uuid;
 
-use crate::command::{COMMAND_TIME, command_kind, run_command_for};
+use crate::command::{COMMAND_TIME, CommandSandboxHook, command_kind, run_command_for};
 use crate::folders::Folders;
 use crate::reading::{MOST_LINES, Part, read_part, search};
 
@@ -31,11 +31,17 @@ pub trait BotFolders: Send + Sync {
 pub struct WorkspaceToolProvider {
     folders: Arc<dyn BotFolders>,
     asks: Arc<dyn ApprovalAskPort>,
+    sandbox: Option<Arc<dyn CommandSandboxHook>>,
 }
 
 impl WorkspaceToolProvider {
     pub fn new(folders: Arc<dyn BotFolders>, asks: Arc<dyn ApprovalAskPort>) -> Self {
-        Self { folders, asks }
+        Self { folders, asks, sandbox: None }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: Arc<dyn CommandSandboxHook>) -> Self {
+        self.sandbox = Some(sandbox);
+        self
     }
 
     async fn ask(&self, ctx: &ToolContext, kind: String, summary: String, detail: String) -> Result<(), String> {
@@ -126,7 +132,12 @@ impl WorkspaceToolProvider {
                     let short: String = command.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
                     self.ask(ctx, kind, format!("Run {short}"), command.clone()).await?;
                 }
-                run_command_for(&command, &ws.folder, COMMAND_TIME).await
+                let wrapped = if let Some(ref sb) = self.sandbox {
+                    sb.wrap(&ctx.bot_id, &ws.folder, &command, &ws.roots, &ws.read_only)?
+                } else {
+                    None
+                };
+                run_command_for(&command, &ws.folder, COMMAND_TIME, wrapped).await
             }
             other => Err(format!("There's no tool called {other}.")),
         }

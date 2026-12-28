@@ -1,0 +1,12 @@
+[package]
+name = "command-sandbox"
+description = "Catbot V2 Optional Command Sandbox brick (command.sandbox/v1): bubblewrap (bwrap) per-bot isolation, off by default."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { workspace = true }
+serde = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }

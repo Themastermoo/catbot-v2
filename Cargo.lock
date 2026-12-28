@@ -595,6 +595,7 @@ dependencies = [
  "chief",
  "chrono",
  "comfy-client",
+ "command-sandbox",
  "composio-client",
  "computer-drive",
  "connector-host",
@@ -855,6 +856,16 @@ version = "0.1.0-alpha.0"
 dependencies = [
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "command-sandbox"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "sql-ledger",
  "thiserror 2.0.21",
 ]
 

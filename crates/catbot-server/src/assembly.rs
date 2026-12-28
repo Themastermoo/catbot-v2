@@ -558,6 +558,7 @@ pub struct AssembledHost {
     pub app_connectors: Arc<SqliteAppConnectors>,
     pub desktop_pets: Arc<desktop_pets::SqliteDesktopPets>,
     pub expansion_hub: Arc<expansion_hub::SqliteExpansionHub>,
+    pub command_sandbox: Arc<command_sandbox::SqliteCommandSandbox>,
     pub tools: ToolBricks,
     pub kde_target: Arc<KdeWaylandLiveTarget>,
     pub drive_frame_buffer: Mutex<DriveFrameBuffer>,
@@ -627,6 +628,7 @@ impl AssembledHost {
         let remote_door = Arc::new(SqliteRemoteDoor::new(Arc::clone(&ledger))?);
         let desktop_pets = Arc::new(desktop_pets::SqliteDesktopPets::new(Arc::clone(&ledger))?);
         let expansion_hub = Arc::new(expansion_hub::SqliteExpansionHub::new(Arc::clone(&ledger))?);
+        let command_sandbox = Arc::new(command_sandbox::SqliteCommandSandbox::new(Arc::clone(&ledger))?);
         let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
         if !in_memory
             && chat_hub.list_teams().map(|t| t.is_empty()).unwrap_or(false)
@@ -784,8 +786,32 @@ impl AssembledHost {
             codex: config.codex_vault.clone(),
             vault: memory_vault,
         });
+        struct SandboxAdapter(Arc<command_sandbox::SqliteCommandSandbox>);
+        impl workspace_tools::CommandSandboxHook for SandboxAdapter {
+            fn wrap(
+                &self,
+                bot_id: &str,
+                cwd: &std::path::Path,
+                command: &str,
+                rw_dirs: &[std::path::PathBuf],
+                ro_dirs: &[std::path::PathBuf],
+            ) -> Result<Option<workspace_tools::WrappedCommand>, String> {
+                self.0
+                    .wrap_command(bot_id, cwd, command, rw_dirs, ro_dirs)
+                    .map(|opt| {
+                        opt.map(|w| workspace_tools::WrappedCommand {
+                            program: w.program,
+                            args: w.args,
+                        })
+                    })
+                    .map_err(|e| e.to_string())
+            }
+        }
         let tool_shelf = Arc::new(ToolShelf::new());
-        tool_shelf.add(Arc::new(workspace_tools::WorkspaceToolProvider::new(bot_access.clone(), asks.clone())));
+        tool_shelf.add(Arc::new(
+            workspace_tools::WorkspaceToolProvider::new(bot_access.clone(), asks.clone())
+                .with_sandbox(Arc::new(SandboxAdapter(Arc::clone(&command_sandbox)))),
+        ));
         tool_shelf.add(Arc::new(memory_index::MemoryToolProvider::new(memory_index.clone(), bot_access.clone())));
         tool_shelf.add(Arc::new(OsTools { bridge: os_bridge.clone(), asks: asks.clone(), own_door }));
         tool_shelf.add(Arc::new(WorkTools { access: bot_access.clone() }));
@@ -895,6 +921,11 @@ impl AssembledHost {
             provides: &[expansion_hub::CONTRACT],
             requires: &[sql_ledger::CONTRACT],
         }))?;
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "command-sandbox",
+            provides: &[command_sandbox::CONTRACT],
+            requires: &[sql_ledger::CONTRACT],
+        }))?;
         foundation.boot()?;
 
         Ok(Arc::new(Self {
@@ -932,6 +963,7 @@ impl AssembledHost {
             app_connectors,
             desktop_pets,
             expansion_hub,
+            command_sandbox,
             tools,
             kde_target,
             drive_frame_buffer,

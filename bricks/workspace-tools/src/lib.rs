@@ -10,6 +10,7 @@ pub mod folders;
 pub mod provider;
 mod reading;
 
+pub use command::{CommandSandboxHook, WrappedCommand};
 pub use folders::Folders;
 pub use provider::{BotFolders, WorkspaceToolProvider};
 

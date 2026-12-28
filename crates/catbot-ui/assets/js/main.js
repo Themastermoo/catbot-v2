@@ -40,13 +40,14 @@ import { skillsPanel } from "./panels/skills.js";
 import { secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel } from "./panels/connections.js";
 import { memoryPanel } from "./panels/memory.js";
 import { pagesPanel, voicePanel, looksPanel, devicesPanel, auditPanel, v1Panel, syncV1 } from "./panels/system.js";
+import { sandboxPanel } from "./panels/sandbox.js";
 
 const $ = (id) => document.getElementById(id);
 
 startTheme();
 registerPanels(enginesPanel, usagePanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
   appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, expansionsPanel, pagesPanel, memoryPanel,
-  voicePanel, looksPanel, devicesPanel, auditPanel, v1Panel);
+  voicePanel, looksPanel, sandboxPanel, devicesPanel, auditPanel, v1Panel);
 
 // ---- The chat box holds a bot's chat or a team's.
 const botChat = createBotChat({ runStudio });
