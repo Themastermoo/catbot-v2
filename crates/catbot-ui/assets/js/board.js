@@ -103,12 +103,41 @@ export const presets = {
 export const isOpen = (id) => (PHONE.matches ? phoneBox === id : model.isOpen(board, id));
 
 /** Opens a full center+right expansion workspace beside a single left Bot Chat card, or restores the board. */
-export function setExpansionWorkspace(el) {
+export function setExpansionWorkspace(el, { animate = true } = {}) {
   const had = Boolean(expansionEl);
+  const chat = widgets.get("chat")?.section;
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const before = animate && !reduced && chat?.isConnected ? chat.getBoundingClientRect() : null;
+
   expansionEl = el || null;
   shown = "";
   draw();
   notify();
+
+  if (before && chat?.isConnected) {
+    const after = chat.getBoundingClientRect();
+    const dx = before.left - after.left;
+    const dy = before.top - after.top;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+      chat.style.transition = "none";
+      chat.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      chat.style.zIndex = "30";
+      void chat.offsetWidth;
+      requestAnimationFrame(() => {
+        chat.style.transition = "transform 340ms cubic-bezier(0.22, 1, 0.36, 1)";
+        chat.style.transform = "translate3d(0, 0, 0)";
+        const clean = () => {
+          chat.style.transition = "";
+          chat.style.transform = "";
+          chat.style.zIndex = "";
+          chat.removeEventListener("transitionend", onEnd);
+        };
+        const onEnd = (e) => { if (e.target === chat && e.propertyName === "transform") clean(); };
+        chat.addEventListener("transitionend", onEnd);
+        setTimeout(clean, 400);
+      });
+    }
+  }
   if (had && !expansionEl) document.dispatchEvent(new CustomEvent("catbot:expansion-closed"));
 }
 

@@ -189,17 +189,21 @@ export function switchMode(next) {
 
     doorWrap.classList.remove("doors-open", "doors-closing", "doors-parked");
     contentWrap.classList.remove("revealed");
-    setExpansionWorkspace(shell);
+    shell.classList.remove("chamber-in");
+    setExpansionWorkspace(shell, { animate: !REDUCED() });
 
     if (REDUCED()) {
+      shell.classList.add("chamber-in");
       doorWrap.classList.add("doors-open", "doors-parked");
       contentWrap.classList.add("revealed");
       switching = false;
       load("studioHealth", "assets");
       return;
     }
-    // Wait two painted frames so WebKitGTK commits the closed-door layout cleanly before parting.
+    // Beat 1: Bot Chat glides mechanically left while the closed-door Studio chamber fades into place.
+    // Beat 2: As Bot Chat locks onto the left rail (~210ms), the two digital doors unseal and part wide.
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      shell.classList.add("chamber-in");
       setTimeout(() => {
         doorWrap.classList.add("doors-open");
         contentWrap.classList.add("revealed");
@@ -208,13 +212,13 @@ export function switchMode(next) {
           switching = false;
           load("studioHealth", "assets");
         }, 520);
-      }, 70);
+      }, 210);
     }));
   } else {
     if (REDUCED()) {
       activeMode = "catbot";
       syncButtons();
-      setExpansionWorkspace(null);
+      setExpansionWorkspace(null, { animate: false });
       return;
     }
     switching = true;
@@ -226,10 +230,11 @@ export function switchMode(next) {
       setTimeout(() => {
         activeMode = "catbot";
         syncButtons();
-        setExpansionWorkspace(null);
+        setExpansionWorkspace(null, { animate: true });
         doorWrap.classList.remove("doors-closing");
-        switching = false;
-      }, 310);
+        shell.classList.remove("chamber-in");
+        setTimeout(() => { switching = false; }, 350);
+      }, 290);
     });
   }
 }

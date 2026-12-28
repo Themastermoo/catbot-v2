@@ -1329,6 +1329,11 @@ body.drive-active::before {
   flex-direction: column;
   border-color: rgb(var(--c-glow) / 0.38);
   overflow: hidden;
+  opacity: 0;
+  transition: opacity 200ms ease-out;
+}
+.studio-workspace.chamber-in {
+  opacity: 1;
 }
 .studio-ws-inner {
   flex: 1;
