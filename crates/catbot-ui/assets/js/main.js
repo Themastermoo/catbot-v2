@@ -129,6 +129,34 @@ $("btn-layout-menu").onclick = (e) => openMenu(e.currentTarget, [
   { label: "↺ Reset board layout", run: presets.reset },
 ]);
 
+// ---- Frameless desktop window controls (active only inside catbot-app Wry shell)
+if (window.__CATBOT_DESKTOP_FRAMELESS__ && window.ipc?.postMessage) {
+  const sendWin = (msg) => { try { window.ipc.postMessage(msg); } catch { /* ignore */ } };
+  document.body.classList.add("desktop-frameless");
+  const dragBar = document.querySelector(".chrome-primary");
+  if (dragBar) {
+    dragBar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.detail >= 2) return;
+      if (e.target.closest("button,a,input,select,textarea,.mode-switch")) return;
+      sendWin("win:drag");
+    });
+    dragBar.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button,a,input,select,textarea,.mode-switch")) return;
+      sendWin("win:maximize");
+    });
+  }
+  if ($("btn-win-min")) $("btn-win-min").onclick = () => sendWin("win:minimize");
+  if ($("btn-win-max")) $("btn-win-max").onclick = () => sendWin("win:maximize");
+  if ($("btn-win-close")) $("btn-win-close").onclick = () => sendWin("win:close");
+  for (const edge of document.querySelectorAll(".win-edge[data-resize]")) {
+    edge.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      sendWin(`win:resize:${edge.dataset.resize}`);
+    });
+  }
+}
+
 // ---- Esc twice stops a driven desktop. It listens first, so nothing on the page can swallow it.
 let lastEsc = -Infinity; // Not 0: the clock starts at 0 when the page opens.
 window.addEventListener("keydown", (e) => {

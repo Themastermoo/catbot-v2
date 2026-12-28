@@ -272,6 +272,63 @@ select option {
   border-color: rgb(var(--c-glow) / 0.42);
 }
 
+/* Native frameless desktop window controls & perimeter resize handles (shown only inside catbot-app) */
+.win-controls {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid rgb(var(--c-line) / 0.16);
+}
+body.desktop-frameless .win-controls {
+  display: inline-flex;
+}
+body.desktop-frameless .chrome-primary {
+  -webkit-user-select: none;
+  user-select: none;
+}
+.win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 12px/1 var(--font);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.win-btn:hover {
+  background: rgb(var(--c-raised) / 0.85);
+  color: var(--text);
+  border-color: rgb(var(--c-line) / 0.2);
+}
+.win-btn-close:hover {
+  background: rgb(var(--c-rose) / 0.26);
+  border-color: rgb(var(--c-rose) / 0.55);
+  color: var(--danger-text);
+}
+.win-edge {
+  display: none;
+  position: fixed;
+  z-index: 95;
+}
+body.desktop-frameless .win-edge {
+  display: block;
+}
+.win-edge-n { top: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+.win-edge-s { bottom: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+.win-edge-e { top: 8px; bottom: 8px; right: 0; width: 4px; cursor: ew-resize; }
+.win-edge-w { top: 8px; bottom: 8px; left: 0; width: 4px; cursor: ew-resize; }
+.win-edge-nw { top: 0; left: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+.win-edge-ne { top: 0; right: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+.win-edge-sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+.win-edge-se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+
 /* Spread-out frameless module strip below primary row */
 .chrome-modules {
   position: relative;

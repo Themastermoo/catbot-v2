@@ -27,7 +27,7 @@ use catbot_server::desktop_prefs::DesktopPrefs;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::{Icon, WindowBuilder};
+use tao::window::{Icon, ResizeDirection, WindowBuilder};
 use uuid::Uuid;
 use wry::{NewWindowResponse, WebViewBuilder};
 
@@ -43,6 +43,11 @@ pub enum AppEvent {
     OpenChat { bot_id: String, thread_id: Option<String> },
     TogglePets,
     WaitingChanged(usize),
+    WindowDrag,
+    WindowResize(ResizeDirection),
+    WindowMinimize,
+    WindowToggleMaximize,
+    WindowClose,
     Quit,
 }
 
@@ -398,6 +403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .with_title(APP_TITLE)
         .with_inner_size(LogicalSize::new(1440.0, 920.0))
         .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+        .with_decorations(false)
         .with_background_color(BG_DARK)
         .with_visible(visible_at_start);
 
@@ -411,10 +417,33 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         || std::env::var("CATBOT_V2_DEVTOOLS")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
+    let ipc_proxy = proxy.clone();
     let builder = WebViewBuilder::new()
         .with_url(&target_url)
         .with_background_color(BG_DARK)
         .with_devtools(enable_devtools)
+        .with_initialization_script("window.__CATBOT_DESKTOP_FRAMELESS__ = true;")
+        .with_ipc_handler(move |req| {
+            let msg = req.body().as_str();
+            let ev = match msg {
+                "win:drag" => Some(AppEvent::WindowDrag),
+                "win:minimize" => Some(AppEvent::WindowMinimize),
+                "win:maximize" => Some(AppEvent::WindowToggleMaximize),
+                "win:close" => Some(AppEvent::WindowClose),
+                "win:resize:n" => Some(AppEvent::WindowResize(ResizeDirection::North)),
+                "win:resize:s" => Some(AppEvent::WindowResize(ResizeDirection::South)),
+                "win:resize:e" => Some(AppEvent::WindowResize(ResizeDirection::East)),
+                "win:resize:w" => Some(AppEvent::WindowResize(ResizeDirection::West)),
+                "win:resize:ne" => Some(AppEvent::WindowResize(ResizeDirection::NorthEast)),
+                "win:resize:nw" => Some(AppEvent::WindowResize(ResizeDirection::NorthWest)),
+                "win:resize:se" => Some(AppEvent::WindowResize(ResizeDirection::SouthEast)),
+                "win:resize:sw" => Some(AppEvent::WindowResize(ResizeDirection::SouthWest)),
+                _ => None,
+            };
+            if let Some(ev) = ev {
+                let _ = ipc_proxy.send_event(ev);
+            }
+        })
         .with_new_window_req_handler(|url, _features| {
             open_external_url(&url);
             NewWindowResponse::Deny
@@ -601,6 +630,57 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Event::UserEvent(AppEvent::WaitingChanged(count)) => {
                 if let Some(ref t) = tray_guard {
                     t.set_waiting(count);
+                }
+            }
+            Event::UserEvent(AppEvent::WindowDrag) => {
+                if let Some(ref w) = window {
+                    let _ = w.drag_window();
+                }
+            }
+            Event::UserEvent(AppEvent::WindowResize(dir)) => {
+                if let Some(ref w) = window {
+                    let _ = w.drag_resize_window(dir);
+                }
+            }
+            Event::UserEvent(AppEvent::WindowMinimize) => {
+                if let Some(ref w) = window {
+                    w.set_minimized(true);
+                }
+            }
+            Event::UserEvent(AppEvent::WindowToggleMaximize) => {
+                if let Some(ref w) = window {
+                    w.set_maximized(!w.is_maximized());
+                }
+            }
+            Event::UserEvent(AppEvent::WindowClose) => {
+                let keep_in_tray = tray_guard.is_some() && DesktopPrefs::load(&home_dir).keep_in_tray;
+                if keep_in_tray {
+                    if let Some(ref w) = window {
+                        w.set_visible(false);
+                    }
+                    focused.store(false, Ordering::Relaxed);
+                    if let Some(ref sg) = server_guard
+                        && sg.host.desktop_pets.prefs().show_when_closed
+                        && !sg.host.desktop_pets.list().is_empty()
+                    {
+                        open_pet_stage(elwt, &mut pet_window, &mut pet_webview, &target_url);
+                    }
+                    if !hinted_tray_once {
+                        hinted_tray_once = true;
+                        notify::show_tray_hint();
+                    }
+                } else {
+                    shutdown(
+                        &mut tray_guard,
+                        &mut pet_webview,
+                        &mut pet_window,
+                        &mut webview,
+                        &mut window,
+                        &mut studio_guard,
+                        &mut pitcrew_guard,
+                        &mut server_guard,
+                        control_flow,
+                    );
                 }
             }
             Event::UserEvent(AppEvent::Quit) => {

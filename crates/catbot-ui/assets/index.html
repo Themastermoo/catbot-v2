@@ -31,6 +31,11 @@
         <button type="button" class="btn btn-sm chrome-util-btn" id="btn-layout-menu" aria-haspopup="menu" title="Column width presets and reset">⊞ Layout ▾</button>
         <button type="button" class="btn btn-sm chrome-util-btn" id="btn-import-v1" title="Brings bots, teams, AI settings, colours and mascots from Catbot V1. It only reads V1.">⬇ Sync V1</button>
         <button type="button" class="btn btn-accent btn-sm chrome-util-btn" id="btn-new-project">+ Project</button>
+        <div class="win-controls" aria-label="Window controls">
+          <button type="button" class="win-btn" id="btn-win-min" title="Minimize" aria-label="Minimize">─</button>
+          <button type="button" class="win-btn" id="btn-win-max" title="Maximize / Restore" aria-label="Maximize">□</button>
+          <button type="button" class="win-btn win-btn-close" id="btn-win-close" title="Close" aria-label="Close">✕</button>
+        </div>
       </div>
     </div>
     <nav id="app-dockbar" class="chrome-modules" aria-label="Workspace modules"></nav>
@@ -41,6 +46,14 @@
 
   <div id="resize-hud" class="resize-hud hidden" aria-hidden="true"></div>
   <div id="drag-ghost" class="drag-ghost hidden" aria-hidden="true"></div>
+  <div class="win-edge win-edge-n" data-resize="n" aria-hidden="true"></div>
+  <div class="win-edge win-edge-s" data-resize="s" aria-hidden="true"></div>
+  <div class="win-edge win-edge-e" data-resize="e" aria-hidden="true"></div>
+  <div class="win-edge win-edge-w" data-resize="w" aria-hidden="true"></div>
+  <div class="win-edge win-edge-nw" data-resize="nw" aria-hidden="true"></div>
+  <div class="win-edge win-edge-ne" data-resize="ne" aria-hidden="true"></div>
+  <div class="win-edge win-edge-sw" data-resize="sw" aria-hidden="true"></div>
+  <div class="win-edge win-edge-se" data-resize="se" aria-hidden="true"></div>
   <noscript>Catbot needs JavaScript.</noscript>
 </body>
 </html>
