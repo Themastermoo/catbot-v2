@@ -60,4 +60,7 @@ cp scripts/windows/install.ps1 scripts/windows/Install.cmd "$OUT/"
 sed -i 's/\r*$/\r/' "$OUT/Install.cmd" "$OUT/install.ps1"
 
 (cd "$REPO/dist" && zip -qr catbot-v2-windows.zip catbot-v2-windows)
+GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+printf '{"version":"%s","git_commit":"%s","artifact":"catbot-v2-windows.zip"}\n' "$VERSION" "$GIT_COMMIT" \
+  > "$REPO/dist/catbot-v2-windows.zip.build.json"
 say "Done: dist/catbot-v2-windows.zip ($(du -h "$REPO/dist/catbot-v2-windows.zip" | cut -f1)), Catbot V2 $VERSION"

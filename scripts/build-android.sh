@@ -51,4 +51,7 @@ mkdir -p "$(dirname "$OUT")"
   --out "$OUT" "$OUT.aligned"
 rm -f "$OUT.aligned" "$OUT.idsig"
 "$BUILD_TOOLS/apksigner" verify "$OUT"
+GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+printf '{"version":"%s","git_commit":"%s","artifact":"%s"}\n' "$VERSION" "$GIT_COMMIT" "$(basename "$OUT")" \
+  > "${OUT}.build.json"
 say "Done: $OUT ($(du -h "$OUT" | cut -f1)), version $VERSION, code $CODE"
