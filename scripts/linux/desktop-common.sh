@@ -4,6 +4,28 @@
 # Uses plain bash + coreutils only; optional desktop tools are skipped quietly if missing.
 
 CATBOT_ICON_SIZES=(16 32 48 64 128 256 512)
+_CATBOT_TMP_FILES=()
+
+# Clean up any in-flight temp files created by helpers on exit/interrupt.
+catbot_cleanup_tmp_files() {
+    local f
+    for f in "${_CATBOT_TMP_FILES[@]:-}"; do
+        if [[ -n "$f" && -e "$f" ]]; then
+            rm -f -- "$f" 2>/dev/null || true
+        fi
+    done
+    _CATBOT_TMP_FILES=()
+}
+
+# Reject any path containing newlines or other ASCII control characters.
+catbot_reject_control_chars() {
+    local label="$1"
+    local val="$2"
+    if [[ "$val" == *[[:cntrl:]]* ]]; then
+        echo "ERROR: $label contains control characters or newlines." >&2
+        return 1
+    fi
+}
 
 # Escape a file path for use inside double quotes in a Desktop Entry Exec= value.
 # Per freedesktop Desktop Entry Spec: inside "...", escape \, ", `, $, and double %.
@@ -24,7 +46,7 @@ catbot_desktop_escape_string() {
     printf '%s' "$s"
 }
 
-# Resolve the user's Desktop directory, or print an empty string if none exists.
+# Resolve the user's Desktop directory, or print $HOME/Desktop fallback.
 catbot_desktop_dir() {
     local candidate=""
     if [[ -n "${XDG_DESKTOP_DIR:-}" ]]; then
@@ -41,7 +63,8 @@ catbot_desktop_dir() {
     printf '%s' "$candidate"
 }
 
-# Atomically install a single file into a destination path (safe even while a binary is running).
+# Atomically install a single file into a destination path without following symlinks
+# or dropping files into an existing directory. Safe while a binary is running.
 # Usage: catbot_atomic_install_file <src> <dst> <mode>
 catbot_atomic_install_file() {
     local src="$1"
@@ -53,18 +76,48 @@ catbot_atomic_install_file() {
         echo "ERROR: Missing source file: $src" >&2
         return 1
     fi
+    if [[ -d "$dst" && ! -L "$dst" ]]; then
+        echo "ERROR: Destination is a directory, not a file: $dst" >&2
+        return 1
+    fi
 
-    dst_dir="$(dirname "$dst")"
-    mkdir -p "$dst_dir"
+    dst_dir="$(dirname -- "$dst")"
+    mkdir -p -- "$dst_dir"
     tmp="$(mktemp "$dst_dir/.catbot-install.XXXXXX")"
-    if ! cp "$src" "$tmp" || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$dst"; then
-        rm -f "$tmp"
+    _CATBOT_TMP_FILES+=("$tmp")
+    if ! cp -- "$src" "$tmp" || ! chmod "$mode" -- "$tmp" || ! mv -fT -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
         echo "ERROR: Failed to install $dst" >&2
         return 1
     fi
 }
 
-# Install all hicolor PNG icons (16..512) and scalable SVG.
+# Atomically write text content to a destination path without following symlinks
+# or overwriting a directory.
+# Usage: catbot_atomic_write_text <content> <dst> <mode>
+catbot_atomic_write_text() {
+    local content="$1"
+    local dst="$2"
+    local mode="$3"
+    local dst_dir tmp
+
+    if [[ -d "$dst" && ! -L "$dst" ]]; then
+        echo "ERROR: Destination is a directory, not a file: $dst" >&2
+        return 1
+    fi
+
+    dst_dir="$(dirname -- "$dst")"
+    mkdir -p -- "$dst_dir"
+    tmp="$(mktemp "$dst_dir/.catbot-write.XXXXXX")"
+    _CATBOT_TMP_FILES+=("$tmp")
+    if ! printf '%s' "$content" > "$tmp" || ! chmod "$mode" -- "$tmp" || ! mv -fT -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
+        echo "ERROR: Failed to write $dst" >&2
+        return 1
+    fi
+}
+
+# Install all hicolor PNG icons (16..512) and scalable SVG atomically.
 # Usage: catbot_install_icons <icon_src_dir> <icon_base_dir>
 catbot_install_icons() {
     local icon_src="$1"
@@ -77,7 +130,7 @@ catbot_install_icons() {
             echo "ERROR: Missing icon file: $src" >&2
             return 1
         fi
-        install -Dm644 "$src" "$icon_base/${sz}x${sz}/apps/catbot-v2.png"
+        catbot_atomic_install_file "$src" "$icon_base/${sz}x${sz}/apps/catbot-v2.png" 644
     done
 
     src="$icon_src/catbot-v2.svg"
@@ -85,10 +138,34 @@ catbot_install_icons() {
         echo "ERROR: Missing icon file: $src" >&2
         return 1
     fi
-    install -Dm644 "$src" "$icon_base/scalable/apps/catbot-v2.svg"
+    catbot_atomic_install_file "$src" "$icon_base/scalable/apps/catbot-v2.svg" 644
 }
 
-# Write the freedesktop application menu entry and (when a Desktop dir exists) Desktop shortcut.
+# Remove installed hicolor PNG icons and scalable SVG.
+# Usage: catbot_uninstall_icons <icon_base_dir>
+catbot_uninstall_icons() {
+    local icon_base="$1"
+    local sz
+
+    for sz in "${CATBOT_ICON_SIZES[@]}"; do
+        rm -f -- "$icon_base/${sz}x${sz}/apps/catbot-v2.png"
+    done
+    rm -f -- "$icon_base/scalable/apps/catbot-v2.svg"
+}
+
+# Return 0 if desktop_file is a regular file (not a symlink) whose X-CatbotV2-Installed-By
+# line matches the expected installer path verbatim.
+catbot_desktop_owned_by() {
+    local desktop_file="$1"
+    local expected_by="$2"
+    local escaped
+    [[ -f "$desktop_file" && ! -L "$desktop_file" ]] || return 1
+    escaped="$(catbot_desktop_escape_string "$expected_by")"
+    grep -Fxq -- "X-CatbotV2-Installed-By=${escaped}" "$desktop_file"
+}
+
+# Write the freedesktop application menu entry and (when a Desktop dir exists) Desktop shortcut
+# safely via temp-file + atomic rename (never following symlinks).
 # Usage: catbot_install_desktop_entries <bin_path> <work_dir> <icon_base> <app_dir> <desktop_dir> <installed_by>
 catbot_install_desktop_entries() {
     local bin_path="$1"
@@ -122,44 +199,22 @@ StartupWMClass=catbot-v2
 X-CatbotV2-Installed-By=${by_escaped}
 "
 
-    mkdir -p "$app_dir"
-    rm -f "$app_dir/dev.catbot.v2.desktop"
-    printf '%s' "$desktop_content" > "$app_dir/catbot-v2.desktop"
-    chmod 644 "$app_dir/catbot-v2.desktop"
+    catbot_atomic_write_text "$desktop_content" "$app_dir/catbot-v2.desktop" 644
 
     if [[ -n "$desktop_dir" && -d "$desktop_dir" ]]; then
-        printf '%s' "$desktop_content" > "$desktop_dir/Catbot V2.desktop"
-        chmod 755 "$desktop_dir/Catbot V2.desktop"
+        catbot_atomic_write_text "$desktop_content" "$desktop_dir/Catbot V2.desktop" 755
         if command -v gio >/dev/null 2>&1; then
             gio set "$desktop_dir/Catbot V2.desktop" metadata::trusted true 2>/dev/null || true
         fi
     fi
 }
 
-# Remove installed icons, application menu entry, and Desktop shortcut.
-# Usage: catbot_uninstall_icons_and_desktop <icon_base> <app_dir> <desktop_dir>
-catbot_uninstall_icons_and_desktop() {
-    local icon_base="$1"
-    local app_dir="$2"
-    local desktop_dir="$3"
-    local sz
-
-    for sz in "${CATBOT_ICON_SIZES[@]}"; do
-        rm -f "$icon_base/${sz}x${sz}/apps/catbot-v2.png"
-    done
-    rm -f "$icon_base/scalable/apps/catbot-v2.svg"
-    rm -f "$app_dir/catbot-v2.desktop" "$app_dir/dev.catbot.v2.desktop"
-
-    if [[ -n "$desktop_dir" ]]; then
-        rm -f "$desktop_dir/Catbot V2.desktop"
-    fi
-}
-
 # Refresh desktop and icon caches when the relevant desktop tools exist.
-# Usage: catbot_refresh_desktop_caches <icon_base> <app_dir>
+# Usage: catbot_refresh_desktop_caches <icon_base> <app_dir> [clear_kde_kcache: 1|0]
 catbot_refresh_desktop_caches() {
     local icon_base="$1"
     local app_dir="$2"
+    local clear_kde_kcache="${3:-1}"
 
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$app_dir" 2>/dev/null || true
@@ -167,7 +222,9 @@ catbot_refresh_desktop_caches() {
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -f -t "$icon_base" 2>/dev/null || true
     fi
-    rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache" 2>/dev/null || true
+    if [[ "$clear_kde_kcache" == "1" ]]; then
+        rm -f -- "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache" 2>/dev/null || true
+    fi
     if command -v kbuildsycoca6 >/dev/null 2>&1; then
         kbuildsycoca6 --noincremental 2>/dev/null || true
     elif command -v kbuildsycoca5 >/dev/null 2>&1; then

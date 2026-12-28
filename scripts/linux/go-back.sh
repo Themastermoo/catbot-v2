@@ -2,9 +2,14 @@
 # Offline rollback helper for an installed Linux Catbot V2 bundle (no Rust toolchain required).
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${HOME:-}" ]]; then
+    echo "ERROR: HOME is not set." >&2
+    exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 HOME_DIR="${CATBOT_V2_HOME:-$HOME/.local/share/catbot-v2}"
-INSTALL_DIR="${CATBOT_V2_INSTALL_DIR:-$HOME/.local/lib/catbot-v2}"
+INSTALL_DIR="$HOME/.local/lib/catbot-v2"
 TARGET_BIN="${1:-$INSTALL_DIR/catbot-v2}"
 
 if [[ -x "$SCRIPT_DIR/catbot-rollback" ]]; then

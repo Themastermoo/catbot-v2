@@ -11,6 +11,7 @@ APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 
 # shellcheck source=linux/desktop-common.sh
 source "$REPO_ROOT/scripts/linux/desktop-common.sh"
+trap 'catbot_cleanup_tmp_files' EXIT INT TERM
 DESKTOP_DIR="$(catbot_desktop_dir)"
 
 echo "==> Building Catbot V2 standalone desktop app (--release --offline)..."
@@ -31,6 +32,7 @@ echo "==> Installing Catbot V2 icons into $ICON_BASE..."
 catbot_install_icons "$ICON_SRC" "$ICON_BASE"
 
 echo "==> Installing application menu entry ($APP_DIR/catbot-v2.desktop)..."
+rm -f -- "$APP_DIR/dev.catbot.v2.desktop"
 catbot_install_desktop_entries \
     "$BIN_PATH" \
     "$REPO_ROOT" \
