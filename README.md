@@ -11,7 +11,7 @@ Download it from the [latest release](https://github.com/Themastermoo/catbot-v2/
 | Your computer | Download | Then |
 |---|---|---|
 | **Windows 10 or 11** | `catbot-v2-<version>-windows-x86_64.zip` | Unzip it and open `Install.cmd`. It installs Catbot V2 for you only and adds a Desktop and Start Menu shortcut. No administrator is needed. Until Catbot V2 is signed, Windows can say "Windows protected your PC": choose **More info**, then **Run anyway**. |
-| **Linux** (x86-64) | `catbot-v2-<version>-linux-x86_64.tar.gz` | Unpack it and open `catbot-v2`. It needs WebKitGTK 4.1 (on Ubuntu, Kubuntu, Mint and Debian: `sudo apt install libwebkit2gtk-4.1-0`). |
+| **Linux** (x86-64) | `catbot-v2-<version>-linux-x86_64.tar.gz` | Unpack it, run `./install.sh`, then open Catbot V2 from the application menu or Desktop. No sudo or Rust toolchain is needed. It needs WebKitGTK 4.1 (on Ubuntu, Kubuntu, Mint and Debian: `sudo apt install libwebkit2gtk-4.1-0`). |
 | **Android** | `catbot-v2-<version>-android.apk` | This is a companion app: it connects to Catbot V2 on your computer. Open the file on the phone and allow installs from your browser when asked. Then pair it in Catbot V2 from the **Remote** card. |
 
 Open Catbot V2 and a short tour shows you around. Pick an AI for your first bot, and start to chat.
