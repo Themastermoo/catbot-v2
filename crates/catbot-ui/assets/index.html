@@ -15,6 +15,10 @@
     <div class="brand">
       <span class="logo-dot"></span>
       <strong>Catbot V2</strong>
+      <div class="mode-switch" id="mode-switch" role="tablist" aria-label="Workspace mode">
+        <button type="button" class="mode-btn active" role="tab" aria-selected="true" data-mode="catbot">Catbot</button>
+        <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="studio"><span class="mode-dot" id="studio-mode-dot" aria-hidden="true"></span>Studio</button>
+      </div>
       <span id="health-pill" class="pill pill-muted" hidden>connecting...</span>
       <span id="sse-pill" class="pill pill-muted" role="status">SSE</span>
     </div>

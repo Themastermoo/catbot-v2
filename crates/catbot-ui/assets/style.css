@@ -152,6 +152,44 @@ select option {
   gap: 8px;
 }
 .brand { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  background: rgb(var(--c-glass) / 0.8);
+  border: 1px solid rgb(var(--c-line) / 0.2);
+}
+.mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: 600 11.5px var(--font);
+  padding: 3px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+.mode-btn:hover { color: var(--text); }
+.mode-btn.active {
+  color: var(--bright);
+  background: linear-gradient(135deg, rgb(var(--c-glow) / 0.24), rgb(var(--c-sky) / 0.22));
+  border-color: rgb(var(--c-glow) / 0.5);
+}
+.mode-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgb(var(--c-line) / 0.4);
+}
+.mode-dot.online {
+  background: var(--accent);
+  box-shadow: 0 0 6px rgb(var(--c-glow) / 0.85);
+}
 .logo-dot {
   width: 10px; height: 10px; border-radius: 50%;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
@@ -1280,4 +1318,164 @@ body.drive-active::before {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+/* Studio V2 Expansion Workspace + Digital Sliding Doors Reveal */
+.studio-workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-color: rgb(var(--c-glow) / 0.38);
+  overflow: hidden;
+}
+.studio-ws-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  opacity: 0.4;
+  transform: scale(0.985);
+  transition: opacity 360ms ease-out 90ms, transform 420ms cubic-bezier(0.22, 1, 0.36, 1) 40ms;
+}
+.studio-ws-inner.revealed {
+  opacity: 1;
+  transform: scale(1);
+}
+.studio-ws-head {
+  cursor: default;
+  background: linear-gradient(90deg, rgb(var(--c-glow) / 0.14), rgb(var(--c-glass) / 0.92));
+}
+.studio-ws-actions {
+  gap: 6px;
+}
+.studio-ws-label {
+  font-size: 11px;
+}
+.studio-bot-picker {
+  padding: 3px 24px 3px 8px;
+  font-size: 11.5px;
+  max-width: 170px;
+}
+.studio-ws-body {
+  flex: 1;
+  min-height: 0;
+  gap: 10px;
+}
+.studio-blinds-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .studio-blinds-grid { grid-template-columns: 1fr; }
+}
+.studio-brief {
+  resize: vertical;
+  font-family: var(--font);
+  line-height: 1.45;
+}
+.studio-gallery-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.studio-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.studio-thumb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgb(var(--c-glass) / 0.78);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s, transform 0.12s;
+}
+.studio-thumb-card:hover {
+  border-color: var(--border-glow);
+  transform: translateY(-1px);
+}
+.studio-thumb-img {
+  width: 100%;
+  height: 120px;
+  object-fit: cover;
+  border-radius: 7px;
+  background: #050811;
+  display: block;
+}
+.studio-thumb-cap {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.studio-desk-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 420px;
+  border: 1px solid var(--border-glow);
+  border-radius: 10px;
+  background: #050811;
+}
+
+/* Two Digital Sliding Doors opening wide from the center seam */
+.digital-doors {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  pointer-events: none;
+  overflow: hidden;
+}
+.door-leaf {
+  position: relative;
+  width: 50%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  background:
+    repeating-linear-gradient(0deg, rgb(var(--c-glow) / 0.04) 0 1px, transparent 1px 28px),
+    linear-gradient(160deg, rgb(12 20 34 / 0.97), rgb(8 13 24 / 0.99));
+  backdrop-filter: blur(18px);
+  transform: translateX(0);
+  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.door-left {
+  justify-content: flex-end;
+  border-right: 2px solid rgb(var(--c-glow) / 0.75);
+  box-shadow: 6px 0 28px rgb(var(--c-glow) / 0.35);
+}
+.door-right {
+  justify-content: flex-start;
+  border-left: 2px solid rgb(var(--c-glow) / 0.75);
+  box-shadow: -6px 0 28px rgb(var(--c-glow) / 0.35);
+}
+.door-emblem {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: var(--accent);
+  padding: 6px 12px;
+  border-top: 1px solid rgb(var(--c-glow) / 0.38);
+  border-bottom: 1px solid rgb(var(--c-glow) / 0.38);
+  background: rgb(var(--c-glow) / 0.08);
+  text-shadow: 0 0 12px rgb(var(--c-glow) / 0.65);
+}
+.digital-doors.doors-open .door-left { transform: translateX(-103%); }
+.digital-doors.doors-open .door-right { transform: translateX(103%); }
+.digital-doors.doors-closing .door-leaf {
+  transition: transform 260ms cubic-bezier(0.4, 0, 0.2, 1);
 }

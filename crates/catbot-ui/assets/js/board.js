@@ -21,6 +21,8 @@ let grid = null;
 let shown = "";
 let phoneBox = "chat";
 let saving = 0;
+let expansionEl = null;
+let expansionRatio = 0.28;
 
 function notify() {
   for (const fn of listeners) fn();
@@ -100,7 +102,20 @@ export const presets = {
 
 export const isOpen = (id) => (PHONE.matches ? phoneBox === id : model.isOpen(board, id));
 
+/** Opens a full center+right expansion workspace beside a single left Bot Chat card, or restores the board. */
+export function setExpansionWorkspace(el) {
+  const had = Boolean(expansionEl);
+  expansionEl = el || null;
+  shown = "";
+  draw();
+  notify();
+  if (had && !expansionEl) document.dispatchEvent(new CustomEvent("catbot:expansion-closed"));
+}
+
+export const isExpansionOpen = () => Boolean(expansionEl);
+
 export function openCard(id, params) {
+  if (expansionEl && id !== "chat") setExpansionWorkspace(null);
   if (PHONE.matches) {
     phoneBox = id;
     draw();
@@ -152,7 +167,7 @@ function save() {
   saving = setTimeout(() => put("/rpc/v1/board", board).catch((e) => console.warn(`The layout was not saved: ${e.message}`)), 250);
 }
 
-const structure = () => (PHONE.matches ? "phone" : board.columns.map((c) => c.widgets.map((w) => w.id + (w.collapsed ? "-" : "")).join(",")).join("|"));
+const structure = () => (expansionEl ? "expansion" : PHONE.matches ? "phone" : board.columns.map((c) => c.widgets.map((w) => w.id + (w.collapsed ? "-" : "")).join(",")).join("|"));
 
 function draw() {
   if (!grid) return;
@@ -163,15 +178,49 @@ function draw() {
     place();
     if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
   }
-  if (PHONE.matches) drawPhone(); else size();
+  if (expansionEl) sizeExpansion();
+  else if (PHONE.matches) drawPhone();
+  else size();
   for (const id of widgets.keys()) refreshHead(id);
+}
+
+function sizeExpansion() {
+  const cols = grid.querySelectorAll(":scope > .board-col");
+  if (cols.length < 2) return;
+  const left = Math.max(0.18, Math.min(0.48, expansionRatio));
+  const right = 1 - left;
+  cols[0].style.flex = `0 0 calc(${(left * 100).toFixed(2)}% - 6px)`;
+  cols[1].style.flex = `0 0 calc(${(right * 100).toFixed(2)}% - 6px)`;
+  const chat = widgets.get("chat");
+  if (chat) {
+    chat.section.hidden = false;
+    chat.section.classList.remove("collapsed", "hug-box");
+    chat.section.style.flex = "1 1 0%";
+    fill(chat.parts.moves);
+  }
+  expansionEl.style.flex = "1 1 0%";
 }
 
 function place() {
   grid.classList.toggle("one-box", PHONE.matches);
   // Remember how far each part was scrolled: moving an element forgets it.
   const scrolled = [...grid.querySelectorAll("*")].filter((el) => el.scrollTop).map((el) => [el, el.scrollTop]);
-  if (PHONE.matches) {
+  if (expansionEl) {
+    const chat = widgets.get("chat");
+    const splitProxy = { columns: [{ width: expansionRatio }, { width: 1 - expansionRatio }] };
+    const bar = bindColumnBar(
+      h("div", { class: "resizer", title: "Drag to resize Bot Chat and Studio workspace" }),
+      () => splitProxy,
+      0,
+      () => { expansionRatio = splitProxy.columns[0].width; sizeExpansion(); },
+      () => {},
+      () => { expansionRatio = 0.28; splitProxy.columns[0].width = 0.28; splitProxy.columns[1].width = 0.72; sizeExpansion(); },
+    );
+    fill(grid,
+      h("div", { class: "board-col", data: { colIdx: 0 } }, chat ? [chat.section] : []),
+      bar,
+      h("div", { class: "board-col expansion-col", data: { colIdx: 1 } }, [expansionEl]));
+  } else if (PHONE.matches) {
     const tabs = h("nav", { class: "phone-tabs", "aria-label": "Boxes" }, [...widgets.values()].map((w) =>
       h("button", { class: "phone-tab", data: { box: w.meta.id }, "aria-label": w.meta.title(), onclick: () => { openCard(w.meta.id); } }, h("span", { "aria-hidden": "true" }, w.meta.icon), h("span", null, w.meta.short || w.meta.title()))));
     fill(grid, h("div", { class: "board-col" }, [...widgets.values()].map((w) => w.section)), tabs);

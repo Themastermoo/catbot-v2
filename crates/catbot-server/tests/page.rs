@@ -193,3 +193,42 @@ async fn desktop_prefs_round_trip_on_home_door_and_are_absent_on_remote() {
     assert!(remote_status.is_client_error(), "remote status: {remote_status}");
     host.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn expansion_proxy_forwards_with_server_side_key_and_rejects_traversal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+    cfg.memory_vault = Some(tmp.path().join("memory"));
+    cfg.codex_vault = None;
+    let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
+
+    // Stand-in out-of-process Studio V2 engine requiring x-catbot-expansion-key.
+    let expected_key = "secret-studio-key-123";
+    let studio_app = axum::Router::new().route(
+        "/desk",
+        axum::routing::get(|headers: axum::http::HeaderMap| async move {
+            let got = headers.get("x-catbot-expansion-key").and_then(|v| v.to_str().ok());
+            if got == Some("secret-studio-key-123") {
+                (axum::http::StatusCode::OK, axum::response::Html("<h1>Studio V2 Desk</h1>"))
+            } else {
+                (axum::http::StatusCode::UNAUTHORIZED, axum::response::Html("denied"))
+            }
+        }),
+    );
+    let studio_addr = stand_in::listen(studio_app).await;
+    *host.studio_endpoint.lock().unwrap() = format!("http://{studio_addr}");
+    *host.studio_key.lock().unwrap() = Some(expected_key.into());
+
+    let home_addr = stand_in::listen(build_router(host.clone())).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Proxied /x/studio/desk injects the expansion key server-side and returns the Desk HTML.
+    let resp = http.get(format!("http://{home_addr}/x/studio/desk")).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp.text().await.unwrap().contains("Studio V2 Desk"));
+
+    // Unknown expansion and path traversal are rejected.
+    assert_eq!(http.get(format!("http://{home_addr}/x/unknown/desk")).send().await.unwrap().status(), 404);
+    assert_eq!(http.get(format!("http://{home_addr}/x/studio/..%5Csecret")).send().await.unwrap().status(), 400);
+    host.shutdown().unwrap();
+}
