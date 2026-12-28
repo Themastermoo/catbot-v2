@@ -1,7 +1,8 @@
-// Panels hosted directly as moveable, resizeable cards on the board: Team Hub, Automation, and
-// Settings. Each panel is a brick of its own; this file knows none of them.
+// Team Hub and Automation live as moveable, resizeable cards on the board; Settings opens as a
+// floating pop-over dialog from the standalone top-left Settings button (and Ctrl+,).
 import { h, fill } from "../dom.js";
 import { openCard } from "../board.js";
+import { openDialog } from "../dialogs.js";
 
 const GROUPS = ["AIs", "Team", "Automation", "Tools", "Memory", "Catbot"];
 const TEAM_TABS = ["teammap", "tasks", "handoffs", "bursts", "chief"];
@@ -66,60 +67,79 @@ function makeTabbedWidget({ id, icon, title, short, tabIds, defaultTab }) {
   };
 }
 
-function makeSettingsWidget() {
-  let navEl = null;
-  let pageEl = null;
-  let active = "ais";
-  let clean = null;
-  let mounted = false;
+let settingsDialog = null;
+let settingsNav = null;
+let settingsPage = null;
+let settingsActive = "ais";
+let settingsClean = null;
 
-  const stop = () => {
-    if (typeof clean === "function") clean();
-    clean = null;
-    mounted = false;
-    if (pageEl) fill(pageEl);
-  };
+function syncSettingsButton(open) {
+  const btn = document.getElementById("btn-top-settings");
+  if (!btn) return;
+  btn.classList.toggle("active", open);
+  btn.setAttribute("aria-pressed", String(open));
+  btn.title = `${open ? "Close" : "Open"} Settings (Ctrl+,)`;
+}
 
-  const go = (next, params = {}) => {
-    const panel = panels.get(next) || panels.get(active) || panels.values().next().value;
-    if (!panel || !pageEl) return;
-    stop();
-    active = panel.id;
-    for (const b of navEl.querySelectorAll("button")) {
-      const on = b.dataset.panel === panel.id;
-      b.classList.toggle("active", on);
-      b.setAttribute("aria-current", on ? "page" : "false");
-      if (on) b.scrollIntoView({ block: "nearest", inline: "nearest" });
+function stopSettingsPanel() {
+  if (typeof settingsClean === "function") settingsClean();
+  settingsClean = null;
+  if (settingsPage) fill(settingsPage);
+}
+
+function showSettingsTab(next, params = {}) {
+  const panel = panels.get(next) || panels.get(settingsActive) || panels.values().next().value;
+  if (!panel || !settingsPage || !settingsNav) return;
+  stopSettingsPanel();
+  settingsActive = panel.id;
+  for (const b of settingsNav.querySelectorAll("button")) {
+    const on = b.dataset.panel === panel.id;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-current", on ? "page" : "false");
+    if (on) b.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  settingsPage.scrollTop = 0;
+  settingsClean = panel.mount(settingsPage, params);
+}
+
+export const isSettingsOpen = () => Boolean(settingsDialog);
+
+export function openSettings(panelId, params = {}) {
+  if (settingsDialog) {
+    showSettingsTab(panelId || settingsActive, params);
+    return;
+  }
+  settingsNav = h("nav", { class: "panel-nav", "aria-label": "Settings pages" });
+  settingsPage = h("div", { class: "panel-page", tabindex: "-1" });
+  for (const group of GROUPS) {
+    const mine = [...panels.values()].filter((p) => p.group === group);
+    if (mine.length) {
+      settingsNav.append(
+        h("div", { class: "panel-nav-head" }, group),
+        ...mine.map((p) => h("button", { class: "panel-nav-item", data: { panel: p.id }, onclick: () => showSettingsTab(p.id) }, h("span", { "aria-hidden": "true" }, p.icon), p.title)),
+      );
     }
-    pageEl.scrollTop = 0;
-    mounted = true;
-    clean = panel.mount(pageEl, params);
-  };
+  }
+  settingsDialog = openDialog({
+    title: "⚙ Settings",
+    label: "Settings",
+    className: "panel-window settings-popover",
+    body: [settingsNav, settingsPage],
+    onClose: () => {
+      stopSettingsPanel();
+      settingsDialog = null;
+      settingsNav = null;
+      settingsPage = null;
+      syncSettingsButton(false);
+    },
+  });
+  syncSettingsButton(true);
+  showSettingsTab(panelId || settingsActive, params);
+}
 
-  return {
-    id: "settings", icon: "🧰", short: "Settings",
-    title: () => "Settings",
-    badge: () => "",
-    mount(body) {
-      navEl = h("nav", { class: "panel-nav", "aria-label": "Pages" });
-      pageEl = h("div", { class: "panel-page", tabindex: "-1" });
-      for (const group of GROUPS) {
-        const mine = [...panels.values()].filter((p) => p.group === group);
-        if (mine.length) {
-          navEl.append(
-            h("div", { class: "panel-nav-head" }, group),
-            ...mine.map((p) => h("button", { class: "panel-nav-item", data: { panel: p.id }, onclick: () => go(p.id) }, h("span", { "aria-hidden": "true" }, p.icon), p.title)),
-          );
-        }
-      }
-      fill(body, h("div", { class: "settings-card-shell" }, navEl, pageEl));
-    },
-    onOpen(params) {
-      if (params?.panel) go(params.panel, params);
-      else if (!mounted) go(active, params || {});
-    },
-    onClose() { stop(); },
-  };
+export function toggleSettings(panelId) {
+  if (settingsDialog) settingsDialog.close();
+  else openSettings(panelId);
 }
 
 export const teamWidget = makeTabbedWidget({
@@ -132,17 +152,18 @@ export const autoWidget = makeTabbedWidget({
   tabIds: AUTO_TABS, defaultTab: "schedules",
 });
 
-export const settingsWidget = makeSettingsWidget();
-
 export function openPanel(panelId, params = {}) {
   if (!params.inSettings && TEAM_TABS.includes(panelId)) {
+    closePanels();
     openCard("team", { ...params, panel: panelId });
   } else if (!params.inSettings && AUTO_TABS.includes(panelId)) {
+    closePanels();
     openCard("auto", { ...params, panel: panelId });
   } else {
-    openCard("settings", { ...params, panel: panelId });
+    openSettings(panelId, params);
   }
 }
 
-// Cards stay open alongside chat until closed via their top-bar button or ✕.
-export function closePanels() {}
+export function closePanels() {
+  if (settingsDialog) settingsDialog.close();
+}

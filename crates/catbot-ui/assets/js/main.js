@@ -25,7 +25,7 @@ import { openAsset } from "./assets_view.js";
 import { askPairing } from "./pairing.js";
 import { createBotChat } from "./chat/bot_chat.js";
 import { createTeamChat } from "./chat/team_chat.js";
-import { registerPanels, openPanel, closePanels, teamWidget, autoWidget, settingsWidget } from "./panels/window.js";
+import { registerPanels, openPanel, closePanels, teamWidget, autoWidget } from "./panels/window.js";
 import { enginesPanel } from "./panels/engines.js";
 import { expansionsPanel } from "./panels/expansions.js";
 import { usagePanel } from "./panels/usage.js";
@@ -69,7 +69,7 @@ const chatWidget = {
   },
 };
 
-for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, pdfsWidget, auditWidget, skydiveWidget, modelsWidget, modulesWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
+for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, pdfsWidget, auditWidget, skydiveWidget, modelsWidget, modulesWidget, remoteWidget, teamWidget, autoWidget]) registerWidget(w);
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 startStudioMode($("mode-switch"));

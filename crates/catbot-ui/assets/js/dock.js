@@ -9,6 +9,7 @@ import { isPdfAsset } from "./pdfs.js";
 import { waiting } from "./inbox.js";
 import { isOpen, toggleCard, onBoardChange } from "./board.js";
 import { openConnectionDialog } from "./pairing.js";
+import { toggleSettings } from "./panels/window.js";
 
 let bar = null;
 let code = null;
@@ -125,17 +126,7 @@ const GROUPS = [
   ],
 ];
 
-function syncSettingsTrigger() {
-  const btn = document.getElementById("btn-top-settings");
-  if (!btn) return;
-  const open = isOpen("settings");
-  btn.classList.toggle("active", open);
-  btn.setAttribute("aria-pressed", String(open));
-  btn.title = `${open ? "Close" : "Open"} Settings (Ctrl+,)`;
-}
-
 function drawBar() {
-  syncSettingsTrigger();
   if (!bar) return;
   const at = document.activeElement?.dataset?.dock;
   const items = [];
@@ -163,7 +154,7 @@ function drawBar() {
 export function startDock(el) {
   bar = el;
   const settingsBtn = document.getElementById("btn-top-settings");
-  if (settingsBtn) settingsBtn.onclick = () => toggleCard("settings");
+  if (settingsBtn) settingsBtn.onclick = () => toggleSettings();
   watch(["drive", "slots", "modules", "devices", "pages", "mcpServers", "asks", "inbox", "assets"], drawBar);
   onBoardChange(drawBar);
   drawBar();

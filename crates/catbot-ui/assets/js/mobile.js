@@ -7,6 +7,7 @@ import { waiting } from "./inbox.js";
 import { dialogOpen, closeMenu } from "./dialogs.js";
 import { openConnectionDialog } from "./pairing.js";
 import { BUILT_IN_MODULE_SLOTS, switchMode } from "./studio_mode.js";
+import { openSettings } from "./panels/window.js";
 
 const TABS = [
   { id: "chat", icon: "◈", label: "Chat" },
@@ -73,6 +74,12 @@ function syncDom() {
 }
 
 export function showMobileCard(cardId) {
+  if (cardId === "settings") {
+    moreOpen = false;
+    syncDom();
+    openSettings();
+    return;
+  }
   if (isExpansionOpen()) switchMode("catbot");
   activeCard = cardId;
   moreOpen = false;

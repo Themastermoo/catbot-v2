@@ -388,6 +388,8 @@ progress { accent-color: var(--accent); height: 7px; }
   .settings-card-shell .panel-nav-item { white-space: nowrap; padding: 4px 8px; font-size: 11.5px; }
 }
 .panel-window { width: min(1080px, 95vw); height: min(780px, 92vh); overflow: hidden; }
+.settings-popover { border-color: rgb(var(--c-gold) / 0.36); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgb(var(--c-gold) / 0.14); animation: popoverIn 0.16s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes popoverIn { from { opacity: 0; transform: translateY(-6px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .panel-window > .dialog-body { flex: 1; min-height: 0; flex-direction: row; gap: 14px; }
 .panel-nav { width: 158px; flex-shrink: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; padding-right: 6px; border-right: 1px solid var(--border); }
 .panel-nav-head { font-size: 11px; color: var(--muted); padding: 9px 8px 3px; }

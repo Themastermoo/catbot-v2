@@ -5,13 +5,13 @@ export const ALL = [
   "chief", "bots", "chat", "projects", "stage",
   "generations", "apps", "pdfs", "audit",
   "gpus", "inbox", "skydive", "models", "modules", "remote",
-  "team", "auto", "settings",
+  "team", "auto",
 ];
 
 const DEFAULT_HIDDEN = new Set([
   "generations", "apps", "pdfs", "audit",
   "gpus", "inbox", "skydive", "models", "modules", "remote",
-  "team", "auto", "settings",
+  "team", "auto",
 ]);
 
 export function defaultBoard() {
@@ -116,7 +116,7 @@ export function openCard(board, id, homes) {
     list.splice(at, 0, { id, weight: Math.max(0.14, saved.weight || 0.35), collapsed: false });
     return normalizeBoard(board);
   }
-  const wideTool = id === "team" || id === "auto" || id === "settings";
+  const wideTool = id === "team" || id === "auto";
   if (wideTool && cols.length <= 2) {
     const width = 0.4;
     for (const c of cols) c.width *= 1 - width;
