@@ -37,11 +37,21 @@ pub struct Patience {
     pub tries: Option<u32>,
     /// The first wait before another try. It doubles each time, to a minute at most.
     pub first_wait: Duration,
+    /// Ollama `keep_alive` in minutes (`Some(u32::MAX)` means `-1` / never unload).
+    pub keep_alive_minutes: Option<u32>,
+    /// Send `think: false` on local Ollama models when the bot has no explicit Thinking effort.
+    pub default_think_off: bool,
 }
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { quiet: None, tries: None, first_wait: Duration::from_secs(2) }
+        Self {
+            quiet: None,
+            tries: None,
+            first_wait: Duration::from_secs(2),
+            keep_alive_minutes: Some(30),
+            default_think_off: true,
+        }
     }
 }
 

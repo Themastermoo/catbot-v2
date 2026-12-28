@@ -1311,6 +1311,10 @@ impl AssembledHost {
         }
         let os_bridge = Arc::new(OsBridge::new(Arc::clone(&approval_port)));
         let chief_bot_id = Arc::new(Mutex::new(chief_bot_id));
+        if !in_memory {
+            let local_prefs = crate::local_prefs::LocalModelPrefs::load(&config.home_dir);
+            engine_hub.set_local_patience(local_prefs.to_patience());
+        }
         let team = Arc::new(TeamDesk::new(TeamParts {
             ledger: Arc::clone(&ledger),
             bus: foundation.registry.event_bus().clone(),
@@ -1436,6 +1440,10 @@ impl AssembledHost {
             RunnerSettings::new(config.home_dir.clone()),
         );
         team.watch(&turn_runner);
+        if let (Some(chief_ref), Some(usage_book)) = (&team.chief, &engine_usage) {
+            let book = Arc::clone(usage_book);
+            chief_ref.connect_spend_summary(Arc::new(move || book.brief_spend_line()));
+        }
         let (hub, chief) = (chat_hub.clone(), chief_bot_id.clone());
         tools.svg.connect(Arc::new(ClaudeOnce {
             engines: engine_hub.clone(),

@@ -29,7 +29,7 @@ const FILES: &[(&str, &[u8])] = files![
     "js/chat/drafts.js", "js/chat/later.js", "js/chat/live_voice.js", "js/chat/markdown.js", "js/chat/messages.js", "js/chat/mic.js",
     "js/chat/step_words.js", "js/chat/steps.js", "js/chat/suggest.js", "js/chat/team_chat.js", "js/chat/threads.js",
     "js/panels/apps.js", "js/panels/bursts.js", "js/panels/bot_settings.js", "js/panels/chief_settings.js", "js/panels/connections.js",
-    "js/panels/email.js", "js/panels/engines.js", "js/panels/expansions.js", "js/panels/handoffs.js", "js/panels/looks.js", "js/panels/notes.js",
+    "js/panels/email.js", "js/panels/engines.js", "js/panels/expansions.js", "js/panels/handoffs.js", "js/panels/local_models.js", "js/panels/looks.js", "js/panels/notes.js",
     "js/panels/model_menu.js", "js/panels/parts.js", "js/panels/recovery.js", "js/panels/sandbox.js", "js/panels/schedules.js", "js/panels/skills.js", "js/panels/system.js",
     "js/panels/tasks.js", "js/panels/teammap.js", "js/panels/triggers.js", "js/panels/usage.js", "js/panels/window.js",
 ];

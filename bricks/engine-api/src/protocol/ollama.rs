@@ -13,6 +13,13 @@ static CALLS: AtomicU64 = AtomicU64::new(1);
 pub async fn ask(request: &Request<'_>, sink: &Sink<'_>) -> Result<Round, Failure> {
     let (engine, turn) = (request.engine, request.turn);
     let mut body = json!({ "model": turn.model, "messages": messages(request), "stream": true });
+    if let Some(mins) = engine.patience.keep_alive_minutes {
+        if mins == u32::MAX {
+            body["keep_alive"] = json!(-1);
+        } else if mins > 0 {
+            body["keep_alive"] = json!(format!("{mins}m"));
+        }
+    }
     if let Some(room) = turn.max_context {
         body["options"]["num_ctx"] = json!(room);
     }
@@ -21,6 +28,7 @@ pub async fn ask(request: &Request<'_>, sink: &Sink<'_>) -> Result<Round, Failur
     }
     if request.allowed.thinking {
         match turn.effort.as_deref() {
+            None if engine.patience.default_think_off => body["think"] = json!(false),
             None => {}
             Some("off" | "none") => body["think"] = json!(false),
             Some("on") => body["think"] = json!(true),

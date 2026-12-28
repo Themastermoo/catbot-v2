@@ -397,6 +397,7 @@ dependencies = [
  "approval-port",
  "async-trait",
  "chrono",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

@@ -38,19 +38,34 @@ function watchScreen(bot, address) {
   openDialog({ title: `${bot.name}'s screen`, width: 1100, body: [h("iframe", { class: "screen-frame", title: `${bot.name}'s screen`, src: at.href })] });
 }
 
-export const computersPanel = panel("computers", "🖥", "Bots' computers", "Bots' computers", "A bot can have a computer of its own, closed off from yours, to work in.", async (draw) => {
+export const computersPanel = panel("computers", "🖥", "Bots' computers", "Bots' computers", "A bot can have a computer of its own — a local Docker/Podman container or a Boat cloud computer.", async (draw) => {
   const r = await get("/rpc/v1/computers");
   const at = new Map((r.computers || []).map((c) => [c.bot_id, c]));
   const act = (bot, what, failed) => async (e) => { await attempt(() => post(`/rpc/v1/computers/${id(bot.bot_id)}/${what}`), { button: e.currentTarget, failed }); draw(); };
-  return [r.image_problem || r.problem ? h("div", { class: "problem" }, r.image_problem || r.problem) : null, state.bots.map((bot) => {
-    const c = at.get(bot.bot_id) || {};
-    const on = /^(on|running|starting)/.test(c.state || "");
-    return card(row(botTag(bot.bot_id), pill(c.state || "none yet", on ? "ok" : "muted")), c.problem ? h("div", { class: "problem" }, c.problem) : null,
-      h("div", { class: "chat-banner-row" }, c.state === "on" ? h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(async () => watchScreen(bot, (await get(`/rpc/v1/computers/${id(bot.bot_id)}/view`)).watch), { button: e.currentTarget, failed: "No screen" }) }, "Watch") : null,
-        c.state === "on" ? h("button", { class: "btn btn-sm", title: "The bot waits while you use it", onclick: (e) => attempt(async () => { await post(`/rpc/v1/computers/${id(bot.bot_id)}/hold`, { held: !c.held }); if (!c.held) watchScreen(bot, (await get(`/rpc/v1/computers/${id(bot.bot_id)}/view`)).use); draw(); }, { button: e.currentTarget, failed: "Not changed" }) }, c.held ? "Hand it back" : "Use it myself") : null,
-        on ? h("button", { class: "btn btn-sm", onclick: act(bot, "stop", "Did not stop") }, "Stop") : h("button", { class: "btn btn-sm btn-accent", onclick: act(bot, "start", "Did not start") }, "Start"),
-        c.state ? h("button", { class: "btn btn-sm btn-danger", onclick: async (e) => { const button = e.currentTarget; if (await confirmDialog(`Make ${bot.name}'s computer new?`, "Everything on it is gone after this.", "Make it new")) act(bot, "reset", "Not reset")({ currentTarget: button }); } }, "Reset") : null));
-  })];
+  return [
+    r.image_problem || r.problem ? h("div", { class: "problem" }, r.image_problem || r.problem) : null,
+    small(r.boat_configured ? "Boat cloud computers: connected." : "Boat cloud computers: set CATBOT_BOAT_API_KEY to enable cloud mode."),
+    state.bots.map((bot) => {
+      const c = at.get(bot.bot_id) || {};
+      const on = /^(on|running|starting)/.test(c.state || "");
+      const kind = c.kind || "container";
+      return card(
+        row(botTag(bot.bot_id), pill(c.state ? `${kind} · ${c.state}` : "none yet", on ? "ok" : "muted")),
+        c.problem ? h("div", { class: "problem" }, c.problem) : null,
+        h("div", { class: "chat-banner-row" },
+          h("select", {
+            "aria-label": `${bot.name} computer kind`,
+            value: kind,
+            onchange: (e) => attempt(async () => { await put(`/rpc/v1/computers/${id(bot.bot_id)}`, { on: true, kind: e.target.value }); draw(); }, { failed: "Could not switch computer kind" }),
+          },
+          h("option", { value: "container", selected: kind === "container" }, "Local container"),
+          h("option", { value: "boat", selected: kind === "boat" }, "Boat cloud")),
+          c.state === "on" && kind !== "boat" ? h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(async () => watchScreen(bot, (await get(`/rpc/v1/computers/${id(bot.bot_id)}/view`)).watch), { button: e.currentTarget, failed: "No screen" }) }, "Watch") : null,
+          c.state === "on" && kind !== "boat" ? h("button", { class: "btn btn-sm", title: "The bot waits while you use it", onclick: (e) => attempt(async () => { await post(`/rpc/v1/computers/${id(bot.bot_id)}/hold`, { held: !c.held }); if (!c.held) watchScreen(bot, (await get(`/rpc/v1/computers/${id(bot.bot_id)}/view`)).use); draw(); }, { button: e.currentTarget, failed: "Not changed" }) }, c.held ? "Hand it back" : "Use it myself") : null,
+          on ? h("button", { class: "btn btn-sm", onclick: act(bot, "stop", "Did not stop") }, "Stop") : h("button", { class: "btn btn-sm btn-accent", onclick: act(bot, "start", "Did not start") }, "Start"),
+          c.state ? h("button", { class: "btn btn-sm btn-danger", onclick: async (e) => { const button = e.currentTarget; if (await confirmDialog(`Make ${bot.name}'s computer new?`, "Everything on it is gone after this.", "Make it new")) act(bot, "reset", "Not reset")({ currentTarget: button }); } }, "Reset") : null));
+    }),
+  ];
 }, "computers.changed");
 
 /** Who draws this one: "" for the one in the settings, else the person's pick; null when closed. */

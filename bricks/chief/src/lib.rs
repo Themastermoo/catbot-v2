@@ -58,12 +58,15 @@ pub fn migrations() -> Vec<SqlMigration> {
     }]
 }
 
+pub(crate) type SpendReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 pub(crate) struct Inner {
     pub(crate) ledger: Arc<Mutex<SqlLedger>>,
     pub(crate) links: CrewLinks,
     pub(crate) jobs: Arc<dyn JobRunPort>,
     pub(crate) admin: Arc<dyn TeamAdminPort>,
     asks: RwLock<Arc<dyn ApprovalAskPort>>,
+    pub(crate) spend_reader: RwLock<Option<SpendReader>>,
     /// Questions to the person that are open now.
     pub(crate) waiting: Mutex<HashMap<Uuid, watch::Waiting>>,
 }
@@ -77,7 +80,11 @@ impl Chief {
     /// Until `connect_asks`, every proposal is declined: there is nobody to say yes.
     pub fn new(ledger: Arc<Mutex<SqlLedger>>, links: CrewLinks, jobs: Arc<dyn JobRunPort>, admin: Arc<dyn TeamAdminPort>) -> Result<Self, LedgerError> {
         ledger.lock().unwrap().apply_migrations(&migrations())?;
-        Ok(Self { inner: Arc::new(Inner { ledger, links, jobs, admin, asks: RwLock::new(Arc::new(DenyAll)), waiting: Mutex::default() }) })
+        Ok(Self { inner: Arc::new(Inner { ledger, links, jobs, admin, asks: RwLock::new(Arc::new(DenyAll)), spend_reader: RwLock::new(None), waiting: Mutex::default() }) })
+    }
+
+    pub fn connect_spend_summary(&self, reader: SpendReader) {
+        *self.inner.spend_reader.write().unwrap() = Some(reader);
     }
 
     pub fn connect_asks(&self, asks: Arc<dyn ApprovalAskPort>) {

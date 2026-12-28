@@ -448,6 +448,7 @@ impl SqliteChatHub {
                     continue;
                 }
                 let now_s = Utc::now().to_rfc3339();
+                let mut pending_steps: Vec<serde_json::Value> = Vec::new();
                 for (v1_msg_id, raw_role, body, at) in rows {
                     let key = v1_msg_id.to_string();
                     let already: bool = tx
@@ -461,17 +462,44 @@ impl SqliteChatHub {
                         messages_skipped_existing += 1;
                         continue;
                     }
-                    let (role, sender) = match raw_role.to_ascii_lowercase().as_str() {
+                    let role_lc = raw_role.to_ascii_lowercase();
+                    if matches!(role_lc.as_str(), "tool" | "step" | "tool_use" | "tool_result" | "activity" | "action") {
+                        let trimmed = body.trim();
+                        let (tool_name, summary) = trimmed
+                            .split_once(char::is_whitespace)
+                            .unwrap_or(("tool", trimmed));
+                        pending_steps.push(serde_json::json!({
+                            "tool": tool_name,
+                            "summary": summary.trim(),
+                            "ok": true,
+                            "output_preview": "",
+                        }));
+                        tx.execute(
+                            "INSERT INTO chat_v1_import_map (v1_kind, v1_id, v2_id, imported_at)
+                             VALUES ('message', ?1, 'folded-step', ?2)",
+                            params![key, now_s],
+                        )?;
+                        continue;
+                    }
+                    let (role, sender) = match role_lc.as_str() {
                         "user" | "person" | "human" => ("user", "You".to_string()),
                         "system" => ("system", "System".to_string()),
                         _ => ("assistant", format!("@{bot_slug}")),
+                    };
+                    let trace_json = if role == "assistant" && !pending_steps.is_empty() {
+                        let s = serde_json::to_string(&pending_steps).ok();
+                        pending_steps.clear();
+                        s
+                    } else {
+                        pending_steps.clear();
+                        None
                     };
                     let ts = if at.trim().is_empty() { &now_s } else { &at };
                     tx.execute(
                         "INSERT INTO chat_messages
                          (thread_id, role, sender, content, slot_id, prompt_tokens, cached_tokens, completion_tokens, tool_trace_json, created_at)
-                         VALUES (?1, ?2, ?3, ?4, 'v1-import', 0, 0, 0, NULL, ?5)",
-                        params![v2_tid.to_string(), role, sender, body, ts],
+                         VALUES (?1, ?2, ?3, ?4, 'v1-import', 0, 0, 0, ?5, ?6)",
+                        params![v2_tid.to_string(), role, sender, body, trace_json, ts],
                     )?;
                     let inserted_id = tx.last_insert_rowid();
                     tx.execute(

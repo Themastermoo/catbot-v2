@@ -35,7 +35,12 @@ pub async fn converse(engine: &ApiEngine, turn: &EngineTurn, speaker: &Speaker) 
     let endless = engine.local && engine.patience.tries.is_none();
     let mut messages = turn.messages.clone();
     let pictured = (!turn.images.is_empty()).then(|| messages.iter().rposition(|m| matches!(m, EngineMessage::User { .. }))).flatten();
-    let mut allowed = Allowed { tools: !turn.tools.is_empty(), usage: true, pictures: pictured.is_some(), thinking: turn.effort.is_some() };
+    let mut allowed = Allowed {
+        tools: !turn.tools.is_empty(),
+        usage: true,
+        pictures: pictured.is_some(),
+        thinking: turn.effort.is_some() || (engine.local && engine.patience.default_think_off),
+    };
     let (mut usage, mut cost, mut context) = (EngineUsage::default(), None, ContextFill { limit_tokens: turn.max_context, ..ContextFill::default() });
     // The answer so far, when it was cut and is being carried on.
     let mut carried = String::new();

@@ -11,6 +11,7 @@ mod chat;
 mod desktop;
 mod engines;
 mod expansions;
+mod local_models;
 mod notes;
 mod ops;
 mod pets;
@@ -28,6 +29,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .merge(desktop::home())
         .merge(engines::home())
         .merge(expansions::home())
+        .merge(local_models::home())
         .merge(notes::home())
         .merge(ops::home())
         .merge(pets::home())

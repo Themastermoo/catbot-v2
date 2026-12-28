@@ -30,14 +30,16 @@ export const voicePanel = {
   id: "voice", group: "Catbot", icon: "🔊", title: "Voice",
   mount(body) {
     const out = h("div", { class: "stack" });
-    fill(body, lead("How Catbot listens and speaks. Kokoro, Piper and Whisper run on this computer."), out);
+    fill(body, lead("How Catbot listens and speaks. Kokoro, Piper and Whisper run locally; OpenAI and ElevenLabs provide online voices."), out);
     showLoaded(out, "Voice", async () => {
       const { settings: s } = await get("/rpc/v1/voice/settings");
       const save = async (change) => { Object.assign(s, (await put("/rpc/v1/voice/settings", { ...s, ...change })).settings || change); };
       const line = (label, key) => h("label", null, h("span", null, label), h("input", { type: "text", name: key, value: s[key] ?? "" }));
+      const replySelect = h("select", { name: "reply_engine", value: s.reply_engine || "kokoro" },
+        [["kokoro", "Kokoro (Local)"], ["piper", "Piper (Local)"], ["openai", "OpenAI TTS (Online)"], ["elevenlabs", "ElevenLabs (Online)"]].map(([v, l]) => h("option", { value: v, selected: (s.reply_engine || "kokoro") === v }, l)));
       return [
         card(toggle("Listen: write what I say", s.listen_enabled, (listen_enabled) => save({ listen_enabled })), toggle("Speak: read replies aloud", s.reply_enabled, (reply_enabled) => save({ reply_enabled }))),
-        card(form([line("Listening engine", "listen_engine"), line("Listening model", "listen_model"), line("Speaking engine", "reply_engine"), line("Voice", "default_voice")], "Save", (v) => save(v), { done: "Voice saved." }), h("button", { class: "btn btn-sm self-start", onclick: () => speak("Hello. This is how I sound now.") }, "🔊 Hear it")),
+        card(form([line("Listening engine", "listen_engine"), line("Listening model", "listen_model"), h("label", null, h("span", null, "Speaking engine"), replySelect), line("Voice (e.g. af_heart, alloy, nova, or ElevenLabs voice ID)", "default_voice")], "Save", (v) => save(v), { done: "Voice saved." }), h("button", { class: "btn btn-sm self-start", onclick: () => speak("Hello. This is how I sound now.") }, "🔊 Hear it")),
       ];
     });
   },

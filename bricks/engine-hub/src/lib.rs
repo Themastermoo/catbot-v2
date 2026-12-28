@@ -162,6 +162,11 @@ impl EngineHub {
         Ok(shown)
     }
 
+    /// Reads a stored API key for internal host features (e.g. online TTS). Never exposed to bots or HTTP.
+    pub fn api_key(&self, engine_id: &str) -> Option<String> {
+        catalogue::find(engine_id).ok().and_then(|e| self.key_of(e))
+    }
+
     pub fn clear_api_key(&self, engine_id: &str) -> Result<(), EngineError> {
         let engine = catalogue::find(engine_id)?;
         self.secrets.clear_key(engine.id)?;

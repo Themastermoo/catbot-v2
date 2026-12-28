@@ -38,6 +38,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .route("/rpc/v1/engines/openrouter/logged-in", get(openrouter_back))
         .route("/rpc/v1/engines/chatgpt/sign-out", post(sign_out_plan))
         .route("/rpc/v1/usage", get(usage))
+        .route("/rpc/v1/usage/limits", get(get_spend_limits).put(put_spend_limits))
 }
 
 /// Served to paired devices too, behind their key. Leave out what only the home computer may do.
@@ -152,11 +153,45 @@ async fn usage(Query(q): Query<UsageQuery>, State(host): Host) -> Answer {
             .collect()
     };
     let engine_name = |id: &str| host.engine_hub.describe_engine(id, &[]).ok().map(|e| e.name);
+    let mut limits: Vec<Value> = host
+        .engine_hub
+        .limit_lines()
+        .await
+        .into_iter()
+        .map(|l| json!(l))
+        .collect();
+    let spend_status = host.engine_usage.as_ref().map(|book| {
+        for w in book.claude_plan_windows() {
+            limits.push(json!(w));
+        }
+        book.spend_status()
+    });
     Ok(Json(json!({
         "bots": named(kept.bots, &|id| bots.get(id).cloned()),
         "engines": named(kept.engines, &engine_name),
-        "limits": host.engine_hub.limit_lines().await,
+        "limits": limits,
+        "spend": spend_status,
     })))
+}
+
+async fn get_spend_limits(State(host): Host) -> Answer {
+    let Some(book) = &host.engine_usage else {
+        return Err(bad(StatusCode::SERVICE_UNAVAILABLE, "Usage tracking is unavailable."));
+    };
+    Ok(Json(json!({ "limits": book.get_limits(), "spend": book.spend_status() })))
+}
+
+async fn put_spend_limits(
+    headers: HeaderMap,
+    State(host): Host,
+    Json(body): Json<engine_usage::SpendLimits>,
+) -> Answer {
+    at_home(&headers)?;
+    let Some(book) = &host.engine_usage else {
+        return Err(bad(StatusCode::SERVICE_UNAVAILABLE, "Usage tracking is unavailable."));
+    };
+    let saved = book.set_limits(body).map_err(|e| bad(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "ok": true, "limits": saved, "spend": book.spend_status() })))
 }
 
 #[cfg(test)]

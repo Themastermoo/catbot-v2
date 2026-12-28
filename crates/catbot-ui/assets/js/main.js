@@ -27,6 +27,7 @@ import { registerPanels, openPanel, closePanels, teamWidget, autoWidget, setting
 import { enginesPanel } from "./panels/engines.js";
 import { expansionsPanel } from "./panels/expansions.js";
 import { usagePanel } from "./panels/usage.js";
+import { localModelsPanel } from "./panels/local_models.js";
 import { teamMapPanel } from "./panels/teammap.js";
 import { tasksPanel } from "./panels/tasks.js";
 import { handoffsPanel } from "./panels/handoffs.js";
@@ -47,7 +48,7 @@ import { maybeStartFirstRunTour } from "./tour.js";
 const $ = (id) => document.getElementById(id);
 
 startTheme();
-registerPanels(enginesPanel, usagePanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
+registerPanels(enginesPanel, usagePanel, localModelsPanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
   appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, expansionsPanel, pagesPanel, notesPanel,
   voicePanel, looksPanel, sandboxPanel, recoveryPanel, devicesPanel, auditPanel, v1Panel);
 

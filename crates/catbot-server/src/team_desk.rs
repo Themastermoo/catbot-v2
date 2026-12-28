@@ -3,7 +3,7 @@
 //!
 //! Each brick is optional. One that cannot start turns off only its own part.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,6 +59,8 @@ pub struct TeamDesk {
     bus: EventBus,
     /// Who started the turns that run now.
     origins: Mutex<HashMap<Uuid, TurnOrigin>>,
+    /// Desktop app names seen on the last poll (for `TriggerKind::App` opened/closed events).
+    seen_apps: Mutex<Option<HashSet<String>>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -113,6 +115,7 @@ impl TeamDesk {
             turns,
             bus,
             origins: Mutex::default(),
+            seen_apps: Mutex::default(),
             tasks: Mutex::default(),
         }
     }
@@ -226,6 +229,63 @@ impl TeamDesk {
             && let Some(chief) = &self.chief
         {
             chief.tick(now);
+        }
+        if count.is_multiple_of(3) {
+            self.poll_app_events();
+        }
+    }
+
+    /// Watches desktop process names when at least one enabled `TriggerKind::App` exists, firing
+    /// `opened` and `closed` `AppEvent`s into `automation-hub`. Zero overhead when no app triggers exist.
+    fn poll_app_events(&self) {
+        use crew_port::{AppEvent, ArrivalsPort, CrewPort};
+        let Some(triggers) = &self.triggers else { return; };
+        let app_triggers: Vec<_> = triggers
+            .list()
+            .into_iter()
+            .filter(|t| t.enabled && matches!(t.kind, automation_hub::TriggerKind::App))
+            .collect();
+        if app_triggers.is_empty() {
+            return;
+        }
+        let mut current = HashSet::new();
+        #[cfg(target_os = "linux")]
+        if let Ok(rd) = std::fs::read_dir("/proc") {
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                    let app = comm.trim().to_ascii_lowercase();
+                    if !app.is_empty() {
+                        current.insert(app);
+                    }
+                }
+            }
+        }
+        let mut guard = self.seen_apps.lock().unwrap();
+        let Some(prev) = guard.replace(current.clone()) else {
+            return;
+        };
+        drop(guard);
+
+        let allowed: Vec<String> = self.crew.bots().into_iter().map(|b| b.id).collect();
+        for app in current.difference(&prev) {
+            triggers.app_event(&AppEvent {
+                app: app.clone(),
+                event: "opened".into(),
+                data: serde_json::json!({ "app": app, "event": "opened" }),
+                allowed_bots: allowed.clone(),
+            });
+        }
+        for app in prev.difference(&current) {
+            triggers.app_event(&AppEvent {
+                app: app.clone(),
+                event: "closed".into(),
+                data: serde_json::json!({ "app": app, "event": "closed" }),
+                allowed_bots: allowed.clone(),
+            });
         }
     }
 

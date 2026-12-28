@@ -87,6 +87,9 @@ export function createBotChat({ runStudio }) {
     const same = botId === state.activeBot;
     localStorage.setItem("catbot_v2_bot", botId);
     set({ chatMode: "bot", activeBot: botId, ...(same ? {} : { threads: [], activeThreadId: null }) });
+    // Quietly pre-warm Ollama if this bot uses a local model (no-op when disabled in Local Models Settings).
+    const picked = botOr(botId);
+    if (picked?.engine_id === "ollama") post("/rpc/v1/local-models/warmup", { bot_id: botId }).catch(() => {});
     try {
       const { threads: list = [] } = await get(`/rpc/v1/bots/${id(botId)}/threads`);
       if (mine !== opening) return;

@@ -31,6 +31,13 @@ pub fn migrations() -> Vec<SqlMigration> {
                   since TEXT NOT NULL
               );"
         .into(),
+    }, SqlMigration {
+        block_id: "computers".into(),
+        revision: 2,
+        description: "add kind and boat_sandbox for Boat cloud computers".into(),
+        sql: "ALTER TABLE computers_boxes ADD COLUMN kind TEXT NOT NULL DEFAULT 'container';
+              ALTER TABLE computers_boxes ADD COLUMN boat_sandbox TEXT NOT NULL DEFAULT '';"
+            .into(),
     }]
 }
 
@@ -38,6 +45,10 @@ pub fn migrations() -> Vec<SqlMigration> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub bot_id: String,
+    /// "container" (local Docker/Podman) or "boat" (Boat cloud computer).
+    pub kind: String,
+    /// Its sandbox id at Boat, once created.
+    pub boat_sandbox: String,
     /// "open", "listed" (only `sites`) or "offline".
     pub network: String,
     pub sites: Vec<String>,
@@ -47,12 +58,16 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    pub(crate) fn is_boat(&self) -> bool {
+        self.kind == "boat"
+    }
+
     fn way(&self) -> String {
         if self.network == "listed" { format!("listed:{}", self.sites.join(",")) } else { self.network.clone() }
     }
 
     fn gated(&self) -> bool {
-        self.network != "open"
+        !self.is_boat() && self.network != "open"
     }
 }
 
@@ -61,8 +76,19 @@ impl Entry {
 pub struct Change {
     /// Gives the bot a computer, or takes it away with everything on it.
     pub on: Option<bool>,
+    /// "container" (local) or "boat" (Boat cloud computer).
+    pub kind: Option<String>,
     pub network: Option<String>,
     pub sites: Option<Vec<String>>,
+}
+
+fn boat_config() -> Option<(String, String)> {
+    let key = std::env::var("CATBOT_BOAT_API_KEY").ok().filter(|k| !k.trim().is_empty())?;
+    let base = std::env::var("CATBOT_BOAT_API_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "https://api.boat.dev".into());
+    Some((base.trim_end_matches('/').to_string(), key))
 }
 
 /// What is known of a box while Catbot runs.
@@ -157,8 +183,19 @@ impl Computers {
     fn entries(&self) -> Vec<Entry> {
         let guard = self.ledger.lock().unwrap();
         let read = || {
-            let mut stmt = guard.connection().prepare("SELECT bot_id, network, sites_json, made_as, since FROM computers_boxes ORDER BY since")?;
-            stmt.query_map([], |r| Ok(Entry { bot_id: r.get(0)?, network: r.get(1)?, sites: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(), made_as: r.get(3)?, since: r.get(4)? }))?.collect::<rusqlite::Result<Vec<_>>>()
+            let mut stmt = guard.connection().prepare("SELECT bot_id, kind, boat_sandbox, network, sites_json, made_as, since FROM computers_boxes ORDER BY since")?;
+            stmt.query_map([], |r| {
+                Ok(Entry {
+                    bot_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    boat_sandbox: r.get(2)?,
+                    network: r.get(3)?,
+                    sites: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+                    made_as: r.get(5)?,
+                    since: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
         };
         read().unwrap_or_default()
     }
@@ -173,8 +210,8 @@ impl Computers {
             .unwrap()
             .connection()
             .execute(
-                "INSERT OR REPLACE INTO computers_boxes (bot_id, network, sites_json, made_as, since) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![e.bot_id, e.network, serde_json::to_string(&e.sites).unwrap_or_default(), e.made_as, e.since],
+                "INSERT OR REPLACE INTO computers_boxes (bot_id, kind, boat_sandbox, network, sites_json, made_as, since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![e.bot_id, e.kind, e.boat_sandbox, e.network, serde_json::to_string(&e.sites).unwrap_or_default(), e.made_as, e.since],
             )
             .map(|_| ())
             .map_err(|e| format!("couldn't save the computer: {e}"))
@@ -196,11 +233,14 @@ impl Computers {
         let live = self.with(&e.bot_id, |l| l.clone());
         let state = match live.busy {
             Some(busy) => busy,
+            None if e.is_boat() => {
+                if !e.boat_sandbox.is_empty() && live.port.is_some() { "on" } else { "off" }
+            }
             None if self.running(&container(&e.bot_id)).await == Some(true) => "on",
             None => "off",
         };
         json!({
-            "bot_id": e.bot_id, "since": e.since, "state": state, "problem": live.problem, "watching": live.viewers,
+            "bot_id": e.bot_id, "kind": e.kind, "boat_sandbox": e.boat_sandbox, "since": e.since, "state": state, "problem": live.problem, "watching": live.viewers,
             "held": live.held, "network": e.network, "sites": e.sites,
         })
     }
@@ -211,7 +251,7 @@ impl Computers {
         for e in self.entries() {
             bots.push(self.shown(&e).await);
         }
-        json!({ "program": self.program.name(), "image": image, "image_problem": problem, "idle_minutes": self.idle.as_secs() / 60, "computers": bots })
+        json!({ "program": self.program.name(), "boat_configured": boat_config().is_some(), "image": image, "image_problem": problem, "idle_minutes": self.idle.as_secs() / 60, "computers": bots })
     }
 
     /// Gives a bot a computer, takes it away, or sets its way to the internet.
@@ -226,14 +266,31 @@ impl Computers {
             (self.tell)();
             return Ok(());
         }
+        let want_kind = c.kind.as_deref().unwrap_or("container");
+        if !matches!(want_kind, "container" | "boat") {
+            return Err("computer kind must be 'container' or 'boat'".into());
+        }
         let mut e = match (self.entry(bot_id), c.on) {
             (Some(e), _) => e,
             (None, Some(true)) => {
-                self.program.name().ok_or(NONE)?;
-                Entry { bot_id: bot_id.into(), network: "open".into(), sites: vec![], made_as: String::new(), since: Utc::now().to_rfc3339() }
+                if want_kind != "boat" {
+                    self.program.name().ok_or(NONE)?;
+                }
+                Entry {
+                    bot_id: bot_id.into(),
+                    kind: want_kind.into(),
+                    boat_sandbox: String::new(),
+                    network: "open".into(),
+                    sites: vec![],
+                    made_as: String::new(),
+                    since: Utc::now().to_rfc3339(),
+                }
             }
             (None, _) => return Err("this bot has no computer".into()),
         };
+        if let Some(kind) = c.kind {
+            e.kind = kind;
+        }
         if let Some(network) = c.network {
             if !matches!(network.as_str(), "open" | "listed" | "offline") {
                 return Err("a computer's internet is open, listed or offline".into());
@@ -259,6 +316,11 @@ impl Computers {
 
     /// Starts a bot's computer, making it first if need be, and waits until its screen answers.
     pub async fn start(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
+        if let Some(e) = self.entry(bot_id)
+            && e.is_boat()
+        {
+            return self.start_boat(bot_id).await;
+        }
         self.program.name().ok_or(NONE)?;
         let turn = self.turn(bot_id);
         let _turn = turn.lock().await;
@@ -382,7 +444,65 @@ impl Computers {
         Ok(())
     }
 
+    async fn start_boat(&self, bot_id: &str) -> Result<(), String> {
+        let Some((base, key)) = boat_config() else {
+            return Err("Boat cloud computers need CATBOT_BOAT_API_KEY configured in your environment.".into());
+        };
+        let mut e = self.need(bot_id)?;
+        self.with(bot_id, |l| (l.busy, l.problem) = (Some("starting"), None));
+        (self.tell)();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|err| err.to_string())?;
+        let url = if e.boat_sandbox.is_empty() {
+            format!("{base}/v1/sandboxes")
+        } else {
+            format!("{base}/v1/sandboxes/{}/start", e.boat_sandbox)
+        };
+        let resp = client
+            .post(&url)
+            .bearer_auth(&key)
+            .json(&json!({ "name": container(bot_id) }))
+            .send()
+            .await
+            .map_err(|err| format!("Boat request failed: {err}"));
+        let outcome = match resp {
+            Ok(r) if r.status().is_success() => {
+                let body: Value = r.json().await.unwrap_or_default();
+                if let Some(sid) = body["id"].as_str().or_else(|| body["sandbox_id"].as_str()) {
+                    e.boat_sandbox = sid.to_string();
+                    let _ = self.keep(&e);
+                }
+                Ok(())
+            }
+            Ok(r) => Err(format!("Boat returned HTTP {}", r.status())),
+            Err(err) => Err(err),
+        };
+        self.with(bot_id, |l| {
+            l.busy = None;
+            l.port = outcome.is_ok().then_some(1);
+            l.problem = outcome.as_ref().err().cloned();
+            l.used = Some(Instant::now());
+        });
+        (self.tell)();
+        outcome
+    }
+
     pub async fn stop(&self, bot_id: &str) -> Result<(), String> {
+        if let Some(e) = self.entry(bot_id)
+            && e.is_boat()
+        {
+            if let Some((base, key)) = boat_config()
+                && !e.boat_sandbox.is_empty()
+                && let Ok(c) = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()
+            {
+                let _ = c.post(format!("{base}/v1/sandboxes/{}/stop", e.boat_sandbox)).bearer_auth(key).send().await;
+            }
+            self.with(bot_id, |l| (l.busy, l.port, l.problem) = (None, None, None));
+            (self.tell)();
+            return Ok(());
+        }
         let turn = self.turn(bot_id);
         let _turn = turn.lock().await;
         self.with(bot_id, |l| l.busy = Some("stopping"));
@@ -406,7 +526,21 @@ impl Computers {
 
     /// Throws a bot's computer away, files and all; the next start makes a fresh one.
     pub async fn reset(&self, bot_id: &str) -> Result<(), String> {
-        self.need(bot_id)?;
+        let e = self.need(bot_id)?;
+        if e.is_boat() {
+            if let Some((base, key)) = boat_config()
+                && !e.boat_sandbox.is_empty()
+                && let Ok(c) = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()
+            {
+                let _ = c.delete(format!("{base}/v1/sandboxes/{}", e.boat_sandbox)).bearer_auth(key).send().await;
+            }
+            let mut next = e;
+            next.boat_sandbox.clear();
+            let _ = self.keep(&next);
+            self.with(bot_id, |l| (l.busy, l.port, l.problem) = (None, None, None));
+            (self.tell)();
+            return Ok(());
+        }
         let turn = self.turn(bot_id);
         let _turn = turn.lock().await;
         self.with(bot_id, |l| (l.busy, l.port) = (Some("stopping"), None));

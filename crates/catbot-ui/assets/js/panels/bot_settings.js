@@ -102,8 +102,8 @@ export function showBotSettings(botId) {
     const chosen = model.about.models?.find((m) => m.id === model.value()) || model.about.models?.[0];
     const now = effort.value || bot.effort || "";
     const levels = chosen?.efforts?.length ? chosen.efforts : ["low", "medium", "high", "xhigh"];
-    fill(effort, [["", "Auto"], ...levels.map((l) => [l, l])].map(([v, l]) => h("option", { value: v }, l)));
-    effort.value = levels.includes(now) ? now : "";
+    fill(effort, [["", "Auto"], ["off", "Off"], ...levels.map((l) => [l, l])].map(([v, l]) => h("option", { value: v }, l)));
+    effort.value = now === "off" || levels.includes(now) ? now : "";
     local.hidden = engineById(engine.value)?.group !== "local";
   };
   const model = modelSelectBox(engine.value, bot.model, drawEffort);

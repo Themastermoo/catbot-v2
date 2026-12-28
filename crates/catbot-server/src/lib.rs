@@ -9,6 +9,7 @@ pub mod chat_link;
 pub mod desktop_prefs;
 pub mod engine_link;
 pub mod home_door;
+pub mod local_prefs;
 pub mod mail_watch;
 pub mod routes;
 pub mod team_desk;
@@ -1053,12 +1054,111 @@ fn default_true() -> bool {
     true
 }
 
+async fn try_online_tts(
+    host: &AssembledHost,
+    text: &str,
+    voice_override: Option<&str>,
+) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    let settings = {
+        let guard = host.ledger.lock().unwrap();
+        voice_engine::VoiceStore::load_settings(&guard).unwrap_or_default()
+    };
+    let engine = settings.reply_engine.trim().to_ascii_lowercase();
+    let voice = voice_override
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(&settings.default_voice)
+        .trim();
+    match engine.as_str() {
+        "openai" | "openai-tts" => {
+            let key = host
+                .engine_hub
+                .api_key("openai")
+                .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| "OpenAI online voice needs an OpenAI API key in Settings -> AIs.".to_string())?;
+            let chosen = if voice.is_empty() || voice.starts_with("af_") || voice.starts_with("en_") {
+                "alloy"
+            } else {
+                voice
+            };
+            let base = std::env::var("CATBOT_OPENAI_TTS_URL")
+                .unwrap_or_else(|_| "https://api.openai.com/v1/audio/speech".into());
+            let resp = host
+                .http_client
+                .post(&base)
+                .bearer_auth(key)
+                .json(&json!({
+                    "model": "gpt-4o-mini-tts",
+                    "input": text,
+                    "voice": chosen,
+                    "response_format": "mp3",
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("OpenAI TTS request failed: {e}"))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format!("OpenAI TTS returned {status}: {body}"));
+            }
+            let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+            Ok(Some((bytes, "audio/mpeg")))
+        }
+        "elevenlabs" => {
+            let key = std::env::var("ELEVENLABS_API_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| "ElevenLabs online voice needs ELEVENLABS_API_KEY set in your environment.".to_string())?;
+            let chosen = if voice.is_empty() || voice.starts_with("af_") || voice.starts_with("en_") {
+                "21m00Tcm4TlvDq8ikWAM"
+            } else {
+                voice
+            };
+            let base = std::env::var("CATBOT_ELEVENLABS_TTS_URL")
+                .unwrap_or_else(|_| format!("https://api.elevenlabs.io/v1/text-to-speech/{chosen}"));
+            let resp = host
+                .http_client
+                .post(&base)
+                .header("xi-api-key", key)
+                .json(&json!({
+                    "text": text,
+                    "model_id": "eleven_multilingual_v2",
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("ElevenLabs TTS request failed: {e}"))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format!("ElevenLabs TTS returned {status}: {body}"));
+            }
+            let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+            Ok(Some((bytes, "audio/mpeg")))
+        }
+        _ => Ok(None),
+    }
+}
+
 async fn voice_speak(
     headers: HeaderMap,
     State(host): State<Arc<AssembledHost>>,
     Json(body): Json<VoiceSpeakBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     check_origin_or_remote(&headers, &host).map_err(|s| (s, "unauthorized or forbidden".into()))?;
+    if let Some((audio, mime)) = try_online_tts(&host, &body.text, body.voice_id.as_deref())
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?
+    {
+        return Ok(Json(json!({
+            "chunks": [{
+                "index": 0,
+                "text": body.text,
+                "mime_type": mime,
+                "audio_base64": base64::engine::general_purpose::STANDARD.encode(&audio),
+                "bytes": audio.len(),
+            }]
+        })));
+    }
     let chunks = host
         .voice_engine
         .speak_streamed(

@@ -52,6 +52,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .merge(public())
         // A webhook's address holds a key: only the home computer makes and changes triggers.
         .route("/rpc/v1/triggers", get(triggers).post(add_trigger))
+        .route("/rpc/v1/triggers/app-event", post(emit_app_event))
         .route("/rpc/v1/triggers/{id}", patch(change_trigger).delete(delete_trigger))
         .route("/rpc/v1/triggers/{id}/address", post(new_address))
 }
@@ -314,6 +315,33 @@ async fn delete_trigger(State(host): Host, Path(id): Path<Uuid>) -> Answer {
 /// A new address. The old one stops.
 async fn new_address(State(host): Host, Path(id): Path<Uuid>) -> Answer {
     Ok(Json(json!({ "address": format!("/hooks/{}", on(&host.team.triggers, "Triggers")?.new_key(id)?) })))
+}
+
+#[derive(Deserialize)]
+struct AppEventBody {
+    app: String,
+    event: String,
+    #[serde(default)]
+    payload: serde_json::Value,
+    #[serde(default)]
+    allowed_bots: Vec<String>,
+}
+
+async fn emit_app_event(State(host): Host, Json(body): Json<AppEventBody>) -> Answer {
+    use crew_port::{AppEvent, ArrivalsPort};
+    let t = on(&host.team.triggers, "Triggers")?;
+    let allowed = if body.allowed_bots.is_empty() {
+        host.chat_hub.list_bots().unwrap_or_default().into_iter().map(|b| b.bot_id).collect()
+    } else {
+        body.allowed_bots
+    };
+    let started = t.app_event(&AppEvent {
+        app: body.app.trim().to_string(),
+        event: body.event.trim().to_string(),
+        data: body.payload,
+        allowed_bots: allowed,
+    });
+    Ok(Json(json!({ "ok": true, "started": started })))
 }
 
 async fn run_trigger(State(host): Host, Path(id): Path<Uuid>) -> Answer {

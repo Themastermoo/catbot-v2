@@ -10,6 +10,54 @@ import { showMarkdown, copyText, assetPicture } from "./markdown.js";
 import { showSteps, savedSteps } from "./steps.js";
 
 const REACTIONS = ["👍", "❤️", "😂", "🎉", "👀", "🤔", "👎"];
+const V1_TOOL_LINE = /^(Bash|Read|Write|Edit|MultiEdit|Grep|Glob|LS|WebFetch|WebSearch|NotebookEdit|TodoWrite|Agent|Task|Skill|AskUserQuestion|ToolSearch|mcp__[A-Za-z0-9_]+)\s+(.+)$/s;
+
+/** Parses a V1-imported tool-step bubble so it can fold into a single collapsible steps bar. */
+function parseImportedStep(m) {
+  if (m.role !== "assistant" || m.slot_id !== "v1-import" || m.attachments?.length || m.tool_trace?.length) return null;
+  const text = (m.content || "").trim();
+  if (!text || text.includes("\n\n")) return null;
+  const hit = V1_TOOL_LINE.exec(text);
+  if (!hit) return null;
+  return { tool: hit[1], summary: hit[2].trim(), ok: true, output_preview: "" };
+}
+
+/** Collapses runs of V1-imported tool bubbles into the reply's `tool_trace` (or one folded steps row). */
+function foldImportedSteps(list) {
+  const out = [];
+  let buf = [];
+  let firstStepMsg = null;
+  const flushStandalone = () => {
+    if (!buf.length) return;
+    out.push({
+      ...firstStepMsg,
+      key: `steps-${firstStepMsg.id}`,
+      content: "",
+      tool_trace: buf,
+      stepsOnly: true,
+    });
+    buf = [];
+    firstStepMsg = null;
+  };
+  for (const m of list) {
+    const step = parseImportedStep(m);
+    if (step) {
+      if (!firstStepMsg) firstStepMsg = m;
+      buf.push(step);
+      continue;
+    }
+    if (buf.length && m.role === "assistant" && m.sender === firstStepMsg.sender) {
+      out.push({ ...m, tool_trace: [...buf, ...(m.tool_trace || [])] });
+      buf = [];
+      firstStepMsg = null;
+      continue;
+    }
+    flushStandalone();
+    out.push(m);
+  }
+  flushStandalone();
+  return out;
+}
 
 export function fileChip(file) {
   const assetId = file.asset_id;
@@ -57,6 +105,11 @@ export function createMessages(stream, actions) {
 
   function row(m) {
     if (m.role === "note") return noteRow(m);
+    if (m.stepsOnly) {
+      const steps = h("div");
+      showSteps(steps, savedSteps(m.tool_trace));
+      return h("div", { class: "msg-line", data: { messageId: m.id } }, steps);
+    }
     const mine = m.role === "user";
     const senderId = String(m.sender || "").replace(/^@/, "");
     const bot = mine ? null : botById(senderId) || botOr(state.activeBot);
@@ -138,7 +191,7 @@ export function createMessages(stream, actions) {
   function draw() {
     let day = "";
     const items = [];
-    for (const m of messages) {
+    for (const m of foldImportedSteps(messages)) {
       const label = dayLabel(m.created_at);
       if (label && label !== day) items.push({ day: label });
       day = label || day;

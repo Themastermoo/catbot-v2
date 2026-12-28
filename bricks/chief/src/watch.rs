@@ -287,12 +287,23 @@ impl Chief {
             }
         }
         let wrong = lines.iter().filter(|l| !l.ok).map(|l| format!("{}: {}", crew.name_of(&l.bot_id), l.text)).take(20).collect();
-        format!(
+        let spend_line = self
+            .inner
+            .spend_reader
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|f| f());
+        let mut out = format!(
             "Waiting for the person:\n{}\n\nWhat the bots did:\n{}\n\nWhat went wrong:\n{}",
             listed(waiting, "nothing"),
             listed(done, "nothing new"),
             listed(wrong, "nothing")
-        )
+        );
+        if let Some(spend) = spend_line {
+            out.push_str(&format!("\n\nUsage and spending:\n- {spend}"));
+        }
+        out
     }
 
     /// Starts the Chief on something in its main chat, where the person talks with it.
