@@ -182,7 +182,7 @@ function itemBadge(item) {
 function drawPopover(anchor) {
   const cat = CATEGORIES.find((c) => c.id === openCatId);
   if (!cat) return closePopover();
-  const btn = anchor || bar?.querySelector(`[data-cat-trigger="${cat.id}"]`);
+  const btn = (anchor && anchor.isConnected ? anchor : null) || bar?.querySelector(`[data-cat-trigger="${cat.id}"]`);
   if (!btn) return closePopover();
 
   if (!popoverEl) {
@@ -207,7 +207,7 @@ function drawPopover(anchor) {
           role: "menuitemcheckbox",
           "aria-checked": String(open),
           data: { tipTitle: item.title, tip: item.desc },
-          onclick: () => { toggleCard(itemId); drawPopover(btn); },
+          onclick: () => { toggleCard(itemId); drawPopover(); },
         },
           h("span", { class: `cat-check ${open ? "on" : ""}`, "aria-hidden": "true" }, open ? "✓" : ""),
           h("span", { class: "cat-ico", "aria-hidden": "true" }, item.icon),
@@ -271,12 +271,11 @@ function drawBar() {
       "aria-haspopup": "menu",
       "aria-expanded": String(isMenuOpen),
       data: { catTrigger: cat.id, tipTitle: `${cat.label} Fences`, tip: cat.desc },
-      onclick: (e) => {
-        const trigger = e.currentTarget;
+      onclick: () => {
         if (openCatId === cat.id) return closePopover();
         openCatId = cat.id;
         drawBar();
-        drawPopover(trigger);
+        drawPopover();
       },
     },
       warn ? h("span", { class: "cat-dot warn", "aria-hidden": "true" }) : active ? h("span", { class: "cat-dot ok", "aria-hidden": "true" }) : null,
