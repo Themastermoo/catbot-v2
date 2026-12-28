@@ -626,6 +626,7 @@ dependencies = [
  "remote-door",
  "reqwest",
  "review-check",
+ "rusqlite",
  "schedules",
  "secret-broker",
  "serde",

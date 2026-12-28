@@ -406,6 +406,8 @@ async fn upsert_bot(
         .upsert_bot(bot)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     if let Some(before) = before {
+        let summary = routes::bot_ops::summarize_diff(&before, &saved);
+        routes::bot_ops::record_bot_snapshot(&host, &before, &summary);
         host.bot_access.renamed(&before, &saved);
     }
     Ok(Json(json!({ "bot": saved })))
@@ -1752,7 +1754,7 @@ mod tests {
         }];
 
         let host = AssembledHost::boot(cfg.clone(), false, Some(mock_gpus.clone())).unwrap();
-        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 41);
+        assert_eq!(host.foundation.lock().unwrap().registry.manifests().len(), 43);
         assert_eq!(host.gpu_broker.devices().len(), 1);
 
         // Save a project and swap 3-panel layout, then reboot from disk to prove persistence.

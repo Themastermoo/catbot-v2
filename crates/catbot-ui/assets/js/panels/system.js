@@ -2,7 +2,7 @@
 import { h, fill, options, reconcile } from "../dom.js";
 import { state, watch, load } from "../store.js";
 import { get, post, put, patch, del, id, hasDeviceKey, setDeviceKey } from "../api.js";
-import { attempt, confirmDialog, showLoaded, openDialog } from "../dialogs.js";
+import { attempt, confirmDialog, showLoaded, openDialog, toast } from "../dialogs.js";
 import { shortWhen } from "../words.js";
 import { devicesView } from "../dock.js";
 import { speak } from "../voice.js";
@@ -145,15 +145,65 @@ export async function syncV1(button) {
   openDialog({ title: "Synced with Catbot V1", body: [h("p", { class: "dialog-words" }, `${s.bots_imported ?? 0} bots and ${s.teams_imported ?? 0} teams came across. V1 itself did not change.`)] });
 }
 export const v1Panel = {
-  id: "v1", group: "Catbot", icon: "⬇", title: "Catbot V1",
+  id: "v1", group: "Catbot", icon: "⬇", title: "Import (V1 & Grok Bot)",
   mount(body) {
-    fill(body, lead("Brings your bots, teams and old chats from Catbot V1. It only reads V1, and can run again later."), card(h("div", { class: "chat-banner-row" }, h("button", { class: "btn btn-accent", onclick: (e) => syncV1(e.currentTarget) }, "⬇ Sync bots and teams"),
-      h("button", { class: "btn", onclick: async (e) => {
-        const r = await attempt(() => post("/rpc/v1/bots/import-v1-history"), { button: e.currentTarget, failed: "The old chats did not come" });
-        if (!r) return;
-        const s = r.summary || {};
-        openDialog({ title: "Old chats are here", body: [h("p", { class: "dialog-words" }, `${s.threads_imported} new chats (${s.threads_skipped_existing} were here already), ${s.messages_imported} messages, ${s.attachments_imported} of ${s.attachments_found} files.`)] });
-        load("assets");
-      } }, "⬇ Bring the old chats"))));
+    const grokBox = h("div", { class: "stack" });
+    fill(body,
+      lead("Bring bots, teams, and chats from Catbot V1 (read-only), or move a bot over from Grok Bot without bringing any passwords or keys."),
+      card(
+        h("strong", null, "Catbot V1 Sync"),
+        h("div", { class: "chat-banner-row" },
+          h("button", { class: "btn btn-accent", onclick: (e) => syncV1(e.currentTarget) }, "⬇ Sync bots and teams"),
+          h("button", { class: "btn", onclick: async (e) => {
+            const r = await attempt(() => post("/rpc/v1/bots/import-v1-history"), { button: e.currentTarget, failed: "The old chats did not come" });
+            if (!r) return;
+            const s = r.summary || {};
+            openDialog({ title: "Old chats are here", body: [h("p", { class: "dialog-words" }, `${s.threads_imported} new chats (${s.threads_skipped_existing} were here already), ${s.messages_imported} messages, ${s.attachments_imported} of ${s.attachments_found} files.`)] });
+            load("assets");
+          } }, "⬇ Bring the old chats"))),
+      grokBox);
+
+    const loadGrok = () => showLoaded(grokBox, "Move a bot from Grok Bot", async () => {
+      const info = await get("/rpc/v1/import/grok-bot");
+      const pasted = h("textarea", { rows: "5", class: "filter-input", placeholder: "Paste the JSON reply from your Grok Bot here…" });
+      const downloads = info.downloads || [];
+      return [
+        card(
+          h("strong", null, "Move a bot from Grok Bot"),
+          small("1. Copy this export prompt into your Grok Bot's chat. It writes a safe JSON file (no API keys or passwords) to ~/Downloads or replies with JSON."),
+          h("div", { class: "card-row wrap" },
+            h("button", {
+              class: "btn btn-sm btn-accent",
+              onclick: () => navigator.clipboard?.writeText(info.prompt).then(() => toast("Copied Grok Bot export prompt.")).catch(() => toast("Could not access clipboard.")),
+            }, "📋 Copy export prompt"),
+            h("button", { class: "btn btn-sm", onclick: loadGrok }, "↻ Rescan Downloads")),
+          downloads.length
+            ? h("div", { class: "stack" },
+              small("Detected in ~/Downloads:"),
+              ...downloads.map((d) => h("div", { class: "card-row" },
+                h("div", { class: "grow" },
+                  h("strong", null, d.bot_name),
+                  small(`${d.file_name}${d.role ? ` · ${d.role}` : ""} · ${d.memory_count} memories`)),
+                h("button", {
+                  class: "btn btn-sm btn-accent",
+                  onclick: async (e) => {
+                    const r = await attempt(() => post("/rpc/v1/import/grok-bot", { file_name: d.file_name }), { button: e.currentTarget, failed: "Import failed" });
+                    if (r?.bot) { await load("bots", "teams"); toast(`Imported ${r.bot.name} from Grok Bot!`); }
+                  },
+                }, "Import"))))
+            : small("No grok-bot-export-*.json files found in ~/Downloads yet."),
+          small("Or paste the bot's JSON reply directly:"),
+          pasted,
+          h("button", {
+            class: "btn btn-sm self-start",
+            onclick: async (e) => {
+              if (!pasted.value.trim()) return toast("Paste the JSON export first.", "error");
+              const r = await attempt(() => post("/rpc/v1/import/grok-bot", { json_text: pasted.value }), { button: e.currentTarget, failed: "Could not parse Grok Bot export" });
+              if (r?.bot) { pasted.value = ""; await load("bots", "teams"); toast(`Imported ${r.bot.name} from Grok Bot!`); }
+            },
+          }, "Import from pasted JSON")),
+      ];
+    });
+    if (!hasDeviceKey()) loadGrok();
   },
 };

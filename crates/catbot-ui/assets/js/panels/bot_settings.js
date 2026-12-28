@@ -1,9 +1,10 @@
 // One bot's settings: who it is, its AI and the ones that stand in, its folders, and how it asks.
 import { h, fill } from "../dom.js";
-import { state, botById, engineById } from "../store.js";
+import { state, botById, engineById, load } from "../store.js";
+import { get, post, id } from "../api.js";
 import { openDialog, attempt, toast } from "../dialogs.js";
 import { saveBot, APPROVALS } from "../bot_store.js";
-import { slug } from "../words.js";
+import { slug, shortWhen } from "../words.js";
 import { byHeading } from "./engines.js";
 import { modelsOf } from "./model_menu.js";
 import { lookPickers } from "./looks.js";
@@ -136,6 +137,36 @@ export function showBotSettings(botId) {
   const words = h("textarea", { rows: "5", class: "filter-input", value: bot.instructions || "" });
   const part = (head, open, ...kids) => h("details", { class: "fold", open }, h("summary", null, head), kids);
 
+  // ---- Settings history with undo (existing bots only)
+  const historyBox = h("div", { class: "stack" }, h("small", { class: "mono" }, "Loading history…"));
+  const loadHistory = async () => {
+    if (!botId) return;
+    try {
+      const r = await get(`/rpc/v1/bots/${id(botId)}/history`);
+      const revs = r.revisions || [];
+      fill(historyBox, revs.length
+        ? revs.map((rev) => h("div", { class: "card-row" },
+          h("div", { class: "grow" },
+            h("strong", null, `#${rev.id} · ${rev.summary}`),
+            h("div", { class: "mono" }, shortWhen(rev.saved_at))),
+          h("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onclick: async (e) => {
+              const ok = await attempt(() => post(`/rpc/v1/bots/${id(botId)}/history/${rev.id}/restore`), { button: e.currentTarget, failed: "Could not restore revision" });
+              if (!ok) return;
+              await load("bots", "teams");
+              toast(`Restored ${bot.name} to revision #${rev.id}.`);
+              d.close();
+            },
+          }, "↺ Restore")))
+        : h("small", { class: "mono" }, "No previous revisions saved yet. Saving changes records a snapshot you can undo anytime."));
+    } catch {
+      fill(historyBox, h("small", { class: "mono" }, "History is available on the home computer."));
+    }
+  };
+  if (botId) loadHistory();
+
   const form = h("form", { onsubmit: async (e) => {
     e.preventDefault();
     const given = name.value.trim();
@@ -160,6 +191,7 @@ export function showBotSettings(botId) {
   part("Look", !botId, lookPickers(bot, look)),
   part(`Stand-in AIs${backups.length ? ` (${backups.length})` : ""}`, false, h("p", { class: "panel-lead" }, "When its own AI is at a limit or fails, the next one takes the turn. The chat says so. A bot on this computer goes to an AI outside only if you put one here."), backupBox),
   part(`Folders${folders.length ? ` (${folders.length})` : ""}`, false, h("label", null, h("span", null, "Its own folder"), workspace), h("span", { class: "field-label" }, "More folders it may use"), folderBox, h("label", { class: "switch" }, codex, h("span", null, "It may use the Codex vault"))),
+  botId ? part("↺ Settings history & undo", false, historyBox) : null,
   local,
   h("div", { class: "modal-actions" }, h("button", { class: "btn", onclick: () => d.close() }, "Cancel"), h("button", { class: "btn btn-accent", type: "submit" }, botId ? "Save" : "Make this bot")));
   const d = openDialog({ title: botId ? `${bot.name}: settings` : "Make a bot", className: "modal-wide", body: [form] });

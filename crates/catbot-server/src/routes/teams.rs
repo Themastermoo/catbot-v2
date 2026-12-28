@@ -4,10 +4,13 @@
 
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use base64::Engine as _;
 use catbot_foundation::FoundationEvent;
 use chat_hub::{ChatHubError, TeamEdit};
 use memory_index::{VAULT_BANK, vault};
@@ -25,6 +28,8 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .route("/rpc/v1/teams/{id}", delete(remove))
         .route("/rpc/v1/teams/{id}/members", post(place))
         .route("/rpc/v1/teams/{id}/note", get(team_note).post(ensure_team_note))
+        .route("/rpc/v1/teams/{id}/files", get(list_team_files).post(upload_team_file))
+        .route("/rpc/v1/teams/{id}/files/{name}", get(download_team_file).delete(delete_team_file))
         .route("/rpc/v1/team-order", put(order))
 }
 
@@ -33,6 +38,8 @@ pub fn remote() -> Router<Arc<AssembledHost>> {
     Router::new()
         .route("/rpc/v1/teams", get(teams))
         .route("/rpc/v1/teams/{id}/note", get(team_note))
+        .route("/rpc/v1/teams/{id}/files", get(list_team_files).post(upload_team_file))
+        .route("/rpc/v1/teams/{id}/files/{name}", get(download_team_file))
 }
 
 impl From<ChatHubError> for Refused {
@@ -160,4 +167,141 @@ async fn remove(State(host): Host, Path(team_id): Path<String>) -> Answer {
     }
     changed(&host);
     Ok(Json(json!({ "ok": true, "team": team, "projects": left })))
+}
+
+const MAX_TEAM_FILE_BYTES: usize = 10 * 1024 * 1024;
+
+fn valid_team_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 120
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.contains('\0')
+}
+
+fn team_files_dir(host: &AssembledHost, team_id: &str) -> Result<std::path::PathBuf, Refused> {
+    let exists = host
+        .chat_hub
+        .list_teams()
+        .map_err(Refused::from)?
+        .into_iter()
+        .any(|t| t.team_id == team_id);
+    if !exists {
+        return Err(Refused::from(ChatHubError::UnknownTeam));
+    }
+    let safe_id: String = team_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if safe_id.is_empty() {
+        return Err(Refused(StatusCode::BAD_REQUEST, "Invalid team id.".into()));
+    }
+    Ok(host.home_dir.join("teams").join(safe_id).join("files"))
+}
+
+async fn list_team_files(State(host): Host, Path(team_id): Path<String>) -> Answer {
+    let dir = team_files_dir(&host, &team_id)?;
+    let mut files = Vec::new();
+    if dir.is_dir()
+        && let Ok(rd) = std::fs::read_dir(&dir)
+    {
+        for entry in rd.flatten() {
+            let Ok(meta) = entry.metadata() else { continue; };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let modified_at = meta
+                .modified()
+                .ok()
+                .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
+                .unwrap_or_default();
+            files.push(json!({
+                "name": name,
+                "bytes": meta.len(),
+                "modified_at": modified_at,
+            }));
+        }
+    }
+    files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(Json(json!({ "team_id": team_id, "files": files })))
+}
+
+#[derive(Deserialize)]
+struct UploadTeamFile {
+    name: String,
+    content_base64: Option<String>,
+    text: Option<String>,
+}
+
+async fn upload_team_file(
+    State(host): Host,
+    Path(team_id): Path<String>,
+    Json(body): Json<UploadTeamFile>,
+) -> Answer {
+    let name = body.name.trim();
+    if !valid_team_filename(name) {
+        return Err(Refused(StatusCode::BAD_REQUEST, "Invalid file name.".into()));
+    }
+    let bytes = if let Some(b64) = body.content_base64 {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|_| Refused(StatusCode::BAD_REQUEST, "Invalid base64 content.".into()))?
+    } else if let Some(txt) = body.text {
+        txt.into_bytes()
+    } else {
+        return Err(Refused(StatusCode::BAD_REQUEST, "Provide file content.".into()));
+    };
+    if bytes.len() > MAX_TEAM_FILE_BYTES {
+        return Err(Refused(StatusCode::PAYLOAD_TOO_LARGE, "Team files are capped at 10 MB.".into()));
+    }
+    let dir = team_files_dir(&host, &team_id)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    std::fs::write(dir.join(name), &bytes)
+        .map_err(|e| Refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "name": name, "bytes": bytes.len() })))
+}
+
+async fn download_team_file(
+    State(host): Host,
+    Path((team_id, name)): Path<(String, String)>,
+) -> Response {
+    if !valid_team_filename(&name) {
+        return (StatusCode::BAD_REQUEST, "Invalid file name.").into_response();
+    }
+    let Ok(dir) = team_files_dir(&host, &team_id) else {
+        return (StatusCode::NOT_FOUND, "Unknown team.").into_response();
+    };
+    let path = dir.join(&name);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return (StatusCode::NOT_FOUND, "File not found.").into_response();
+    };
+    let mut res = Response::new(Body::from(bytes));
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    res
+}
+
+async fn delete_team_file(
+    State(host): Host,
+    Path((team_id, name)): Path<(String, String)>,
+) -> Answer {
+    if !valid_team_filename(&name) {
+        return Err(Refused(StatusCode::BAD_REQUEST, "Invalid file name.".into()));
+    }
+    let dir = team_files_dir(&host, &team_id)?;
+    let path = dir.join(&name);
+    if path.is_file() {
+        std::fs::remove_file(path)
+            .map_err(|e| Refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    Ok(Json(json!({ "ok": true, "deleted": name })))
 }

@@ -1,8 +1,9 @@
 // What a person can do with a team, a bot's place and an old team chat: the menus and their work.
 // The Teams box and the Team map both use them. Only the home computer changes teams.
-import { h } from "./dom.js";
+import { h, fill } from "./dom.js";
 import { state, load, botById } from "./store.js";
-import { post, put, del, id, hasDeviceKey } from "./api.js";
+import { get, post, put, del, id, hasDeviceKey } from "./api.js";
+import { shortWhen, size } from "./words.js";
 import { IDENTITY_COLORS } from "./mascots.js";
 import { openDialog, openMenu, attempt, confirmDialog, toast } from "./dialogs.js";
 import { showBotSettings } from "./panels/bot_settings.js";
@@ -102,6 +103,53 @@ async function openTeamNote(teamId) {
   if (note?.path) openPanel("memory", { bank: note.bank || "catbot-memory", path: note.path });
 }
 
+async function openTeamFiles(teamId) {
+  const team = teamById(teamId);
+  const list = h("div", { class: "stack" }, h("small", { class: "mono" }, "Loading team files…"));
+  const picker = h("input", {
+    type: "file",
+    hidden: true,
+    onchange: async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+      const ok = await attempt(() => post(`/rpc/v1/teams/${id(teamId)}/files`, { name: f.name, content_base64: btoa(bin) }), { failed: "Could not upload team file" });
+      picker.value = "";
+      if (ok) { toast(`Saved ${f.name} to ${team?.name || "team"}.`); drawFiles(); }
+    },
+  });
+  const drawFiles = async () => {
+    try {
+      const r = await get(`/rpc/v1/teams/${id(teamId)}/files`);
+      const files = r.files || [];
+      fill(list, files.length
+        ? files.map((f) => h("div", { class: "card-row" },
+          h("div", { class: "grow" }, h("strong", null, f.name), h("div", { class: "mono" }, `${size(f.bytes)} · ${shortWhen(f.modified_at)}`)),
+          h("a", { class: "btn btn-sm", href: `/rpc/v1/teams/${id(teamId)}/files/${id(f.name)}`, download: f.name }, "⬇"),
+          !hasDeviceKey() ? h("button", {
+            class: "btn btn-sm btn-danger",
+            onclick: async (ev) => {
+              if (await attempt(() => del(`/rpc/v1/teams/${id(teamId)}/files/${id(f.name)}`), { button: ev.currentTarget, failed: "Could not delete" })) drawFiles();
+            },
+          }, "✕") : null))
+        : h("small", { class: "mono" }, "No shared files in this team yet. Upload briefs, specs, or reference docs for everyone on the team."));
+    } catch {
+      fill(list, h("small", { class: "mono" }, "Could not load team files."));
+    }
+  };
+  openDialog({
+    title: `${team?.name || "Team"} — Shared Files`,
+    body: [
+      picker,
+      h("div", { class: "card-row" }, h("button", { class: "btn btn-sm btn-accent", onclick: () => picker.click() }, "+ Upload file")),
+      list,
+    ],
+  });
+  drawFiles();
+}
+
 export function openTeamMenu(at, teamId) {
   const team = teamById(teamId);
   if (!team) return;
@@ -109,6 +157,7 @@ export function openTeamMenu(at, teamId) {
   openMenu(at, [
     { label: "Open team chat", run: () => say("catbot:open-team", teamId) },
     { label: "Team note", run: () => openTeamNote(teamId) },
+    { label: "Team files", run: () => openTeamFiles(teamId) },
     { label: "Name, chief and instructions…", run: () => openTeamSettings(team) }, null,
     { label: "Move up", disabled: place === 0, run: () => shift(teamId, -1) },
     { label: "Move down", disabled: place === state.teams.length - 1, run: () => shift(teamId, 1) }, null,

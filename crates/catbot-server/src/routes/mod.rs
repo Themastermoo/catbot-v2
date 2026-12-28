@@ -6,6 +6,7 @@ use axum::Router;
 
 use crate::assembly::AssembledHost;
 
+pub(crate) mod bot_ops;
 mod chat;
 mod desktop;
 mod engines;
@@ -16,7 +17,7 @@ pub(crate) mod teams;
 mod tools;
 
 pub fn home() -> Router<Arc<AssembledHost>> {
-    chat::home().merge(desktop::home()).merge(engines::home()).merge(expansions::home()).merge(pets::home()).merge(team::home()).merge(teams::home()).merge(tools::home())
+    bot_ops::home().merge(chat::home()).merge(desktop::home()).merge(engines::home()).merge(expansions::home()).merge(pets::home()).merge(team::home()).merge(teams::home()).merge(tools::home())
 }
 
 pub fn remote() -> Router<Arc<AssembledHost>> {
