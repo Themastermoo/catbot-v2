@@ -58,6 +58,7 @@ workspace-tools = { workspace = true }
 burst = { workspace = true }
 chief = { workspace = true }
 desktop-pets = { workspace = true }
+expansion-hub = { workspace = true }
 crew-port = { workspace = true }
 inbox = { workspace = true }
 job-runs = { workspace = true }

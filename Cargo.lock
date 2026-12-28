@@ -606,6 +606,7 @@ dependencies = [
  "engine-hub",
  "engine-port",
  "engine-usage",
+ "expansion-hub",
  "futures-util",
  "gpu-lease",
  "hyper",
@@ -1572,6 +1573,19 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener 5.4.2",
  "pin-project-lite",
+]
+
+[[package]]
+name = "expansion-hub"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sql-ledger",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

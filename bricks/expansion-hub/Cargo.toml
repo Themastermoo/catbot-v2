@@ -1,0 +1,15 @@
+[package]
+name = "expansion-hub"
+description = "Catbot V2 Expansion Manager brick (expansion.hub/v1): loopback registry, secret key provisioning, and process supervisor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sql-ledger = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

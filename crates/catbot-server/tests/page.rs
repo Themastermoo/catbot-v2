@@ -21,7 +21,7 @@ async fn both_doors_serve_the_page_and_all_its_files() {
         assert_eq!(page.headers()["cache-control"], "no-store");
         let text = page.text().await.unwrap();
         let files: Vec<&str> = text.split('"').filter(|s| s.starts_with("/assets/")).collect();
-        assert_eq!(files.len(), 4, "{files:?}");
+        assert_eq!(files.len(), 5, "{files:?}");
         for path in files.into_iter().chain(["/assets/marks/dog/marklife_head_base_64.png"]) {
             let file = http.get(format!("{base}{path}")).send().await.unwrap();
             assert_eq!(file.status(), 200, "{path}");

@@ -25,6 +25,7 @@ import { createBotChat } from "./chat/bot_chat.js";
 import { createTeamChat } from "./chat/team_chat.js";
 import { registerPanels, openPanel, closePanels, teamWidget, autoWidget, settingsWidget } from "./panels/window.js";
 import { enginesPanel } from "./panels/engines.js";
+import { expansionsPanel } from "./panels/expansions.js";
 import { usagePanel } from "./panels/usage.js";
 import { teamMapPanel } from "./panels/teammap.js";
 import { tasksPanel } from "./panels/tasks.js";
@@ -44,7 +45,7 @@ const $ = (id) => document.getElementById(id);
 
 startTheme();
 registerPanels(enginesPanel, usagePanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
-  appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, pagesPanel, memoryPanel,
+  appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, expansionsPanel, pagesPanel, memoryPanel,
   voicePanel, looksPanel, devicesPanel, auditPanel, v1Panel);
 
 // ---- The chat box holds a bot's chat or a team's.

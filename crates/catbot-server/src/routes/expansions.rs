@@ -11,9 +11,10 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
-use serde_json::json;
+use expansion_hub::ExpansionSpec;
+use serde_json::{Value, json};
 
 use crate::assembly::AssembledHost;
 
@@ -21,6 +22,11 @@ const MAX_PROXY_BODY: usize = 16 * 1024 * 1024;
 
 pub fn home() -> Router<Arc<AssembledHost>> {
     Router::new()
+        .route("/rpc/v1/expansions/managed", get(list_expansions).post(register_expansion))
+        .route("/rpc/v1/expansions/managed/{id}", delete(remove_expansion))
+        .route("/rpc/v1/expansions/managed/{id}/start", post(start_expansion))
+        .route("/rpc/v1/expansions/managed/{id}/stop", post(stop_expansion))
+        .route("/rpc/v1/expansions/managed/{id}/restart", post(restart_expansion))
         .route("/rpc/v1/expansions/workspaces", get(list_workspaces))
         .route("/x/{id}", any(proxy_root))
         .route("/x/{id}/", any(proxy_root))
@@ -46,51 +52,170 @@ fn is_loopback_http(url: &str) -> bool {
         || host == "[::1]"
 }
 
-fn resolve_expansion(host: &AssembledHost, id: &str) -> Option<(String, Option<String>)> {
+fn resolve_expansion(host: &AssembledHost, id: &str) -> Option<(String, Option<String>, String)> {
     if id == "studio" {
         let base = host.studio_endpoint.lock().unwrap().clone();
         let key = host.studio_key.lock().unwrap().clone();
         if is_loopback_http(&base) {
-            return Some((base.trim_end_matches('/').to_string(), key));
+            return Some((base.trim_end_matches('/').to_string(), key, "desk".into()));
         }
     }
-    None
+    host.expansion_hub
+        .resolve(id)
+        .map(|r| (r.endpoint, r.auth_key, r.ui_path))
+}
+
+async fn probe_online(base: &str, key: Option<&str>) -> bool {
+    if !is_loopback_http(base) {
+        return false;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(600))
+        .build()
+    else {
+        return false;
+    };
+    let mut req = client.get(format!("{}/health", base.trim_end_matches('/')));
+    if let Some(k) = key {
+        req = req.header("x-catbot-expansion-key", k);
+    }
+    req.send().await.is_ok_and(|r| r.status().is_success())
+}
+
+async fn list_expansions(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
+    let studio_base = host.studio_endpoint.lock().unwrap().clone();
+    let studio_key = host.studio_key.lock().unwrap().clone();
+    let studio_online = probe_online(&studio_base, studio_key.as_deref()).await;
+
+    let mut out = vec![json!({
+        "id": "studio",
+        "name": "Catbot Studio V2",
+        "icon": "🎨",
+        "description": "Out-of-process ComfyUI + Local VLM creative suite (AGPL-3.0).",
+        "endpoint": studio_base,
+        "ui_path": "desk",
+        "builtin": true,
+        "online": studio_online,
+        "managed_running": studio_online,
+        "has_key": studio_key.is_some(),
+        "enabled": true,
+    })];
+
+    for item in host.expansion_hub.list() {
+        if item.id == "studio" {
+            continue;
+        }
+        let resolved = host.expansion_hub.resolve(&item.id);
+        let online = probe_online(&item.endpoint, resolved.and_then(|r| r.auth_key).as_deref()).await;
+        out.push(json!({
+            "id": item.id,
+            "name": item.name,
+            "icon": item.icon,
+            "description": item.description,
+            "endpoint": item.endpoint,
+            "ui_path": item.ui_path,
+            "command": item.command,
+            "args": item.args,
+            "working_dir": item.working_dir,
+            "auto_start": item.auto_start,
+            "enabled": item.enabled,
+            "has_key": item.has_key,
+            "managed_running": item.managed_running,
+            "online": online,
+            "builtin": false,
+        }));
+    }
+
+    Json(json!({ "expansions": out }))
+}
+
+async fn register_expansion(
+    State(host): State<Arc<AssembledHost>>,
+    Json(spec): Json<ExpansionSpec>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let info = host
+        .expansion_hub
+        .register(spec, None)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
+    host.publish("expansions.changed", "expansion-hub", json!({ "id": info.id }));
+    Ok(Json(json!({ "ok": true, "expansion": info })))
+}
+
+async fn remove_expansion(
+    State(host): State<Arc<AssembledHost>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let removed = host
+        .expansion_hub
+        .remove(&id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    host.publish("expansions.changed", "expansion-hub", json!({ "deleted": id }));
+    Ok(Json(json!({ "ok": removed })))
+}
+
+async fn start_expansion(
+    State(host): State<Arc<AssembledHost>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let info = host
+        .expansion_hub
+        .start(&id)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
+    host.publish("expansions.changed", "expansion-hub", json!({ "id": id, "started": true }));
+    Ok(Json(json!({ "ok": true, "expansion": info })))
+}
+
+async fn stop_expansion(
+    State(host): State<Arc<AssembledHost>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let stopped = host
+        .expansion_hub
+        .stop(&id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    host.publish("expansions.changed", "expansion-hub", json!({ "id": id, "stopped": true }));
+    Ok(Json(json!({ "ok": true, "stopped": stopped })))
+}
+
+async fn restart_expansion(
+    State(host): State<Arc<AssembledHost>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _ = host.expansion_hub.stop(&id);
+    let info = host
+        .expansion_hub
+        .start(&id)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
+    host.publish("expansions.changed", "expansion-hub", json!({ "id": id, "restarted": true }));
+    Ok(Json(json!({ "ok": true, "expansion": info })))
 }
 
 async fn list_workspaces(State(host): State<Arc<AssembledHost>>) -> Json<serde_json::Value> {
     let studio_base = host.studio_endpoint.lock().unwrap().clone();
     let studio_key = host.studio_key.lock().unwrap().clone();
-    let online = if is_loopback_http(&studio_base) {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(std::time::Duration::from_millis(800))
-            .build()
-            .ok();
-        match client {
-            Some(c) => {
-                let mut req = c.get(format!("{}/health", studio_base.trim_end_matches('/')));
-                if let Some(ref k) = studio_key {
-                    req = req.header("x-catbot-expansion-key", k);
-                }
-                req.send().await.is_ok_and(|r| r.status().is_success())
-            }
-            None => false,
-        }
-    } else {
-        false
-    };
+    let online = probe_online(&studio_base, studio_key.as_deref()).await;
 
-    Json(json!({
-        "workspaces": [
-            {
-                "id": "studio",
-                "name": "Studio V2",
-                "icon": "🎨",
-                "ui_path": "/x/studio/desk",
-                "online": online,
-            }
-        ]
-    }))
+    let mut workspaces = vec![json!({
+        "id": "studio",
+        "name": "Studio V2",
+        "icon": "🎨",
+        "ui_path": "/x/studio/desk",
+        "online": online,
+    })];
+    for item in host.expansion_hub.list().into_iter().filter(|e| e.enabled && e.id != "studio") {
+        let resolved = host.expansion_hub.resolve(&item.id);
+        let up = probe_online(&item.endpoint, resolved.and_then(|r| r.auth_key).as_deref()).await;
+        workspaces.push(json!({
+            "id": item.id,
+            "name": item.name,
+            "icon": item.icon,
+            "ui_path": format!("/x/{}/{}", item.id, item.ui_path),
+            "online": up,
+        }));
+    }
+
+    Json(json!({ "workspaces": workspaces }))
 }
 
 async fn proxy_root(
@@ -98,7 +223,8 @@ async fn proxy_root(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    proxy_inner(&host, &id, "desk", req).await
+    let default_path = resolve_expansion(&host, &id).map(|(_, _, p)| p).unwrap_or_else(|| "desk".into());
+    proxy_inner(&host, &id, &default_path, req).await
 }
 
 async fn proxy_subpath(
@@ -113,7 +239,7 @@ async fn proxy_inner(host: &AssembledHost, id: &str, subpath: &str, req: Request
     if subpath.contains("..") || subpath.contains('\\') {
         return (StatusCode::BAD_REQUEST, "invalid expansion path").into_response();
     }
-    let Some((base, key)) = resolve_expansion(host, id) else {
+    let Some((base, key, _)) = resolve_expansion(host, id) else {
         return (StatusCode::NOT_FOUND, format!("Unknown expansion '{id}'.")).into_response();
     };
 
