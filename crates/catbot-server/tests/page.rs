@@ -149,3 +149,47 @@ async fn ollamas_models_are_found_without_being_asked_for() {
     assert_eq!((ollama["ready"].as_bool(), ollama["models"][0]["id"].as_str()), (Some(true), Some("seedling:4b")));
     assert_eq!(home.get("/rpc/v1/infer/slots").await["slots"][0]["slot"]["model_name"], "seedling:4b");
 }
+
+#[tokio::test]
+async fn desktop_prefs_round_trip_on_home_door_and_are_absent_on_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+    cfg.memory_vault = Some(tmp.path().join("memory"));
+    cfg.codex_vault = None;
+    let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut bases = Vec::new();
+    for router in [build_router(host.clone()), build_remote_router(host.clone())] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        bases.push(format!("http://{}", listener.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+    }
+
+    let got: Value = http.get(format!("{}/rpc/v1/desktop/prefs", bases[0])).send().await.unwrap().json().await.unwrap();
+    assert_eq!(got["prefs"]["keep_in_tray"], true);
+    assert_eq!(got["prefs"]["notify_asking"], true);
+
+    let saved: Value = http
+        .put(format!("{}/rpc/v1/desktop/prefs", bases[0]))
+        .json(&json!({ "keep_in_tray": false, "notify_finished": false }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["prefs"]["keep_in_tray"], false);
+    assert_eq!(saved["prefs"]["notify_finished"], false);
+    assert_eq!(saved["prefs"]["notify_asking"], true);
+
+    // Remote door must not expose desktop prefs mutation.
+    let remote_status = http
+        .put(format!("{}/rpc/v1/desktop/prefs", bases[1]))
+        .json(&json!({ "keep_in_tray": true }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert!(remote_status.is_client_error(), "remote status: {remote_status}");
+    host.shutdown().unwrap();
+}

@@ -1,21 +1,30 @@
 //! Catbot V2 standalone native desktop application (`catbot-v2`).
 //!
 //! Double-clicking the desktop shortcut or app-menu entry launches:
-//! 1. An embedded `catbot-server` loopback host on `127.0.0.1:8798` (falling back cleanly to
+//! 1. Single-instance check on `127.0.0.1:8797` (focuses existing window if already running),
+//! 2. An embedded `catbot-server` loopback host on `127.0.0.1:8798` (falling back cleanly to
 //!    `127.0.0.1:0` if `:8798` is already in use, never colliding with Catbot V1 on `:8788`),
-//! 2. Optional companion `Catbot-StudioV2` (`studio-engine` on `127.0.0.1:8799`, cleaned up on exit),
-//! 3. A native `tao` + `wry` desktop window pointed at the embedded Catbot V2 Fences UI.
+//! 3. Optional companion `Catbot-StudioV2` (`studio-engine` on `127.0.0.1:8799`, cleaned up on exit),
+//! 4. Native system tray icon (`ksni` StatusNotifierItem on Linux) + desktop notifications,
+//! 5. A native `tao` + `wry` desktop window pointed at the embedded Catbot V2 Fences UI.
+
+mod notify;
+mod single;
+mod tray;
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use catbot_foundation::HostConfig;
+use catbot_server::AssembledHost;
+use catbot_server::desktop_prefs::DesktopPrefs;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -29,8 +38,17 @@ const DEFAULT_STUDIO_ADDR: &str = "127.0.0.1:8799";
 const BG_DARK: (u8, u8, u8, u8) = (11, 15, 23, 255);
 const ICON_RGBA_64: &[u8] = include_bytes!("../assets/icon/catbot-v2-64.rgba");
 
+#[derive(Debug, Clone)]
+pub enum AppEvent {
+    ShowWindow,
+    OpenChat { bot_id: String, thread_id: Option<String> },
+    WaitingChanged(usize),
+    Quit,
+}
+
 struct EmbeddedServerGuard {
     url: String,
+    host: Arc<AssembledHost>,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -125,7 +143,7 @@ fn start_embedded_server(
     remote_listen: Option<SocketAddr>,
     studio_override: Option<(String, String)>,
 ) -> Result<EmbeddedServerGuard, Box<dyn std::error::Error + Send + Sync>> {
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<SocketAddr, String>>(1);
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(SocketAddr, Arc<AssembledHost>), String>>(1);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
     let thread = std::thread::Builder::new()
@@ -143,7 +161,7 @@ fn start_embedded_server(
             };
 
             rt.block_on(async move {
-                match catbot_server::prepare_embedded_server(
+                match catbot_server::prepare_embedded_server_with_host(
                     cfg,
                     remote_listen,
                     true,
@@ -152,8 +170,8 @@ fn start_embedded_server(
                 )
                 .await
                 {
-                    Ok((addr, serve_fut)) => {
-                        let _ = ready_tx.send(Ok(addr));
+                    Ok((addr, host, serve_fut)) => {
+                        let _ = ready_tx.send(Ok((addr, host)));
                         if let Err(err) = serve_fut.await {
                             eprintln!("catbot-v2 embedded server stopped with error: {err}");
                         }
@@ -167,13 +185,14 @@ fn start_embedded_server(
             rt.shutdown_timeout(Duration::from_millis(250));
         })?;
 
-    let addr = ready_rx
+    let (addr, host) = ready_rx
         .recv_timeout(Duration::from_secs(15))
         .map_err(|e| format!("timed out waiting for Catbot V2 server boot: {e}"))?
         .map_err(|e| format!("Catbot V2 server failed to start: {e}"))?;
 
     Ok(EmbeddedServerGuard {
         url: format!("http://{addr}"),
+        host,
         shutdown_tx: Some(shutdown_tx),
         thread: Some(thread),
     })
@@ -282,12 +301,27 @@ fn open_external_url(url: &str) {
     let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
 }
 
+fn bring_window_forward(window: &tao::window::Window, focused: &AtomicBool) {
+    window.set_visible(true);
+    window.set_minimized(false);
+    window.set_focus();
+    focused.store(true, Ordering::Relaxed);
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if catbot_server::assembly::run_helper_if_asked() {
         return Ok(());
     }
+
+    let start_hidden = std::env::args().any(|a| a == "--hidden");
+    // Single instance: if another Catbot V2 is already running, focus it (unless started --hidden).
+    if !start_hidden && single::hand_to_running() {
+        return Ok(());
+    }
+
     let cfg = load_desktop_config()?;
-    install_panic_log(&cfg.home_dir);
+    let home_dir = cfg.home_dir.clone();
+    install_panic_log(&home_dir);
 
     let studio_addr = pick_studio_listen_addr();
     let studio_key = generate_studio_key();
@@ -310,7 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
 
     let mut studio_guard = Some(maybe_spawn_studio(
-        &cfg.home_dir,
+        &home_dir,
         &target_url,
         studio_addr,
         &studio_key,
@@ -318,13 +352,32 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // Omit GTK application_id so GTK3 Wayland sets xdg_toplevel app_id to the binary name
     // (`catbot-v2`), matching `~/.local/share/applications/catbot-v2.desktop` on KDE Plasma.
-    let event_loop = EventLoopBuilder::new().build();
+    let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    single::listen(proxy.clone());
+    let mut tray_guard = tray::start(home_dir.clone(), ICON_RGBA_64, proxy.clone());
+
+    let focused = Arc::new(AtomicBool::new(!start_hidden));
+    if let Some(ref guard) = server_guard {
+        notify::watch_host(
+            Arc::clone(&guard.host),
+            home_dir.clone(),
+            Arc::clone(&focused),
+            proxy.clone(),
+        );
+    }
+
+    // Only start hidden if a tray icon is actually available to reopen the window.
+    let visible_at_start = !(start_hidden && tray_guard.is_some());
+    focused.store(visible_at_start, Ordering::Relaxed);
 
     let mut window_builder = WindowBuilder::new()
         .with_title(APP_TITLE)
         .with_inner_size(LogicalSize::new(1440.0, 920.0))
         .with_min_inner_size(LogicalSize::new(960.0, 640.0))
-        .with_background_color(BG_DARK);
+        .with_background_color(BG_DARK)
+        .with_visible(visible_at_start);
 
     if let Ok(icon) = Icon::from_rgba(ICON_RGBA_64.to_vec(), 64, 64) {
         window_builder = window_builder.with_window_icon(Some(icon));
@@ -367,25 +420,99 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     )))]
     let mut webview = Some(builder.build(window.as_ref().unwrap())?);
 
+    let mut hinted_tray_once = false;
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let shutdown = |tray_guard: &mut Option<tray::TrayGuard>,
+                        webview: &mut Option<wry::WebView>,
+                        window: &mut Option<tao::window::Window>,
+                        studio_guard: &mut Option<StudioProcessGuard>,
+                        server_guard: &mut Option<EmbeddedServerGuard>,
+                        control_flow: &mut ControlFlow| {
+            if let Some(t) = tray_guard {
+                t.shutdown();
+            }
+            drop(tray_guard.take());
+            if let Some(w) = window.as_ref() {
+                w.set_visible(false);
+            }
+            drop(webview.take());
+            drop(window.take());
+            drop(studio_guard.take());
+            drop(server_guard.take());
+            *control_flow = ControlFlow::Exit;
+        };
+
         match event {
+            Event::WindowEvent {
+                event: WindowEvent::Focused(is_focused),
+                ..
+            } => {
+                focused.store(is_focused, Ordering::Relaxed);
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                // Close WebView + Window FIRST so the SSE socket closes immediately and the window
-                // disappears from screen without freezing KWin/GTK.
-                if let Some(ref w) = window {
-                    w.set_visible(false);
+                let keep_in_tray = tray_guard.is_some() && DesktopPrefs::load(&home_dir).keep_in_tray;
+                if keep_in_tray {
+                    if let Some(ref w) = window {
+                        w.set_visible(false);
+                    }
+                    focused.store(false, Ordering::Relaxed);
+                    if !hinted_tray_once {
+                        hinted_tray_once = true;
+                        notify::show_tray_hint();
+                    }
+                } else {
+                    shutdown(
+                        &mut tray_guard,
+                        &mut webview,
+                        &mut window,
+                        &mut studio_guard,
+                        &mut server_guard,
+                        control_flow,
+                    );
                 }
-                drop(webview.take());
-                drop(window.take());
-                drop(studio_guard.take());
-                drop(server_guard.take());
-                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(AppEvent::ShowWindow) => {
+                if let Some(ref w) = window {
+                    bring_window_forward(w, &focused);
+                }
+            }
+            Event::UserEvent(AppEvent::OpenChat { bot_id, thread_id }) => {
+                if let Some(ref w) = window {
+                    bring_window_forward(w, &focused);
+                }
+                if let Some(ref wv) = webview {
+                    let detail = serde_json::json!({ "bot_id": bot_id, "thread_id": thread_id });
+                    let script = format!(
+                        "document.dispatchEvent(new CustomEvent('catbot:open-bot', {{ detail: {detail} }}));"
+                    );
+                    let _ = wv.evaluate_script(&script);
+                }
+            }
+            Event::UserEvent(AppEvent::WaitingChanged(count)) => {
+                if let Some(ref t) = tray_guard {
+                    t.set_waiting(count);
+                }
+            }
+            Event::UserEvent(AppEvent::Quit) => {
+                shutdown(
+                    &mut tray_guard,
+                    &mut webview,
+                    &mut window,
+                    &mut studio_guard,
+                    &mut server_guard,
+                    control_flow,
+                );
             }
             Event::LoopDestroyed => {
+                if let Some(ref mut t) = tray_guard {
+                    t.shutdown();
+                }
+                drop(tray_guard.take());
                 drop(webview.take());
                 drop(window.take());
                 drop(studio_guard.take());

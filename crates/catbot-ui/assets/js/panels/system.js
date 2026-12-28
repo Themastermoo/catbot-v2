@@ -44,9 +44,37 @@ export const voicePanel = {
 };
 
 export const looksPanel = {
-  id: "appearance", group: "Catbot", icon: "🌗", title: "Appearance",
+  id: "appearance", group: "Catbot", icon: "🌗", title: "Appearance & App",
   mount(body) {
-    fill(body, card(h("label", { class: "card-row" }, h("strong", null, "Light or dark"), h("select", { onchange: (e) => setTheme(e.target.value) }, options(THEMES, theme()))), small("This choice is for this device only.")));
+    const appBox = h("div", { class: "stack" });
+    fill(body,
+      card(h("label", { class: "card-row" }, h("strong", null, "Light or dark"), h("select", { onchange: (e) => setTheme(e.target.value) }, options(THEMES, theme()))), small("This choice is for this device only.")),
+      appBox);
+    if (!hasDeviceKey()) {
+      get("/rpc/v1/desktop/prefs").then((res) => {
+        const p = { keep_in_tray: true, notify_finished: true, notify_asking: true, notify_messages: true, ...(res.prefs || {}) };
+        let startAtLogin = Boolean(res.start_at_login);
+        const save = async (patch) => {
+          const next = await attempt(() => put("/rpc/v1/desktop/prefs", patch), { failed: "Could not save desktop setting" });
+          if (!next) return;
+          Object.assign(p, next.prefs || {});
+          if (typeof next.start_at_login === "boolean") startAtLogin = next.start_at_login;
+        };
+        fill(appBox,
+          card(
+            h("strong", null, "Desktop tray & startup"),
+            toggle("Keep working in tray when closed", p.keep_in_tray, (keep_in_tray) => save({ keep_in_tray })),
+            small("Closing the window tucks Catbot V2 into the system tray so bots, schedules, and alerts keep running. Right-click the tray icon to Quit."),
+            toggle("Start when I log in", startAtLogin, (start_at_login) => save({ start_at_login })),
+            small("Launches Catbot V2 quietly in the system tray when you sign in.")),
+          card(
+            h("strong", null, "Desktop notifications"),
+            small("Shown when Catbot V2 is in the background or tucked in the tray. Click a notification to jump straight to that chat."),
+            toggle("When a bot finishes a reply", p.notify_finished, (notify_finished) => save({ notify_finished })),
+            toggle("When a bot asks for approval", p.notify_asking, (notify_asking) => save({ notify_asking })),
+            toggle("When a bot sends a message to Inbox", p.notify_messages, (notify_messages) => save({ notify_messages }))));
+      }).catch(() => {});
+    }
   },
 };
 

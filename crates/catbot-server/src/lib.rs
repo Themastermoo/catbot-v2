@@ -6,6 +6,7 @@ pub mod assembly;
 pub mod bot_access;
 pub mod bot_tools;
 pub mod chat_link;
+pub mod desktop_prefs;
 pub mod engine_link;
 pub mod home_door;
 pub mod mail_watch;
@@ -1602,6 +1603,32 @@ pub async fn serve_with_remote(
 /// When `allow_ephemeral_fallback` is true and `config.listen_addr` is already occupied, binds
 /// `127.0.0.1:0` so standalone desktop launches never collide with an existing CLI session.
 pub async fn prepare_embedded_server(
+    config: HostConfig,
+    remote_listen: Option<SocketAddr>,
+    allow_ephemeral_fallback: bool,
+    studio_override: Option<(String, String)>,
+    shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+) -> Result<
+    (
+        SocketAddr,
+        impl std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+    ),
+    Box<dyn std::error::Error + Send + Sync>,
+> {
+    let (addr, _host, fut) = prepare_embedded_server_with_host(
+        config,
+        remote_listen,
+        allow_ephemeral_fallback,
+        studio_override,
+        shutdown_rx,
+    )
+    .await?;
+    Ok((addr, fut))
+}
+
+/// Same as [`prepare_embedded_server`], also returning the booted [`AssembledHost`] so the native
+/// desktop shell can subscribe to live events for tray badges and desktop notifications.
+pub async fn prepare_embedded_server_with_host(
     mut config: HostConfig,
     remote_listen: Option<SocketAddr>,
     allow_ephemeral_fallback: bool,
@@ -1610,6 +1637,7 @@ pub async fn prepare_embedded_server(
 ) -> Result<
     (
         SocketAddr,
+        Arc<AssembledHost>,
         impl std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     ),
     Box<dyn std::error::Error + Send + Sync>,
@@ -1645,6 +1673,7 @@ pub async fn prepare_embedded_server(
         *host.studio_key.lock().unwrap() = Some(studio_key);
     }
     host.start();
+    let host_for_caller = Arc::clone(&host);
     let home_app = build_router(Arc::clone(&host));
 
     let serve_fut = async move {
@@ -1693,7 +1722,7 @@ pub async fn prepare_embedded_server(
         Ok(())
     };
 
-    Ok((actual_addr, serve_fut))
+    Ok((actual_addr, host_for_caller, serve_fut))
 }
 
 #[cfg(test)]

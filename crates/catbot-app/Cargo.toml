@@ -3,7 +3,7 @@ name = "catbot-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Catbot V2 standalone native desktop application (embedded host + GTK/WebKitGTK webview)"
+description = "Catbot V2 standalone native desktop application (embedded host + GTK/WebKitGTK webview + tray + notifications)"
 
 [[bin]]
 name = "catbot-v2"
@@ -12,7 +12,12 @@ path = "src/main.rs"
 [dependencies]
 catbot-foundation.workspace = true
 catbot-server.workspace = true
+notify-rust = "4"
+serde_json.workspace = true
 tao.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 wry.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }

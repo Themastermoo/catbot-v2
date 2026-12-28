@@ -92,7 +92,7 @@ document.addEventListener("click", (e) => {
   else if (d.openStagePage) { closePanels(); openPage(d.openStagePage); } else if (d.openAsset) openAsset(d.openAsset, d.assetName, d.assetMime);
   else if (d.openSettings) openPanel(d.openSettings, { focusEngine: d.focusEngine });
 });
-document.addEventListener("catbot:open-bot", (e) => showBot(e.detail));
+document.addEventListener("catbot:open-bot", (e) => (typeof e.detail === "string" ? showBot(e.detail) : showBot(e.detail?.bot_id, e.detail?.thread_id)));
 document.addEventListener("catbot:open-team", (e) => showTeam(e.detail));
 document.addEventListener("catbot:open-old-chat", (e) => showOldChat(e.detail));
 document.addEventListener("catbot:show-box", (e) => show(e.detail));

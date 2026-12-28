@@ -169,6 +169,8 @@ export function startStandIn({ port = 0, missing = [], wordDelay = 12, locked = 
   on("GET", "/rpc/v1/audit", () => ({ entries: w.audit }));
   on("GET", "/rpc/v1/board", () => ({ board: w.board }));
   on("PUT", "/rpc/v1/board", (b) => ({ board: (w.board = b) }));
+  on("GET", "/rpc/v1/desktop/prefs", () => ({ prefs: w.desktopPrefs || { keep_in_tray: true, notify_finished: true, notify_asking: true, notify_messages: true }, start_at_login: false }));
+  on("PUT", "/rpc/v1/desktop/prefs", (b) => ({ prefs: (w.desktopPrefs = { keep_in_tray: true, notify_finished: true, notify_asking: true, notify_messages: true, ...(w.desktopPrefs || {}), ...b }), start_at_login: Boolean(b.start_at_login) }));
   on("GET", "/rpc/v1/drive/status", () => ({ hud: { active: false, halted: false, intent: "" }, blocked_apps: ["1password"], environment: null }));
   on("GET", "/rpc/v1/drive/targets", () => ({}));
   on("GET", "/rpc/v1/drive/frame", () => fail(409, "no active Local Skydive session — start a session first"));
