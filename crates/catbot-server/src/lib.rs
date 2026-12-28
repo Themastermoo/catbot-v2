@@ -1670,7 +1670,7 @@ mod tests {
         let code = host.remote_door.create_pairing_code().unwrap();
         let pair_resp = client
             .post(format!("{base}/rpc/v1/devices/pair"))
-            .json(&json!({ "code": code.code, "name": "Moo Phone" }))
+            .json(&json!({ "code": code.code, "name": "Test Phone" }))
             .send()
             .await
             .unwrap();

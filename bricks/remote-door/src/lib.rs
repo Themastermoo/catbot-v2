@@ -327,7 +327,7 @@ mod tests {
 
         let code = door.create_pairing_code().unwrap();
         let (dev, key) = door
-            .exchange_pairing_code(&code.code, "Moo Android Phone")
+            .exchange_pairing_code(&code.code, "Test Android Phone")
             .unwrap();
 
         // Single-use code cannot be reused.
