@@ -13,6 +13,7 @@ use chat_hub::links::{ChatEngine, EngineAnswer, EngineTraits};
 use engine_api::{ApiDriver, ApiEngine, ApiKind};
 use engine_hub::{EngineHub, EngineProtocol};
 use engine_port::{EngineDriver, EngineFailure, EngineTurn, FailureKind, TurnLinks};
+use expansion_hub::SqliteExpansionHub;
 
 use crate::local_prefs::LocalModelPrefs;
 
@@ -75,12 +76,13 @@ async fn ensure_pitcrew_ready(endpoint: &str) -> bool {
 pub struct EngineLink {
     hub: Arc<EngineHub>,
     home_dir: PathBuf,
+    expansion_hub: Arc<SqliteExpansionHub>,
     known: Mutex<HashMap<String, EngineTraits>>,
 }
 
 impl EngineLink {
-    pub fn new(hub: Arc<EngineHub>, home_dir: PathBuf) -> Self {
-        Self { hub, home_dir, known: Mutex::default() }
+    pub fn new(hub: Arc<EngineHub>, home_dir: PathBuf, expansion_hub: Arc<SqliteExpansionHub>) -> Self {
+        Self { hub, home_dir, expansion_hub, known: Mutex::default() }
     }
 }
 
@@ -115,7 +117,12 @@ impl ChatEngine for EngineLink {
     async fn run(&self, engine_id: &str, turn: EngineTurn, fallbacks: &[FallbackEntry], links: TurnLinks) -> Result<EngineAnswer, EngineFailure> {
         if engine_id == "ollama" {
             let prefs = LocalModelPrefs::load(&self.home_dir);
-            if prefs.is_pitcrew(&turn.bot_id) && ensure_pitcrew_ready(&prefs.pitcrew_endpoint).await {
+            let managed = self.expansion_hub.get("pitcrew");
+            let pitcrew_allowed = managed.as_ref().is_none_or(|m| m.enabled);
+            let endpoint = managed
+                .map(|m| m.endpoint)
+                .unwrap_or_else(|| prefs.pitcrew_endpoint.clone());
+            if prefs.is_pitcrew(&turn.bot_id) && pitcrew_allowed && ensure_pitcrew_ready(&endpoint).await {
                 let mut patience = prefs.to_patience();
                 // Fail fast on unreachable/dropped proxy so we fall back directly to Ollama instead
                 // of looping "Couldn't reach Catbot PitCrew... Trying again in 2 seconds".
@@ -124,7 +131,7 @@ impl ChatEngine for EngineLink {
                     id: "ollama".into(),
                     name: "Catbot PitCrew".into(),
                     kind: ApiKind::Ollama,
-                    url: prefs.pitcrew_endpoint.clone(),
+                    url: endpoint,
                     key: None,
                     local: true,
                     patience,

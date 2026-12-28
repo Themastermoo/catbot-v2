@@ -15,6 +15,7 @@ import { gpusWidget } from "./gpus.js";
 import { inboxWidget, waiting } from "./inbox.js";
 import { stageWidget, generationsWidget, appsWidget, auditWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
 import { startDock, skydiveWidget, modelsWidget, remoteWidget } from "./dock.js";
+import { modulesWidget } from "./modules.js";
 import { startStudioMode } from "./studio_mode.js";
 import { startMobile } from "./mobile.js";
 import { startAsks } from "./asks.js";
@@ -67,7 +68,7 @@ const chatWidget = {
   },
 };
 
-for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, auditWidget, skydiveWidget, modelsWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
+for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, auditWidget, skydiveWidget, modelsWidget, modulesWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 startStudioMode($("mode-switch"));
@@ -81,6 +82,7 @@ watch("audit", () => refreshHead("audit"));
 watch("gpus", () => refreshHead("gpus"));
 watch(["asks", "inbox"], () => { refreshHead("inbox"); document.title = waiting() ? `(${waiting()}) Catbot V2` : "Catbot V2"; });
 watch("slots", () => refreshHead("models"));
+watch("modules", () => refreshHead("modules"));
 watch("devices", () => refreshHead("remote"));
 watch("drive", () => { refreshHead("skydive"); document.body.classList.toggle("drive-active", Boolean(state.drive.hud?.active)); });
 
@@ -157,6 +159,7 @@ on("back", async () => {
   try { if ((await get("/assets/version.json")).version !== mine) toast("Catbot was updated.", "error", { label: "Load the new page", run: () => location.reload() }); } catch { /* an older app */ }
 });
 on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.preview || ""}`));
+on("expansions.changed", () => load("modules", "localModels"));
 
 startAsks();
 whenSignedOut(askPairing);

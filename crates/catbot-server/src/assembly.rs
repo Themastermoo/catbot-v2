@@ -1431,7 +1431,7 @@ impl AssembledHost {
         let turn_runner = TurnRunner::new(
             chat_hub.clone(),
             RunnerLinks {
-                engine: Arc::new(EngineLink::new(engine_hub.clone(), config.home_dir.clone())),
+                engine: Arc::new(EngineLink::new(engine_hub.clone(), config.home_dir.clone(), expansion_hub.clone())),
                 tools: tool_shelf.clone(),
                 tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools"])),
                 asks: asks.clone(),

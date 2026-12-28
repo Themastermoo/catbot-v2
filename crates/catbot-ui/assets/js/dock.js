@@ -114,6 +114,7 @@ const GROUPS = [
     { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck" },
     { id: "inbox", icon: "📥", label: () => "Inbox", title: "Team Inbox & Branches", pill: () => (waiting() ? { text: String(waiting()), cls: "pill-warn" } : null) },
     { id: "models", icon: "⚙", label: () => `Models (${state.slots.length})`, title: "Local Models" },
+    { id: "modules", icon: "🧩", label: () => "Modules", title: "Standalone Modules (Install & Update Independently)", pill: () => { const n = (state.modules?.installed || []).filter((m) => m.online).length; return n ? { text: String(n), cls: "pill-ok" } : null; } },
     { id: "remote", icon: "📡", label: () => "Remote", title: "Remote Door & Apps" },
   ],
   [
@@ -150,7 +151,7 @@ function drawBar() {
 
 export function startDock(el) {
   bar = el;
-  watch(["drive", "slots", "devices", "pages", "mcpServers", "asks", "inbox", "assets"], drawBar);
+  watch(["drive", "slots", "modules", "devices", "pages", "mcpServers", "asks", "inbox", "assets"], drawBar);
   onBoardChange(drawBar);
   drawBar();
 }
