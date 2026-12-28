@@ -23,6 +23,9 @@ let phoneBox = "chat";
 let saving = 0;
 let expansionEl = null;
 let expansionRatio = 0.28;
+let animGen = 0;
+const closingCards = new Set();
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 function notify() {
   for (const fn of listeners) fn();
@@ -147,6 +150,83 @@ export function setExpansionWorkspace(el, { animate = true } = {}) {
 
 export const isExpansionOpen = () => Boolean(expansionEl);
 
+function snapshotVisibleCards() {
+  const rects = new Map();
+  if (!grid) return rects;
+  for (const [id, w] of widgets) {
+    if (w.section.isConnected && !w.section.hidden) {
+      rects.set(id, w.section.getBoundingClientRect());
+    }
+  }
+  return rects;
+}
+
+function playBoardFlip(before, enteringId = null) {
+  if (!grid || reducedMotion()) return;
+  const gen = ++animGen;
+  const animated = [];
+  for (const [id, w] of widgets) {
+    const el = w.section;
+    if (!el.isConnected || el.hidden) continue;
+    if (id === enteringId) {
+      el.__boardAnimGen = gen;
+      el.style.transition = "none";
+      el.style.opacity = "0";
+      el.style.transform = "translate3d(0, 14px, 0) scale(0.96)";
+      el.style.willChange = "transform, opacity";
+      el.style.zIndex = "28";
+      animated.push({ el, entering: true });
+      continue;
+    }
+    const prev = before.get(id);
+    if (!prev) continue;
+    const next = el.getBoundingClientRect();
+    const dx = prev.left - next.left;
+    const dy = prev.top - next.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    el.__boardAnimGen = gen;
+    el.style.transition = "none";
+    el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+    el.style.willChange = "transform";
+    el.style.zIndex = "25";
+    animated.push({ el, entering: false });
+  }
+  if (!animated.length) return;
+  grid.classList.add("is-transitioning");
+  // Wait two painted frames so WebKitGTK finishes reflow before starting the GPU glide.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (animGen !== gen) return;
+    let remaining = animated.length;
+    const finishAll = () => {
+      if (animGen !== gen) return;
+      grid?.classList.remove("is-transitioning");
+    };
+    for (const { el, entering } of animated) {
+      if (el.__boardAnimGen !== gen) continue;
+      el.style.transition = entering
+        ? "transform 340ms cubic-bezier(0.16, 1, 0.3, 1) 40ms, opacity 240ms ease-out 40ms"
+        : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)";
+      el.style.transform = "translate3d(0, 0, 0)";
+      if (entering) el.style.opacity = "1";
+      let cleaned = false;
+      const clean = () => {
+        if (cleaned || el.__boardAnimGen !== gen) return;
+        cleaned = true;
+        el.style.transition = "";
+        el.style.transform = "";
+        el.style.opacity = "";
+        el.style.willChange = "";
+        el.style.zIndex = "";
+        el.removeEventListener("transitionend", onEnd);
+        if (--remaining <= 0) finishAll();
+      };
+      const onEnd = (e) => { if (e.target === el && e.propertyName === "transform") clean(); };
+      el.addEventListener("transitionend", onEnd);
+      setTimeout(clean, entering ? 440 : 400);
+    }
+  }));
+}
+
 export function openCard(id, params) {
   if (expansionEl && id !== "chat") setExpansionWorkspace(null);
   if (PHONE.matches) {
@@ -157,21 +237,49 @@ export function openCard(id, params) {
     return;
   }
   const wasOpen = model.isOpen(board, id);
+  const before = wasOpen ? null : snapshotVisibleCards();
   board = model.openCard(board, id, homes);
   draw();
   if (!wasOpen || params !== undefined) widgets.get(id)?.meta.onOpen?.(params);
+  if (before) playBoardFlip(before, id);
   save();
   notify();
 }
 
 export function closeCard(id) {
-  if (PHONE.matches) return;
-  if (!model.isOpen(board, id)) return;
-  board = model.closeCard(board, id, homes);
-  widgets.get(id)?.meta.onClose?.();
-  draw();
-  save();
-  notify();
+  if (PHONE.matches || !model.isOpen(board, id) || closingCards.has(id)) return;
+  const finishClose = () => {
+    closingCards.delete(id);
+    if (!model.isOpen(board, id)) return;
+    const before = snapshotVisibleCards();
+    board = model.closeCard(board, id, homes);
+    widgets.get(id)?.meta.onClose?.();
+    draw();
+    playBoardFlip(before, null);
+    save();
+    notify();
+  };
+  const el = widgets.get(id)?.section;
+  if (!el || !el.isConnected || reducedMotion()) {
+    finishClose();
+    return;
+  }
+  closingCards.add(id);
+  const gen = ++animGen;
+  el.__boardAnimGen = gen;
+  grid?.classList.add("is-transitioning");
+  el.style.willChange = "transform, opacity";
+  el.style.transition = "transform 160ms cubic-bezier(0.4, 0, 1, 1), opacity 150ms ease-in";
+  el.style.transform = "translate3d(0, 8px, 0) scale(0.95)";
+  el.style.opacity = "0";
+  setTimeout(() => {
+    el.style.transition = "";
+    el.style.transform = "";
+    el.style.opacity = "";
+    el.style.willChange = "";
+    if (animGen === gen) grid?.classList.remove("is-transitioning");
+    finishClose();
+  }, 165);
 }
 
 export function toggleCard(id, params) {
