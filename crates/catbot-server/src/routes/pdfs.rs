@@ -25,7 +25,7 @@ use crate::assembly::AssembledHost;
 const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
 
 pub fn home() -> Router<Arc<AssembledHost>> {
-    shared_routes()
+    shared_routes().route("/rpc/v1/pdfs/{id}/open", post(open_pdf_native))
 }
 
 pub fn remote() -> Router<Arc<AssembledHost>> {
@@ -282,6 +282,46 @@ async fn pdf_text(
         "text": res.text,
         "truncated": res.truncated,
     })))
+}
+
+async fn open_pdf_native(
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (rec, bytes) = host
+        .connector_host
+        .read_asset_bytes(id)
+        .map_err(|e| err_json(StatusCode::NOT_FOUND, e.to_string()))?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(err_json(StatusCode::BAD_REQUEST, "Asset is not a PDF.".into()));
+    }
+    let safe = safe_pdf_name(&rec.filename);
+    let dir = std::env::temp_dir().join("catbot-v2-pdfs").join(id.simple().to_string());
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let path = dir.join(&safe);
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let open_path = path.clone();
+    tokio::task::spawn_blocking(move || open_file_with_os(&open_path))
+        .await
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(json!({ "ok": true, "path": path.to_string_lossy() })))
+}
+
+fn open_file_with_os(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let res = Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let res = Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let res = Command::new("xdg-open").arg(path).spawn();
+    res.map(|_| ()).map_err(|e| format!("Could not launch default PDF viewer: {e}"))
 }
 
 fn has_pdftoppm() -> bool {

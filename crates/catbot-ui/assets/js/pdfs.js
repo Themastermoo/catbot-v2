@@ -2,7 +2,7 @@
 // and Markdown / File -> PDF Creator powered by bricks/pdf-craft.
 import { h, fill, options } from "./dom.js";
 import { state, watch, load } from "./store.js";
-import { get, post, assetUrl, pdfPageUrl, id } from "./api.js";
+import { get, post, assetUrl, pdfPageUrl, hasDeviceKey, id } from "./api.js";
 import { attempt, toast } from "./dialogs.js";
 import { bytes } from "./words.js";
 
@@ -184,10 +184,20 @@ function buildViewer(asset) {
   const canPages = Boolean(selectedInfo?.can_render_pages);
   const stage = h("div", { class: "pdf-viewer-stage" });
 
-  const openLink = h("a", { class: "btn btn-sm", target: "_blank", rel: "noopener" }, "↗ Open");
+  const openBtn = hasDeviceKey()
+    ? h("a", { class: "btn btn-sm", target: "_blank", rel: "noopener" }, "↗ Open")
+    : h("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "Open in your computer's default PDF viewer",
+        onclick: (e) => attempt(() => post(`/rpc/v1/pdfs/${id(asset.asset_id)}/open`), {
+          button: e.currentTarget,
+          failed: "Could not open PDF viewer",
+        }),
+      }, "↗ Open");
   const saveLink = h("a", { class: "btn btn-sm", download: asset.filename }, "↓ Save");
   assetUrl(asset.asset_id).then((url) => {
-    openLink.href = url;
+    if (hasDeviceKey()) openBtn.href = url;
     saveLink.href = url;
     if (viewMode === "pages" && !canPages && selectedId === asset.asset_id) {
       fill(stage, h("iframe", { class: "pdf-fence-frame", src: url, title: asset.filename }));
@@ -236,7 +246,7 @@ function buildViewer(asset) {
             redraw();
           },
         }, viewMode === "text" ? "🖼 Pages" : "📝 Text"),
-        openLink,
+        openBtn,
         saveLink,
         h("button", { class: "btn btn-sm", title: "Close preview", onclick: () => { selectedId = null; selectedInfo = null; redraw(); } }, "✕"))),
     stage);
