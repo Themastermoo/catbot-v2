@@ -163,6 +163,17 @@ if (new URLSearchParams(location.search).get("pair")) askPairing();
 startMascots();
 addEventListener("resize", closeMenu);
 
+// Suppress WebKitGTK's default browser context menu (Back/Forward/Reload/Inspect Element) on
+// non-editable background surfaces while keeping Copy/Paste in inputs & text selections and
+// letting Catbot's own custom right-click menus handle their targets.
+document.addEventListener("contextmenu", (e) => {
+  if (e.defaultPrevented) return;
+  const t = e.target;
+  const editable = t?.closest?.("input, textarea, [contenteditable='true'], [contenteditable='']");
+  const hasSelection = Boolean(window.getSelection?.()?.toString().trim());
+  if (!editable && !hasSelection) e.preventDefault();
+});
+
 await load("bots");
 maybeStartFirstRunTour(state.bots.length);
 get("/rpc/v1/crashes").then((r) => {

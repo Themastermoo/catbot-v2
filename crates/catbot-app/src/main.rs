@@ -377,10 +377,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let mut window = Some(window_builder.build(&event_loop)?);
 
+    let enable_devtools = cfg!(debug_assertions)
+        || std::env::var("CATBOT_V2_DEVTOOLS")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
     let builder = WebViewBuilder::new()
         .with_url(&target_url)
         .with_background_color(BG_DARK)
-        .with_devtools(true)
+        .with_devtools(enable_devtools)
         .with_new_window_req_handler(|url, _features| {
             open_external_url(&url);
             NewWindowResponse::Deny
