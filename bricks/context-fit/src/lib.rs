@@ -217,11 +217,76 @@ pub fn cut_newest_result(messages: &mut [Value], tools: &Value, fit: &Fit) -> bo
     let head = floor_char(&text, keep * 2 / 3);
     let tail_from = ceil_char(&text, text.len() - (keep - head.len()));
     let lines_cut = text[head.len()..tail_from].lines().count();
+    let outline = heading_outline(&text[head.len()..tail_from]);
     messages[i]["content"] = json!(format!(
-        "{head}\n… ({lines_cut} lines from the middle left out to fit the model's memory; ask for that part on its own if you need it) …\n{}",
+        "{head}\n… ({lines_cut} lines from the middle left out to fit the model's memory{outline}; use read_file with section/offset to read a specific part) …\n{}",
         &text[tail_from..]
     ));
     true
+}
+
+fn heading_outline(middle: &str) -> String {
+    let headings: Vec<&str> = middle
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('#') && l.len() <= 90)
+        .take(12)
+        .collect();
+    if headings.is_empty() {
+        String::new()
+    } else {
+        format!("; sections in omitted part: {}", headings.join(" | "))
+    }
+}
+
+/// Trims ALL oversized tool results in the current step (largest first) when parallel tool calls
+/// (e.g. `read_file` x2) together exceed a local model's context budget. Extracts Markdown headings
+/// from omitted middles so the model can hop cleanly to the exact section it needs next.
+pub fn trim_tool_results(messages: &mut [Value], tools: &Value, fit: &Fit) -> usize {
+    let mut trimmed = 0usize;
+    let target_budget = fit.budget();
+    loop {
+        let now_tokens = fit.tokens(request_bytes(messages, tools));
+        if now_tokens <= target_budget {
+            break;
+        }
+        // Pick the largest tool result still big enough to trim.
+        let best = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m["role"] == "tool")
+            .filter_map(|(i, m)| m["content"].as_str().map(|s| (i, s.len())))
+            .filter(|(_, len)| *len > 600)
+            .max_by_key(|(_, len)| *len);
+        let Some((i, len)) = best else {
+            break;
+        };
+        let over_tokens = now_tokens.saturating_sub(target_budget);
+        let need_cut = (over_tokens as f64 * fit.per_token).ceil() as usize + 240;
+        let max_cut = len.saturating_sub(420);
+        let cut_bytes = need_cut.min(max_cut);
+        if cut_bytes < 120 {
+            break;
+        }
+        let text = messages[i]["content"].as_str().unwrap_or_default().to_string();
+        let keep = text.len().saturating_sub(cut_bytes).max(360);
+        let head = floor_char(&text, keep * 2 / 3);
+        let tail_keep = keep.saturating_sub(head.len());
+        let tail_from = ceil_char(&text, text.len().saturating_sub(tail_keep));
+        if tail_from <= head.len() {
+            break;
+        }
+        let middle = &text[head.len()..tail_from];
+        let lines_cut = middle.lines().count();
+        let outline = heading_outline(middle);
+        messages[i]["content"] = json!(format!(
+            "{head}\n… ({lines_cut} lines omitted to fit {} token local window{outline}; call read_file with section/offset to inspect) …\n{}",
+            fit.window,
+            &text[tail_from..]
+        ));
+        trimmed += 1;
+    }
+    trimmed
 }
 
 fn floor_char(text: &str, mut at: usize) -> &str {
@@ -483,5 +548,27 @@ mod tests {
         assert_eq!(too_long("This model's maximum context length is 8192 tokens, you requested 9000 (exceeded by 808)"), Some(Some(8192)));
         assert_eq!(too_long("model 'x' not found"), None);
         assert_eq!(too_long("tool calls aren't supported"), None);
+    }
+
+    #[test]
+    fn parallel_oversized_tool_results_trim_with_heading_outline() {
+        let fit = Fit::new(16_384);
+        let tools = json!([]);
+        let big_doc = format!(
+            "# Project Overview\nIntro.\n## Architecture\n{}\n## Roadmap\n{}\n# End\n",
+            "details line here\n".repeat(1200),
+            "milestone item\n".repeat(1200),
+        );
+        let mut messages = vec![
+            json!({ "role": "system", "content": "You are Qwen." }),
+            json!({ "role": "user", "content": "Check out the docs" }),
+            json!({ "role": "tool", "tool_call_id": "1", "content": big_doc }),
+            json!({ "role": "tool", "tool_call_id": "2", "content": big_doc }),
+        ];
+        assert!(!fit.fits(request_bytes(&messages, &tools)));
+        let n = trim_tool_results(&mut messages, &tools, &fit);
+        assert!(n >= 2);
+        assert!(fit.fits(request_bytes(&messages, &tools)));
+        assert!(messages[2]["content"].as_str().unwrap().contains("## Architecture"));
     }
 }

@@ -1,6 +1,6 @@
 //! Fits a turn's request into the AI's memory before each step (`context-fit`).
 
-use context_fit::{Fit, cut_newest_result, fold_old_steps, pieces, plan_summary, request_bytes, summary_message, summary_request, transcript};
+use context_fit::{Fit, cut_newest_result, fold_old_steps, pieces, plan_summary, request_bytes, summary_message, summary_request, transcript, trim_tool_results};
 use engine_port::EngineMessage;
 use serde_json::{Value, json};
 
@@ -74,6 +74,13 @@ impl TurnRunner {
         }
         if cut_newest_result(messages, tools, &f) {
             live.notice(format!("Left out the middle of the last tool result to fit {memory}."));
+        }
+        if fits(messages) {
+            return Ok(summarised);
+        }
+        let trimmed = trim_tool_results(messages, tools, &f);
+        if trimmed > 0 {
+            live.notice(format!("Distilled {trimmed} oversized tool result{} into heading outlines to fit {memory}.", if trimmed == 1 { "" } else { "s" }));
         }
         if fits(messages) {
             return Ok(summarised);

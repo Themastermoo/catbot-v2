@@ -318,10 +318,59 @@ async fn bricks(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     Json(json!({ "bricks": list }))
 }
 
+/// Reads live hardware VRAM used (in MiB) for AMD (`/sys/class/drm`) and NVIDIA (`nvidia-smi`).
+fn probe_live_vram_mb(devices: &[gpu_lease::GpuDevice]) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    // 1. AMD cards via sysfs (`AMD GPU (card2)` -> `/sys/class/drm/card2/device/mem_info_vram_used`)
+    for d in devices {
+        if let Some(start) = d.name.find("(card")
+            && let Some(end) = d.name[start + 1..].find(')')
+        {
+            let card = &d.name[start + 1..start + 1 + end];
+            let path = format!("/sys/class/drm/{card}/device/mem_info_vram_used");
+            if let Ok(raw) = std::fs::read_to_string(&path)
+                && let Ok(bytes) = raw.trim().parse::<u64>()
+            {
+                out.insert(d.id.clone(), bytes / (1024 * 1024));
+            }
+        }
+    }
+    // 2. NVIDIA cards via nvidia-smi
+    if devices.iter().any(|d| d.id.starts_with("nvidia-"))
+        && let Ok(cmd) = std::process::Command::new("nvidia-smi")
+            .args(["--query-gpu=index,memory.used", "--format=csv,noheader,nounits"])
+            .output()
+        && cmd.status.success()
+    {
+        for line in String::from_utf8_lossy(&cmd.stdout).lines() {
+            let mut parts = line.split(',').map(str::trim);
+            if let (Some(idx), Some(used)) = (parts.next(), parts.next())
+                && let Ok(mib) = used.parse::<u64>()
+            {
+                out.insert(format!("nvidia-{idx}"), mib);
+            }
+        }
+    }
+    out
+}
+
 async fn list_gpus(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let devices = host.gpu_broker.devices();
     let leases = host.gpu_broker.active_leases();
-    Json(json!({ "devices": devices, "leases": leases }))
+    let devs_clone = devices.clone();
+    let live_used = tokio::task::spawn_blocking(move || probe_live_vram_mb(&devs_clone))
+        .await
+        .unwrap_or_default();
+    let enriched: Vec<Value> = devices
+        .into_iter()
+        .map(|d| {
+            let used = live_used.get(&d.id).copied();
+            let mut v = json!(d);
+            v["used_vram_mb"] = json!(used);
+            v
+        })
+        .collect();
+    Json(json!({ "devices": enriched, "leases": leases }))
 }
 
 async fn list_infer_slots(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
