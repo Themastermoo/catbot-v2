@@ -394,7 +394,10 @@ async fn upsert_bot(
     if let Some(before) = before {
         let summary = routes::bot_ops::summarize_diff(&before, &saved);
         routes::bot_ops::record_bot_snapshot(&host, &before, &summary);
-        host.bot_access.renamed(&before, &saved);
+        if let Err(err) = host.bot_access.renamed(&before, &saved) {
+            eprintln!("catbot: {err}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, err));
+        }
     }
     Ok(Json(json!({ "bot": saved })))
 }

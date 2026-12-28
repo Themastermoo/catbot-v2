@@ -107,10 +107,12 @@ impl BotAccess {
     }
 
     /// Moves `Departments/<old>.md` to `Departments/<new>.md` when a team is renamed.
-    pub fn team_renamed(&self, old_name: &str, new_name: &str) {
+    pub fn team_renamed(&self, old_name: &str, new_name: &str) -> Result<(), String> {
         if let Some(dir) = self.vault().filter(|_| old_name != new_name) {
-            let _ = vault::rename_team_note(dir, old_name, new_name);
+            vault::rename_team_note(dir, old_name, new_name)
+                .map_err(|e| format!("Could not rename team note: {e}"))?;
         }
+        Ok(())
     }
 
     fn projects_of(&self, bot: &BotProfile) -> (Vec<ProjectRecord>, Vec<ProjectRecord>) {
@@ -257,10 +259,12 @@ impl BotAccess {
     }
 
     /// Keeps the bot's note with the bot when its name changes.
-    pub fn renamed(&self, before: &BotProfile, after: &BotProfile) {
+    pub fn renamed(&self, before: &BotProfile, after: &BotProfile) -> Result<(), String> {
         if let Some(dir) = self.vault().filter(|_| before.name != after.name) {
-            let _ = vault::rename_bot(dir, &owner(before), &owner(after));
+            vault::rename_bot(dir, &owner(before), &owner(after))
+                .map_err(|e| format!("Could not rename bot note: {e}"))?;
         }
+        Ok(())
     }
 }
 

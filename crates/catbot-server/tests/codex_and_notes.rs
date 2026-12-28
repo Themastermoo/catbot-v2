@@ -1435,3 +1435,74 @@ async fn r3_6_failed_first_boot_then_retry_adopts_starter_codex() {
     }
     host.shutdown().unwrap();
 }
+
+/// Round-6 Item 1b caller-propagation regression: `POST /rpc/v1/bots` and `POST /rpc/v1/teams`
+/// propagate rename errors when the bot/team note is refused (hard-linked/symlinked/invalid UTF-8)
+/// and leave the original file untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn r6_1b_rename_routes_propagate_error_for_refused_notes_without_data_loss() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let mem = tmp.path().join("memory");
+    let host = AssembledHost::boot(isolated_config(home, mem.clone()), false, Some(vec![])).unwrap();
+    let app = build_router(host.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = http();
+
+    // 1. Bot rename with hard-linked note -> must propagate error and keep note intact.
+    let mut moxie = host.chat_hub.get_bot("moxie").unwrap();
+    let moxie_note = mem.join("Bots/Moxie.md");
+    std::fs::create_dir_all(mem.join("Bots")).unwrap();
+    std::fs::write(&moxie_note, "# Moxie\nkeep_moxie_r6\n").unwrap();
+    std::fs::hard_link(&moxie_note, mem.join("Bots/MoxieHardCopy.md")).unwrap();
+
+    moxie.name = "MoxieRenamed".into();
+    let resp = client
+        .post(format!("{base}/rpc/v1/bots"))
+        .json(&moxie)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        !resp.status().is_success(),
+        "POST /rpc/v1/bots must propagate rename_bot error for refused hard-linked note, got {}",
+        resp.status()
+    );
+    assert_eq!(std::fs::read_to_string(&moxie_note).unwrap(), "# Moxie\nkeep_moxie_r6\n");
+    assert!(!mem.join("Bots/MoxieRenamed.md").exists());
+
+    // 2. Team rename with symlinked note -> must propagate error and keep note intact.
+    let created: Value = client
+        .post(format!("{base}/rpc/v1/teams"))
+        .json(&json!({ "name": "OldSquad", "instructions": "" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let team_id = created["team"]["team_id"].as_str().unwrap().to_string();
+    let team_note_path = mem.join("Departments/OldSquad.md");
+    let real_target = mem.join("Departments/OtherReal.md");
+    std::fs::write(&real_target, "# OtherReal\nkeep_team_r6\n").unwrap();
+    let _ = std::fs::remove_file(&team_note_path);
+    std::os::unix::fs::symlink(&real_target, &team_note_path).unwrap();
+
+    let resp_team = client
+        .post(format!("{base}/rpc/v1/teams"))
+        .json(&json!({ "team_id": team_id, "name": "NewSquad", "instructions": "" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        !resp_team.status().is_success(),
+        "POST /rpc/v1/teams must propagate rename_team_note error for symlinked note, got {}",
+        resp_team.status()
+    );
+    assert!(team_note_path.symlink_metadata().is_ok());
+    assert!(!mem.join("Departments/NewSquad.md").exists());
+    host.shutdown().unwrap();
+}

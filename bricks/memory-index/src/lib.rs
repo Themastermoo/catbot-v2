@@ -730,6 +730,27 @@ impl SqliteMemoryIndex {
             if meta.len() > MOST_NOTE_BYTES {
                 continue;
             }
+            // Check link count / refusal conditions BEFORE removing `rel` from `known`, so an
+            // already-indexed note that later gains a hard link is purged from both index tables
+            // instead of staying stale as "unchanged" (`Round-6 Item 2`).
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.nlink() > 1 {
+                    eprintln!(
+                        "catbot: refusing hard-linked note ({} links) during refresh at {}",
+                        meta.nlink(),
+                        entry.path().display()
+                    );
+                    continue;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if open_hardened_regular_file_under(&pinned_identity, entry.path(), MOST_NOTE_BYTES, None).is_err() {
+                    continue;
+                }
+            }
             let modified = meta
                 .modified()
                 .ok()
@@ -751,14 +772,29 @@ impl SqliteMemoryIndex {
         }
         // In small lots, so a first look at a big vault never holds the database for long.
         for lot in changed.chunks(50) {
+            let mut refused_known: Vec<&str> = Vec::new();
             let read: Vec<_> = lot
                 .iter()
-                .filter_map(|(rel, path, stamp, known)| {
-                    let bytes = read_bounded_regular_file_under(&pinned_identity, path, MOST_NOTE_BYTES).ok()?;
-                    let body = String::from_utf8_lossy(&bytes).into_owned();
-                    Some((rel, extract_title(rel, &body), extract_summary(&body), body, stamp, known))
+                .filter_map(|(rel, path, stamp, was_known)| {
+                    match read_bounded_regular_file_under(&pinned_identity, path, MOST_NOTE_BYTES) {
+                        Ok(bytes) => {
+                            let body = String::from_utf8_lossy(&bytes).into_owned();
+                            Some((rel, extract_title(rel, &body), extract_summary(&body), body, stamp, was_known))
+                        }
+                        Err(_) => {
+                            if *was_known {
+                                refused_known.push(rel.as_str());
+                            }
+                            None
+                        }
+                    }
                 })
                 .collect();
+            for rel in refused_known {
+                if !self.forget_checked(bank_id, rel, expected_gen, expected_root)? {
+                    return Ok(Refreshed::default());
+                }
+            }
             let now = Utc::now().to_rfc3339();
             let mut guard = self.ledger.lock().unwrap();
             if !self.bank_matches(guard.connection(), bank_id, expected_gen, expected_root) {
@@ -875,16 +911,29 @@ impl SqliteMemoryIndex {
 
     /// One note, from the disk as it is now. `access`: the bot that asks, or none for the person.
     pub fn read_note(&self, access: Option<&MemoryAccess>, bank_id: &str, rel_path: &str) -> Result<String, MemoryError> {
-        self.read_note_with_before_open(access, bank_id, rel_path, || {})
+        #[cfg(test)]
+        {
+            self.read_note_with_before_open(access, bank_id, rel_path, || {})
+        }
+        #[cfg(not(test))]
+        {
+            let (pinned_identity, cur) = self.prepare_read_note(access, bank_id, rel_path)?;
+            let bytes = read_bounded_regular_file_under_for(
+                &pinned_identity,
+                &cur,
+                MOST_NOTE_BYTES,
+                access.map(|a| (a, bank_id)),
+            )?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
     }
 
-    fn read_note_with_before_open(
+    fn prepare_read_note(
         &self,
         access: Option<&MemoryAccess>,
         bank_id: &str,
         rel_path: &str,
-        before_open: impl FnOnce(),
-    ) -> Result<String, MemoryError> {
+    ) -> Result<(BankRootIdentity, PathBuf), MemoryError> {
         let root_str = {
             let guard = self.ledger.lock().unwrap();
             let conn = guard.connection();
@@ -923,6 +972,18 @@ impl SqliteMemoryIndex {
         {
             return Err(MemoryError::NoNote);
         }
+        Ok((pinned_identity, cur))
+    }
+
+    #[cfg(test)]
+    fn read_note_with_before_open(
+        &self,
+        access: Option<&MemoryAccess>,
+        bank_id: &str,
+        rel_path: &str,
+        before_open: impl FnOnce(),
+    ) -> Result<String, MemoryError> {
+        let (pinned_identity, cur) = self.prepare_read_note(access, bank_id, rel_path)?;
         before_open();
         let bytes = read_bounded_regular_file_under_for(
             &pinned_identity,
@@ -1389,6 +1450,47 @@ mod tests {
         assert!(
             res.is_err(),
             "read_note must refuse directory swapped to symlink between check and open, got: {res:?}"
+        );
+    }
+
+    /// Round-6 Item 2 regression: when an already-indexed note later gains a second hard link,
+    /// `refresh` must NOT treat it as unchanged; it must purge the stale entry from both
+    /// `memory_files` and `memory_fts` so search returns zero hits and `read_note` refuses.
+    #[cfg(unix)]
+    #[test]
+    fn r6_2_already_indexed_note_gaining_hard_link_is_purged_on_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        std::fs::create_dir_all(vault.join("Bots/Alpha")).unwrap();
+        std::fs::create_dir_all(vault.join("Bots/Beta")).unwrap();
+        let note_path = vault.join("Bots/Alpha/live.md");
+        std::fs::write(&note_path, "# Live\nstale_hardlink_token_r6\n").unwrap();
+
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let idx = SqliteMemoryIndex::new(ledger).unwrap();
+        idx.register_bank(VAULT_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+        idx.refresh(VAULT_BANK, &vault).unwrap();
+
+        let alpha = MemoryAccess {
+            bot_id: "alpha".into(),
+            note_name: "Alpha".into(),
+            teams: Vec::new(),
+            team_notes: Vec::new(),
+            denied_banks: Vec::new(),
+        };
+        assert_eq!(idx.search(&alpha, "stale_hardlink_token_r6", 10).unwrap().len(), 1);
+
+        // Add a second hard link AFTER initial indexing (without touching content/mtime/size!).
+        std::fs::hard_link(&note_path, vault.join("Bots/Beta/extra_link.md")).unwrap();
+        idx.refresh(VAULT_BANK, &vault).unwrap();
+
+        assert!(
+            idx.search(&alpha, "stale_hardlink_token_r6", 10).unwrap().is_empty(),
+            "refresh must purge already-indexed note after it gains a second hard link"
+        );
+        assert!(
+            idx.read_note(Some(&alpha), VAULT_BANK, "Bots/Alpha/live.md").is_err(),
+            "read_note must refuse note after it gains a second hard link"
         );
     }
 }

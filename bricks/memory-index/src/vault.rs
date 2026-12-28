@@ -496,11 +496,13 @@ pub fn ensure_team_note(dir: &Path, team_name: &str, instructions: &str) -> std:
 
 /// Moves a team's shared note when the team is renamed, updating its title and frontmatter.
 /// If the target already exists or the old note doesn't exist, nothing is overwritten.
+/// Strict UTF-8 and hardened-reader errors abort without modifying or deleting the source (`Round-6 Item 1`).
 pub fn rename_team_note(dir: &Path, old_name: &str, new_name: &str) -> std::io::Result<()> {
+    use std::io::Write;
     let old_rel = team_note(old_name);
     let from = dir.join(&old_rel);
     let to = dir.join(team_note(new_name));
-    if from == to || !from.exists() || to.exists() {
+    if from == to || from.symlink_metadata().is_err() || to.symlink_metadata().is_ok() {
         return Ok(());
     }
     let pinned = crate::BankRootIdentity::capture(dir)
@@ -519,11 +521,18 @@ pub fn rename_team_note(dir: &Path, old_name: &str, new_name: &str) -> std::io::
         Some((&access, crate::VAULT_BANK)),
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = String::from_utf8(bytes).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("team note is not valid UTF-8: {e}"),
+        )
+    })?;
     let text = text
         .replacen(&format!("department: \"{}\"", old_name.replace('"', "'")), &format!("department: \"{}\"", new_name.replace('"', "'")), 1)
         .replacen(&format!("\n# {}\n", old_name), &format!("\n# {}\n", new_name), 1);
-    std::fs::write(&to, text)?;
+    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(&to)?;
+    dst.write_all(text.as_bytes())?;
+    drop(dst);
     std::fs::remove_file(&from)?;
     clear_cache();
     Ok(())
@@ -558,11 +567,13 @@ pub fn ensure_bot_note(dir: &Path, bot: &NoteOwner) -> std::io::Result<()> {
 
 /// Keeps the bot's note with the bot when it's renamed: moves the file and updates its name
 /// inside. Links to the old name in other notes stay as they were.
+/// Strict UTF-8 and hardened-reader errors abort without modifying or deleting the source (`Round-6 Item 1`).
 pub fn rename_bot(dir: &Path, old: &NoteOwner, new: &NoteOwner) -> std::io::Result<()> {
+    use std::io::Write;
     let old_rel = bot_note(old);
     let from = dir.join(&old_rel);
     let to = dir.join(bot_note(new));
-    if from == to || !from.exists() || to.exists() {
+    if from == to || from.symlink_metadata().is_err() || to.symlink_metadata().is_ok() {
         return Ok(());
     }
     let pinned = crate::BankRootIdentity::capture(dir)
@@ -581,11 +592,18 @@ pub fn rename_bot(dir: &Path, old: &NoteOwner, new: &NoteOwner) -> std::io::Resu
         Some((&access, crate::VAULT_BANK)),
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = String::from_utf8(bytes).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("bot note is not valid UTF-8: {e}"),
+        )
+    })?;
     let text = text
         .replacen(&format!("bot: \"{}\"", old.name.replace('"', "'")), &format!("bot: \"{}\"", new.name.replace('"', "'")), 1)
         .replacen(&format!("\n# {}\n", old.name), &format!("\n# {}\n", new.name), 1);
-    std::fs::write(&to, text)?;
+    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(&to)?;
+    dst.write_all(text.as_bytes())?;
+    drop(dst);
     std::fs::remove_file(&from)
 }
 
@@ -933,5 +951,68 @@ mod tests {
             !p.contains("beta_folder_summary_r5"),
             "map in prompt() must not leak Beta's folder summary via symlink or hard link: {p}"
         );
+    }
+
+    /// Round-6 Item 1a regression: renaming a bot or team note containing invalid UTF-8 must NOT
+    /// write lossy replacement characters or delete the original.
+    #[test]
+    fn r6_1a_rename_invalid_utf8_note_fails_and_preserves_original_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        std::fs::create_dir_all(vault.join("Bots")).unwrap();
+        std::fs::create_dir_all(vault.join("Departments")).unwrap();
+
+        let raw_bytes: &[u8] = b"---\ntype: bot\n---\n# OldBot\nraw:\xff\xfe\xfd\n";
+        let bot_from = vault.join("Bots/OldBot.md");
+        let bot_to = vault.join("Bots/NewBot.md");
+        std::fs::write(&bot_from, raw_bytes).unwrap();
+        let old = NoteOwner { name: "OldBot".into(), instructions: String::new() };
+        let new = NoteOwner { name: "NewBot".into(), instructions: String::new() };
+        let res = rename_bot(&vault, &old, &new);
+        assert!(res.is_err(), "rename_bot on invalid UTF-8 must fail instead of writing lossy bytes");
+        assert_eq!(std::fs::read(&bot_from).unwrap(), raw_bytes, "original bot note bytes must stay intact");
+        assert!(!bot_to.exists(), "lossy destination bot note must not be created");
+
+        let team_bytes: &[u8] = b"---\ntype: department\n---\n# OldTeam\nraw:\xff\xfe\xfd\n";
+        let team_from = vault.join("Departments/OldTeam.md");
+        let team_to = vault.join("Departments/NewTeam.md");
+        std::fs::write(&team_from, team_bytes).unwrap();
+        let res_team = rename_team_note(&vault, "OldTeam", "NewTeam");
+        assert!(res_team.is_err(), "rename_team_note on invalid UTF-8 must fail instead of writing lossy bytes");
+        assert_eq!(std::fs::read(&team_from).unwrap(), team_bytes, "original team note bytes must stay intact");
+        assert!(!team_to.exists(), "lossy destination team note must not be created");
+    }
+
+    /// Round-6 Item 1b regression: renaming a hard-linked or symlinked bot/team note refuses and
+    /// loses zero data (leaves original and linked target intact, creates no empty/corrupt destination).
+    #[cfg(unix)]
+    #[test]
+    fn r6_1b_rename_refused_symlink_or_hardlink_loses_no_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        std::fs::create_dir_all(vault.join("Bots")).unwrap();
+        std::fs::create_dir_all(vault.join("Departments")).unwrap();
+
+        // Symlinked bot note.
+        let target = vault.join("Bots/RealTarget.md");
+        std::fs::write(&target, "# RealTarget\nkeep_me_symlink\n").unwrap();
+        let sym_from = vault.join("Bots/SymBot.md");
+        std::os::unix::fs::symlink(&target, &sym_from).unwrap();
+        let old_sym = NoteOwner { name: "SymBot".into(), instructions: String::new() };
+        let new_sym = NoteOwner { name: "SymBotRenamed".into(), instructions: String::new() };
+        assert!(rename_bot(&vault, &old_sym, &new_sym).is_err());
+        assert!(sym_from.symlink_metadata().is_ok(), "symlink source must not be deleted on failure");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "# RealTarget\nkeep_me_symlink\n");
+        assert!(!vault.join("Bots/SymBotRenamed.md").exists());
+
+        // Hard-linked team note.
+        let hard_other = vault.join("Departments/LinkedCopy.md");
+        std::fs::write(&hard_other, "# HardTeam\nkeep_me_hardlink\n").unwrap();
+        let hard_from = vault.join("Departments/HardTeam.md");
+        std::fs::hard_link(&hard_other, &hard_from).unwrap();
+        assert!(rename_team_note(&vault, "HardTeam", "HardTeamRenamed").is_err());
+        assert!(hard_from.is_file(), "hard-linked source must not be deleted on failure");
+        assert_eq!(std::fs::read_to_string(&hard_from).unwrap(), "# HardTeam\nkeep_me_hardlink\n");
+        assert!(!vault.join("Departments/HardTeamRenamed.md").exists());
     }
 }

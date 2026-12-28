@@ -79,8 +79,11 @@ async fn save(State(host): Host, Json(edit): Json<TeamEdit>) -> Answer {
         host.chat_hub.list_teams()?.into_iter().find(|t| t.team_id == edit.team_id).map(|t| t.name)
     };
     let team = host.chat_hub.save_team(edit)?;
-    if let Some(old_name) = before.filter(|old| old != &team.name) {
-        host.bot_access.team_renamed(&old_name, &team.name);
+    if let Some(old_name) = before.filter(|old| old != &team.name)
+        && let Err(err) = host.bot_access.team_renamed(&old_name, &team.name)
+    {
+        eprintln!("catbot: {err}");
+        return Err(Refused(StatusCode::INTERNAL_SERVER_ERROR, err));
     }
     let _ = host.bot_access.ensure_team_note(&team.name, &team.instructions);
     refresh_vault(&host);
