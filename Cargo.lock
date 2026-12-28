@@ -2817,6 +2817,7 @@ name = "markdown-browser"
 version = "0.1.0-alpha.0"
 dependencies = [
  "codex-starter",
+ "libc",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -2911,6 +2912,7 @@ version = "0.1.0-alpha.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

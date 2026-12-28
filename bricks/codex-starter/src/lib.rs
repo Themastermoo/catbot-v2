@@ -177,7 +177,7 @@ mod unix_fs {
 
     pub fn read_owner_marker_fd(dir_fd: &OwnedFd) -> Option<String> {
         let c = CString::new(OWNER_MARKER).ok()?;
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
         let fd = unsafe { libc::openat(dir_fd.as_raw_fd(), c.as_ptr(), flags) };
         if fd < 0 {
             return None;
@@ -482,12 +482,16 @@ pub fn resolve(inputs: &ResolveInputs) -> CodexChoice {
         };
     }
 
-    // Fallback to <home_dir>/VaultCodex: if an ordinary pre-existing folder is already there
-    // on first start (with no saved ownership in the ledger), NEVER seed it even if a file with
-    // the marker name exists (M1(a)).
+    // Fallback to <home_dir>/VaultCodex:
+    // - If an expected-location folder already carries a valid verifying starter marker (e.g.
+    //   a previous first boot created the starter then failed before saving ledger settings, `S2`),
+    //   adopt it as `Own`.
+    // - If an ordinary folder exists without a valid verifying marker (or with a bogus marker),
+    //   treat it as a user folder and never seed it (`M1(a)`).
     if let Ok(meta) = own_dir.symlink_metadata()
         && !is_symlink_or_reparse(&meta)
         && meta.is_dir()
+        && !is_owned_starter_dir(&own_dir)
     {
         return CodexChoice {
             path: Some(own_dir),
@@ -1155,5 +1159,28 @@ mod tests {
             assert!(prepare(&linked_parent.join("VaultCodex")).is_err());
             assert!(!real_parent.join("VaultCodex").exists());
         }
+    }
+
+    /// Round-3 Item 3 regression: a FIFO at `.catbot-codex-starter` must not hang `read_owner_marker`.
+    #[cfg(unix)]
+    #[test]
+    fn r3_3_fifo_marker_does_not_hang() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("VaultCodex");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join(OWNER_MARKER);
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir_clone = dir.clone();
+        std::thread::spawn(move || {
+            let res = read_owner_marker(&dir_clone);
+            let _ = tx.send(res);
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("read_owner_marker hung on FIFO marker (missing O_NONBLOCK)");
+        assert_eq!(got, None);
     }
 }

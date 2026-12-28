@@ -427,3 +427,66 @@ test("S4 R2: superseded async openNote response does not overwrite newer note", 
   assert.ok(allText(root).includes("CURRENT_NOTE_B"), "S4: newer note FastB must remain visible");
   assert.ok(!allText(root).includes("STALE_NOTE_A"), "S4: superseded SlowA response must not overwrite FastB");
 });
+
+test("S4 R3: Settings Save invalidates in-flight search and clears shown search results", async () => {
+  let resolveSlowSearch = null;
+  let codexPath = "/tmp/test/OldCodex";
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = new URL(url, "http://127.0.0.1:8798");
+    const jsonResp = (data) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
+    if (u.pathname === "/rpc/v1/settings/codex" && (!opts.method || opts.method === "GET")) {
+      return jsonResp({ path: codexPath, source: "own", source_label: "Catbot made this" });
+    }
+    if (u.pathname === "/rpc/v1/settings/codex" && opts.method === "POST") {
+      codexPath = JSON.parse(opts.body).path;
+      return jsonResp({ ok: true, path: codexPath, source: "saved", source_label: "Chosen in Settings" });
+    }
+    if (u.pathname === "/rpc/v1/notes/vaults") {
+      return jsonResp({ vaults: [{ bank: "codex", name: "Codex", path: codexPath }] });
+    }
+    if (u.pathname === "/rpc/v1/notes/tree") {
+      return jsonResp({ bank: "codex", entries: [{ path: "00 Home.md", is_folder: false }] });
+    }
+    if (u.pathname === "/rpc/v1/memory/search") {
+      return await new Promise((resolve) => {
+        resolveSlowSearch = () => resolve(jsonResp({
+          hits: [{ bank_id: "codex", rel_path: "OldHit.md", title: "STALE_SEARCH_HIT", snippet: "old" }],
+        }));
+      });
+    }
+    return { ok: false, status: 404, text: async () => "{}" };
+  };
+
+  docBody.children = [];
+  const root = new FakeNode("div");
+  notesPanel.mount(root);
+  await flush();
+
+  // Start an in-flight search.
+  const searchInput = findAll(root, (n) => n.tagName === "input" && n.attrs.type === "search")[0];
+  searchInput.value = "stale";
+  const form = findAll(root, (n) => n.tagName === "form")[0];
+  for (const fn of form.listeners.submit || []) fn({ preventDefault() {} });
+  await flush();
+
+  // Save a new Codex folder in Settings BEFORE the search resolves.
+  const chooseBtn = findAll(root, (n) => n.tagName === "button" && allText(n) === "Choose another folder")[0];
+  await chooseBtn.click();
+  await flush();
+  const pathInput = findAll(docBody, (n) => n.tagName === "input")[0];
+  pathInput.value = "/tmp/test/NewCodex";
+  const saveBtn = findAll(docBody, (n) => n.tagName === "button" && allText(n) === "Save")[0];
+  await saveBtn.click();
+  await flush();
+
+  // Now the old in-flight search resolves late -> must be ignored and search results must stay hidden/cleared!
+  resolveSlowSearch();
+  await flush();
+
+  const browserEl = findAll(root, (n) => n.classList.contains("notes-browser"))[0];
+  assert.equal(browserEl.hidden, false, "S4 R3: browser must be visible after Settings Save");
+  assert.equal(searchInput.value, "", "S4 R3: search input must be cleared on Settings Save");
+  assert.equal(findAll(root, (n) => n.classList.contains("thread-hit")).length, 0, "S4 R3: late search hit must not render after Settings Save");
+  assert.ok(!allText(root).includes("STALE_SEARCH_HIT"), "S4 R3: stale search text must not appear");
+});

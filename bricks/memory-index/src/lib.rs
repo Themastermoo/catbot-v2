@@ -4,6 +4,7 @@
 //! offline into SQLite FTS5, separating per-bot private memory banks from shared-team banks.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -244,6 +245,78 @@ impl BankRootIdentity {
     }
 }
 
+/// Opens `path` non-blocking with no-follow, verifies the opened handle is a regular file
+/// contained inside `pinned_root`, checks `fstat` size before reading, and performs a bounded read.
+/// Mirrors `markdown_browser::read_bounded_regular_file_under` (kept local to avoid coupling
+/// sibling bricks `memory-index` and `markdown-browser`, Round-3 Items 1 & 3).
+fn read_bounded_regular_file_under(
+    pinned_root: &BankRootIdentity,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, MemoryError> {
+    let canon_root = pinned_root.verify()?;
+    let f = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(path)
+                .map_err(|_| MemoryError::NoNote)?
+        }
+        #[cfg(not(unix))]
+        {
+            let smeta = path.symlink_metadata().map_err(|_| MemoryError::NoNote)?;
+            if is_symlink_or_reparse(&smeta) {
+                return Err(MemoryError::NoNote);
+            }
+            std::fs::File::open(path).map_err(|_| MemoryError::NoNote)?
+        }
+    };
+    let meta = f.metadata().map_err(|_| MemoryError::NoNote)?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return Err(MemoryError::NoNote);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd_link = format!("/proc/self/fd/{}", f.as_raw_fd());
+        let opened_real = std::fs::read_link(&fd_link).map_err(|_| MemoryError::NoNote)?;
+        if !opened_real.starts_with(canon_root) {
+            return Err(MemoryError::NoNote);
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let check_canon = path.canonicalize().map_err(|_| MemoryError::NoNote)?;
+        if !check_canon.starts_with(canon_root) {
+            return Err(MemoryError::NoNote);
+        }
+        let path_meta = std::fs::metadata(&check_canon).map_err(|_| MemoryError::NoNote)?;
+        if path_meta.dev() != meta.dev() || path_meta.ino() != meta.ino() {
+            return Err(MemoryError::NoNote);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let check_canon = path.canonicalize().map_err(|_| MemoryError::NoNote)?;
+        if !check_canon.starts_with(canon_root) {
+            return Err(MemoryError::NoNote);
+        }
+    }
+    pinned_root.verify()?;
+    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    f.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| MemoryError::Io(e.to_string()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(MemoryError::NoNote);
+    }
+    Ok(buf)
+}
+
 /// Pure-Rust SQLite FTS5 Markdown indexer with bank-level ACL filtering.
 pub struct SqliteMemoryIndex {
     ledger: Arc<Mutex<SqlLedger>>,
@@ -424,22 +497,27 @@ impl SqliteMemoryIndex {
             return Ok(Refreshed::default());
         }
         // Re-verify pinned root identity before scanning so a swapped symlink/dir is never indexed (`M2`, `M3`).
-        if let Some(pinned_canon) = self.verify_bank_root(bank_id)? {
-            let meta = root_path
-                .symlink_metadata()
-                .map_err(|e| MemoryError::Io(e.to_string()))?;
-            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-                return Err(MemoryError::Io(format!(
-                    "bank '{bank_id}' root is now a symlink or non-directory"
-                )));
+        let pinned_identity = match self.pinned_roots.lock().unwrap().get(bank_id).cloned() {
+            Some(id) => {
+                let pinned_canon = id.verify()?;
+                let meta = root_path
+                    .symlink_metadata()
+                    .map_err(|e| MemoryError::Io(e.to_string()))?;
+                if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                    return Err(MemoryError::Io(format!(
+                        "bank '{bank_id}' root is now a symlink or non-directory"
+                    )));
+                }
+                let canon = root_path.canonicalize().map_err(|e| MemoryError::Io(e.to_string()))?;
+                if canon != pinned_canon {
+                    return Err(MemoryError::Io(format!(
+                        "bank '{bank_id}' root no longer matches pinned identity"
+                    )));
+                }
+                id
             }
-            let canon = root_path.canonicalize().map_err(|e| MemoryError::Io(e.to_string()))?;
-            if canon != pinned_canon {
-                return Err(MemoryError::Io(format!(
-                    "bank '{bank_id}' root no longer matches pinned identity"
-                )));
-            }
-        }
+            None => BankRootIdentity::capture(root_path)?,
+        };
         std::fs::read_dir(root_path).map_err(|e| MemoryError::Io(e.to_string()))?;
         let mut known: HashMap<String, (i64, i64)> = {
             let guard = self.ledger.lock().unwrap();
@@ -454,10 +532,15 @@ impl SqliteMemoryIndex {
         let mut changed = Vec::new();
         let walk = WalkDir::new(root_path).follow_links(false).into_iter().filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            e.depth() == 0 || !(name.starts_with('.') || name == "target" || name == "node_modules")
+            e.depth() == 0
+                || (!e.path_is_symlink()
+                    && !(name.starts_with('.') || name == "target" || name == "node_modules"))
         });
         for entry in walk.flatten() {
-            if !entry.file_type().is_file() || entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
+            if entry.path_is_symlink()
+                || !entry.file_type().is_file()
+                || entry.path().extension().and_then(|e| e.to_str()) != Some("md")
+            {
                 continue;
             }
             let Ok(rel) = entry.path().strip_prefix(root_path) else { continue };
@@ -490,7 +573,8 @@ impl SqliteMemoryIndex {
             let read: Vec<_> = lot
                 .iter()
                 .filter_map(|(rel, path, stamp, known)| {
-                    let body = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+                    let bytes = read_bounded_regular_file_under(&pinned_identity, path, MOST_NOTE_BYTES).ok()?;
+                    let body = String::from_utf8_lossy(&bytes).into_owned();
                     Some((rel, extract_title(rel, &body), extract_summary(&body), body, stamp, known))
                 })
                 .collect();
@@ -610,9 +694,7 @@ impl SqliteMemoryIndex {
 
     /// One note, from the disk as it is now. `access`: the bot that asks, or none for the person.
     pub fn read_note(&self, access: Option<&MemoryAccess>, bank_id: &str, rel_path: &str) -> Result<String, MemoryError> {
-        // Re-verify pinned root identity before reading (`M2`, `M3`).
-        let pinned_canon = self.verify_bank_root(bank_id).map_err(|_| MemoryError::NoNote)?;
-        let root = {
+        let root_str = {
             let guard = self.ledger.lock().unwrap();
             let conn = guard.connection();
             if let Some(access) = access
@@ -628,28 +710,29 @@ impl SqliteMemoryIndex {
         if !plain || !rel_path.ends_with(".md") || rel_path.contains('\\') {
             return Err(MemoryError::NoNote);
         }
-        let root_meta = Path::new(&root).symlink_metadata().map_err(|_| MemoryError::NoNote)?;
-        if is_symlink_or_reparse(&root_meta) || !root_meta.is_dir() {
-            return Err(MemoryError::NoNote);
+        let pinned_identity = match self.pinned_roots.lock().unwrap().get(bank_id).cloned() {
+            Some(id) => {
+                id.verify().map_err(|_| MemoryError::NoNote)?;
+                id
+            }
+            None => BankRootIdentity::capture(Path::new(&root_str)).map_err(|_| MemoryError::NoNote)?,
+        };
+        let canon_root = pinned_identity.verify().map_err(|_| MemoryError::NoNote)?;
+        // Reject any symlink intermediate folder or target file along `relative` (no-follow, Item 1).
+        let mut cur = canon_root.to_path_buf();
+        for comp in relative.components() {
+            cur.push(comp);
+            let meta = cur.symlink_metadata().map_err(|_| MemoryError::NoNote)?;
+            if is_symlink_or_reparse(&meta) {
+                return Err(MemoryError::NoNote);
+            }
         }
-        // Links are followed only inside the bank's own folder.
-        let root = Path::new(&root).canonicalize().map_err(|_| MemoryError::NoNote)?;
-        if let Some(ref want) = pinned_canon
-            && &root != want
-        {
-            return Err(MemoryError::NoNote);
-        }
-        let file = root.join(relative).canonicalize().map_err(|_| MemoryError::NoNote)?;
-        let meta = std::fs::metadata(&file).map_err(|_| MemoryError::NoNote)?;
-        if !file.starts_with(&root) || !meta.is_file() || meta.len() > MOST_NOTE_BYTES {
-            return Err(MemoryError::NoNote);
-        }
-        if let (Some(access), Ok(real)) = (access, file.strip_prefix(&root))
+        if let (Some(access), Ok(real)) = (access, cur.strip_prefix(canon_root))
             && !access.may_read(bank_id, &real.to_string_lossy().replace('\\', "/"))
         {
             return Err(MemoryError::NoNote);
         }
-        let bytes = std::fs::read(&file).map_err(|e| MemoryError::Io(e.to_string()))?;
+        let bytes = read_bounded_regular_file_under(&pinned_identity, &cur, MOST_NOTE_BYTES)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -908,5 +991,70 @@ mod tests {
         assert_eq!(res, Refreshed::default());
         assert!(idx.query_for_bot("b", &[], "stale-token-alpha", 10).unwrap().is_empty());
         assert_eq!(idx.query_for_bot("b", &[], "fresh-token-beta", 10).unwrap().len(), 1);
+    }
+
+    /// Round-3 Item 1 regression: symlinks inside a vault (to outside files, symlinked subfolders,
+    /// or even in-vault file symlinks) are skipped during indexing and refused by `read_note`.
+    #[cfg(unix)]
+    #[test]
+    fn r3_1_index_and_read_note_refuse_symlinks_to_outside_and_linked_subfolders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        let outside = tmp.path().join("outside");
+        let outside_sub = tmp.path().join("outside_sub");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&outside_sub).unwrap();
+        std::fs::write(vault.join("Real.md"), "# Real\n\nreal_vault_token\n").unwrap();
+        std::fs::write(outside.join("Secret.md"), "# Secret\n\noutside_secret_r3\n").unwrap();
+        std::fs::write(outside_sub.join("Deep.md"), "# Deep\n\noutside_sub_r3\n").unwrap();
+
+        std::os::unix::fs::symlink(outside.join("Secret.md"), vault.join("escape.md")).unwrap();
+        std::os::unix::fs::symlink(&outside_sub, vault.join("linked_sub")).unwrap();
+        std::os::unix::fs::symlink(vault.join("Real.md"), vault.join("in_vault_link.md")).unwrap();
+
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let idx = SqliteMemoryIndex::new(ledger).unwrap();
+        idx.register_bank(CODEX_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+        idx.refresh(CODEX_BANK, &vault).unwrap();
+
+        assert!(idx.query_for_bot("moxie", &[], "outside_secret_r3", 10).unwrap().is_empty());
+        assert!(idx.query_for_bot("moxie", &[], "outside_sub_r3", 10).unwrap().is_empty());
+        assert_eq!(idx.query_for_bot("moxie", &[], "real_vault_token", 10).unwrap().len(), 1);
+        assert!(idx.read_note(None, CODEX_BANK, "escape.md").is_err());
+        assert!(idx.read_note(None, CODEX_BANK, "linked_sub/Deep.md").is_err());
+        assert!(
+            idx.read_note(None, CODEX_BANK, "in_vault_link.md").is_err(),
+            "read_note must open with no-follow and refuse symlinks"
+        );
+    }
+
+    /// Round-3 Item 3 regression: a FIFO `.md` inside a vault must not hang `read_note` or `refresh`.
+    #[cfg(unix)]
+    #[test]
+    fn r3_3_fifo_note_does_not_hang() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        let fifo = vault.join("pipe.md");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let idx = Arc::new(SqliteMemoryIndex::new(ledger).unwrap());
+        idx.register_bank(CODEX_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let idx_clone = Arc::clone(&idx);
+        let vault_clone = vault.clone();
+        std::thread::spawn(move || {
+            let _ = idx_clone.refresh(CODEX_BANK, &vault_clone);
+            let res = idx_clone.read_note(None, CODEX_BANK, "pipe.md");
+            let _ = tx.send(res);
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("memory_index::read_note hung on FIFO (missing O_NONBLOCK)");
+        assert!(got.is_err());
     }
 }

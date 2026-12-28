@@ -413,8 +413,14 @@ export const notesPanel = {
                   });
                   if (!res) return;
                   dlg.close();
-                  // Drop history, supersede in-flight note loads, and revoke blob URLs on Codex switch (`S4`, `M8`).
+                  // Drop history, supersede in-flight note/search loads, clear search UI, and revoke blob URLs (`S4`, `M8`).
                   noteReqSeq++;
+                  searchReqSeq++;
+                  searchActive = false;
+                  find.value = "";
+                  searchResults.hidden = true;
+                  fill(searchResults);
+                  browser.hidden = false;
                   backStack = [];
                   forwardStack = [];
                   openNoteRef = null;

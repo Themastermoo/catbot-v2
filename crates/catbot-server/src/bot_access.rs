@@ -149,9 +149,17 @@ impl BotAccess {
             let my_teams: Vec<String> = self.team_of(bot).into_iter().map(|t| t.name).collect();
             hidden.extend(vault::hidden_from(vault, &vault::note_name(&bot.name), &my_teams));
         }
-        if let Some(codex) = self.codex_path().filter(|c| !bot.codex_access && !ctx.workspace_dir.starts_with(c)) {
-            hidden.push(codex);
+        if let Some(codex) = self.codex_path() {
+            if !bot.codex_access && !ctx.workspace_dir.starts_with(&codex) {
+                hidden.push(codex.clone());
+            }
+            // Hide the starter ownership marker from all bot workspace tools so bots cannot
+            // read or corrupt it (Round-3 Item 2(a)).
+            hidden.push(codex.join(codex_starter::OWNER_MARKER));
         }
+        hidden.push(
+            codex_starter::expected_own_dir(&self.home).join(codex_starter::OWNER_MARKER),
+        );
         if let Ok(entries) = std::fs::read_dir(&self.home) {
             hidden.extend(entries.flatten().filter(|e| !NOT_SECRET.iter().any(|n| e.file_name() == *n)).map(|e| e.path()));
         }

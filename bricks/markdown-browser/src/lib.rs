@@ -316,10 +316,36 @@ pub fn read_bounded_from_reader<R: Read>(
     Ok(buf)
 }
 
-/// Opens `path`, verifies the opened handle is a regular file contained inside `pinned_root`
-/// (re-verifying `pinned_root` identity before and after open, and verifying the opened descriptor's
-/// kernel-resolved path on Linux via `/proc/self/fd/<fd>`), checks `fstat` size before reading,
-/// and performs a bounded read (`M2`, `M3`, `S6`).
+fn open_readonly_nonblock_nofollow(path: &Path) -> Result<std::fs::File, BrowseError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| {
+                if e.raw_os_error() == Some(libc::ELOOP) {
+                    BrowseError::Refused(format!("refusing symlink at {}", path.display()))
+                } else {
+                    BrowseError::Io(e)
+                }
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = path.symlink_metadata()?;
+        if is_symlink_or_reparse(&meta) {
+            return Err(BrowseError::Refused(format!("refusing symlink at {}", path.display())));
+        }
+        std::fs::File::open(path).map_err(BrowseError::Io)
+    }
+}
+
+/// Opens `path` non-blocking with no-follow, verifies the opened handle is a regular file
+/// contained inside `pinned_root` (re-verifying `pinned_root` identity before and after open,
+/// and verifying the opened descriptor's kernel-resolved path on Linux via `/proc/self/fd/<fd>`),
+/// checks `fstat` size before reading, and performs a bounded read (`M2`, `M3`, `S6`).
 fn read_bounded_regular_file_under(
     pinned_root: &PinnedRoot,
     path: &Path,
@@ -327,7 +353,7 @@ fn read_bounded_regular_file_under(
     label: &str,
 ) -> Result<Vec<u8>, BrowseError> {
     let canon_root = pinned_root.verify()?;
-    let f = std::fs::File::open(path)?;
+    let f = open_readonly_nonblock_nofollow(path)?;
     let meta = f.metadata()?;
     if !meta.is_file() {
         return Err(BrowseError::Refused(format!("not a regular file: '{label}'")));
@@ -1427,5 +1453,28 @@ mod tests {
         let note_ms = t_note.elapsed().as_millis();
         assert_eq!(opened.backlinks.len(), 49, "notes 20, 40, ..., 980 link to Note 0");
         assert!(note_ms < 500, "note + backlinks on 1,000 notes took {note_ms} ms (budget < 500 ms)");
+    }
+
+    /// Round-3 Item 3 regression: a FIFO `.md` inside a vault must be refused promptly without hanging.
+    #[cfg(unix)]
+    #[test]
+    fn r3_3_fifo_note_does_not_hang() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let fifo = root.join("pipe.md");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root_clone = root.clone();
+        std::thread::spawn(move || {
+            let res = note(&root_clone, "pipe.md");
+            let _ = tx.send(res);
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("markdown_browser::note hung on FIFO (missing O_NONBLOCK)");
+        assert!(matches!(got, Err(BrowseError::Refused(_))));
     }
 }

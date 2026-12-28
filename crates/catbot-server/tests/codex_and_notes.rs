@@ -1079,6 +1079,15 @@ async fn m4_r2_user_symlink_preserved_reselecting_starter_keeps_own_and_rollback
         alt.canonicalize().unwrap(),
         "rollback must restore memory_index CODEX_BANK to previous Codex"
     );
+    // Round-3 Item 5: rollback must also restore search index rows so the old note is still searchable!
+    let hits_after_rb = h2
+        .memory_index
+        .search(&h2.memory_access("moxie"), "Alt Note", 5)
+        .unwrap();
+    assert!(
+        hits_after_rb.iter().any(|h| h.bank_id == memory_index::CODEX_BANK && h.rel_path == "AltNote.md"),
+        "rollback must refresh restored Codex bank so old notes remain searchable: {hits_after_rb:?}"
+    );
     assert_eq!(h2.codex_status().path, Some(alt.canonicalize().unwrap()));
     h2.shutdown().unwrap();
 
@@ -1257,4 +1266,172 @@ async fn s2_r2_aborted_boot_after_codex_resolution_writes_no_codex_settings() {
         None,
         "S2: failed mid-boot must not persist premature codex.source"
     );
+}
+
+/// Round-3 Item 2 regression:
+/// (a) `.catbot-codex-starter` is hidden from and not writable by bot workspace tools.
+/// (b) Even if `.catbot-codex-starter` is damaged externally, a ledger-owned starter Codex
+///     continues to serve (never becomes `None`) and does not re-seed into it.
+#[tokio::test]
+async fn r3_2_starter_marker_hidden_from_bots_and_damaged_marker_keeps_codex_alive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let mem = tmp.path().join("memory");
+    let host = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    let starter = home.join("VaultCodex");
+    let marker = starter.join(codex_starter::OWNER_MARKER);
+    assert!(marker.is_file());
+
+    // Put Moxie in acceptEdits so write_file would succeed if not hidden.
+    let mut moxie = host.chat_hub.get_bot("moxie").unwrap();
+    moxie.approval_mode = "acceptEdits".into();
+    host.chat_hub.upsert_bot(moxie).unwrap();
+
+    let moxie_ws = home.join("bots/moxie");
+    std::fs::create_dir_all(&moxie_ws).unwrap();
+    let ctx = turn_port::ToolContext {
+        bot_id: "moxie".into(),
+        turn_id: uuid::Uuid::new_v4(),
+        thread_id: None,
+        workspace_dir: moxie_ws,
+        approval_mode: "acceptEdits".into(),
+    };
+
+    // (a) Bot cannot read or overwrite `.catbot-codex-starter`.
+    let r = host
+        .tool_shelf
+        .call(&ctx, "read_file", &json!({ "path": marker.to_string_lossy() }))
+        .await;
+    assert!(!r.ok, "bot must NOT be able to read starter marker: {}", r.text);
+    let w = host
+        .tool_shelf
+        .call(&ctx, "write_file", &json!({ "path": marker.to_string_lossy(), "content": "corrupted" }))
+        .await;
+    assert!(!w.ok, "bot must NOT be able to write starter marker: {}", w.text);
+
+    // (b) External damage to `.catbot-codex-starter` must NOT turn a working Codex into `None`.
+    std::fs::write(&marker, "externally damaged\n").unwrap();
+    let st = host.codex_status();
+    assert_eq!(st.source, codex_starter::CodexSource::Own, "damaged marker must not break Codex status");
+    assert_eq!(st.path, Some(starter.clone()));
+
+    let app = build_router(host.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let resp = http()
+        .get(format!("{base}/rpc/v1/notes/note?bank=codex&path=00%20Home.md"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK, "damaged marker must still allow reading Codex");
+    host.shutdown().unwrap();
+
+    // Delete one starter file while marker is damaged, then reboot: must keep serving WITHOUT re-seeding.
+    let inbox_note = starter.join("01 Inbox/Inbox.md");
+    std::fs::remove_file(&inbox_note).unwrap();
+    let host2 = AssembledHost::boot(isolated_config(home.clone(), mem), false, Some(vec![])).unwrap();
+    let st2 = host2.codex_status();
+    assert_eq!(st2.source, codex_starter::CodexSource::Own);
+    assert!(st2.path.is_some());
+    assert!(
+        !inbox_note.exists(),
+        "damaged marker must NOT trigger re-seeding of deleted starter files"
+    );
+    host2.shutdown().unwrap();
+}
+
+/// Round-3 Item 4 regression (M4(b)): a pre-existing user symlink in `<memory>/Codex` pointing to
+/// the same target as Catbot's Codex must survive BOTH `CATBOT_CODEX=off` and a Settings switch.
+#[cfg(unix)]
+#[tokio::test]
+async fn r3_4_preexisting_same_target_user_codex_link_survives_off_and_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let mem = tmp.path().join("memory");
+    let user_codex = tmp.path().join("user_vault");
+    let alt_codex = tmp.path().join("alt_vault");
+    std::fs::create_dir_all(&mem).unwrap();
+    std::fs::create_dir_all(&user_codex).unwrap();
+    std::fs::create_dir_all(&alt_codex).unwrap();
+    std::fs::write(user_codex.join("User.md"), "# User\n").unwrap();
+    std::fs::write(alt_codex.join("Alt.md"), "# Alt\n").unwrap();
+
+    // User created `mem/Codex -> user_codex` BEFORE Catbot V2 ever ran.
+    std::os::unix::fs::symlink(&user_codex, mem.join("Codex")).unwrap();
+
+    let mut cfg = isolated_config(home.clone(), mem.clone());
+    cfg.codex_vault = Some(user_codex.clone());
+    let h1 = AssembledHost::boot(cfg, false, Some(vec![])).unwrap();
+    assert_eq!(h1.codex_status().source, codex_starter::CodexSource::Found);
+    assert_eq!(
+        mem.join("Codex").canonicalize().unwrap(),
+        user_codex.canonicalize().unwrap()
+    );
+
+    // Settings switch must NOT overwrite the pre-existing user symlink.
+    assert!(
+        h1.set_codex_folder(alt_codex).is_err(),
+        "switch must refuse to overwrite user-created Codex symlink"
+    );
+    assert_eq!(
+        mem.join("Codex").canonicalize().unwrap(),
+        user_codex.canonicalize().unwrap(),
+        "pre-existing same-target user link must survive switch attempt"
+    );
+    h1.shutdown().unwrap();
+
+    // `CATBOT_CODEX=off` must NOT delete the pre-existing same-target user symlink.
+    let mut cfg_off = isolated_config(home, mem.clone());
+    cfg_off.codex_env = Some("off".into());
+    let h_off = AssembledHost::boot(cfg_off, false, Some(vec![])).unwrap();
+    assert!(
+        mem.join("Codex").symlink_metadata().is_ok(),
+        "pre-existing same-target user link must survive CATBOT_CODEX=off"
+    );
+    assert_eq!(
+        mem.join("Codex").canonicalize().unwrap(),
+        user_codex.canonicalize().unwrap()
+    );
+    h_off.shutdown().unwrap();
+}
+
+/// Round-3 Item 6 regression (S2): a failed first boot that already created the starter folder
+/// (with a verifying marker) followed by a successful retry adopts the starter as `Own` and saves it.
+#[tokio::test]
+async fn r3_6_failed_first_boot_then_retry_adopts_starter_codex() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = HostConfig::isolated_for_test(tmp.path());
+    std::fs::create_dir_all(&cfg.home_dir).unwrap();
+    {
+        let ledger = sql_ledger::SqlLedger::open_with_backup_dir(&cfg.db_path(), cfg.backups_dir()).unwrap();
+        ledger
+            .connection()
+            .execute_batch("CREATE TABLE chat_sessions (broken INT);")
+            .unwrap();
+    }
+    // First boot fails mid-boot after starter files + marker were created, before settings persisted.
+    assert!(AssembledHost::boot(cfg.clone(), false, Some(vec![])).is_err());
+    let starter = cfg.home_dir.join("VaultCodex");
+    assert!(starter.join("00 Home.md").is_file());
+    assert!(codex_starter::is_owned_starter_dir(&starter));
+
+    // Fix the DB issue and retry boot -> must adopt the starter folder as Own and persist ledger id!
+    {
+        let ledger = sql_ledger::SqlLedger::open_with_backup_dir(&cfg.db_path(), cfg.backups_dir()).unwrap();
+        ledger.connection().execute_batch("DROP TABLE chat_sessions;").unwrap();
+    }
+    let host = AssembledHost::boot(cfg.clone(), false, Some(vec![])).unwrap();
+    let st = host.codex_status();
+    assert_eq!(st.source, codex_starter::CodexSource::Own, "retry must adopt verified starter as Own");
+    assert_eq!(st.path, Some(starter.clone()));
+    {
+        let guard = host.ledger.lock().unwrap();
+        assert_eq!(guard.get_setting("codex.source").unwrap().as_deref(), Some("own"));
+        assert_eq!(
+            guard.get_setting("codex.starter_id").unwrap(),
+            codex_starter::read_owner_marker(&starter)
+        );
+    }
+    host.shutdown().unwrap();
 }
