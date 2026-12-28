@@ -105,7 +105,7 @@ fn unzip(file: &Path, into: &Path) -> Result<(), String> {
     std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(name) = entry.enclosed_name() else { return Err(format!("the zip has an unsafe name: {}", entry.name())) };
+        let Some(name) = entry.enclosed_name() else { return Err("the zip has an unsafe name".into()) };
         let path = into.join(name);
         if entry.is_dir() {
             std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;

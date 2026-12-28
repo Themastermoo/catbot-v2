@@ -175,7 +175,7 @@ document.addEventListener("contextmenu", (e) => {
 });
 
 await load("bots");
-maybeStartFirstRunTour(state.bots.length);
+if (!dialogOpen()) maybeStartFirstRunTour(state.bots.length);
 get("/rpc/v1/crashes").then((r) => {
   if (r?.crashes?.length) toast(`${r.crashes.length} crash report${r.crashes.length === 1 ? "" : "s"} found from an earlier run.`, "error", { label: "Inspect", run: () => openPanel("recovery") });
 }).catch(() => {});

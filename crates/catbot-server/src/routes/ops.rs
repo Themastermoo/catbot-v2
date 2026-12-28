@@ -74,18 +74,38 @@ async fn create_snapshot(
     State(host): State<Arc<AssembledHost>>,
     Json(req): Json<SnapshotReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let exe = std::env::current_exe().ok();
-    let db = host.home_dir.join("catbot-v2.db");
-    let snap = host
-        .update_manager
-        .create_snapshot(
-            env!("CARGO_PKG_VERSION"),
-            exe.as_deref(),
-            db.is_file().then_some(db.as_path()),
-            if req.note.trim().is_empty() { "Manual rollback snapshot" } else { req.note.trim() },
-        )
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    let snap = tokio::task::spawn_blocking(move || {
+        let exe = std::env::current_exe().map_err(internal)?;
+        let db = host
+            .ledger
+            .lock()
+            .map_err(|_| internal("Database unavailable"))?
+            .db_path()
+            .map(std::path::Path::to_owned);
+        let note = req.note.trim();
+        host.update_manager
+            .create_snapshot(
+                env!("CARGO_PKG_VERSION"),
+                Some(&exe),
+                db.as_deref(),
+                if note.is_empty() {
+                    "Manual rollback snapshot"
+                } else {
+                    note
+                },
+            )
+            .map_err(internal)
+    })
+    .await
+    .map_err(internal)??;
     Ok(Json(json!({ "ok": true, "snapshot": snap })))
+}
+
+fn internal(err: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": err.to_string() })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -99,17 +119,27 @@ async fn rollback_snapshot(
     State(host): State<Arc<AssembledHost>>,
     Json(req): Json<RollbackReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let exe = std::env::current_exe().ok();
-    let db = host.home_dir.join("catbot-v2.db");
-    let res = host
-        .update_manager
-        .rollback_to(
-            &req.snapshot_id,
-            exe.as_deref(),
-            req.restore_db,
-            db.is_file().then_some(db.as_path()),
-        )
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
+    if req.restore_db {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Quit Catbot V2 and use scripts/go-back.sh to restore a database."
+            })),
+        ));
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        let exe = std::env::current_exe().map_err(internal)?;
+        host.update_manager
+            .rollback_to(&req.snapshot_id, Some(&exe), false, None)
+            .map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })
+    })
+    .await
+    .map_err(internal)??;
     Ok(Json(json!({ "ok": true, "rollback": res })))
 }
 
@@ -122,7 +152,10 @@ async fn delete_crash(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if id.contains('/') || id.contains('\\') || id.contains("..") {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid crash id." }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid crash id." })),
+        ));
     }
     let path = host.home_dir.join("crashes").join(format!("{id}.json"));
     if path.is_file() {

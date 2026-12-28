@@ -57,7 +57,7 @@ enum Command {
     Devices,
     /// Start the loopback host server (127.0.0.1 only) and optional Remote Door listener.
     Serve {
-        #[arg(long, default_value = "127.0.0.1:8788")]
+        #[arg(long, default_value = catbot_foundation::DEFAULT_LISTEN)]
         listen: SocketAddr,
         /// Optional paired-device Remote Door listener (e.g. 127.0.0.1:8789 behind Tailscale Funnel).
         #[arg(long)]
@@ -350,4 +350,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serving_uses_the_desktop_port_and_no_remote_listener_by_default() {
+        let Command::Serve { listen, remote_listen } =
+            Cli::try_parse_from(["catbot", "serve"]).unwrap().command
+        else { panic!("expected serve") };
+        assert_eq!(listen, HostConfig::default().listen_addr);
+        assert_eq!(listen.port(), 8798);
+        assert!(remote_listen.is_none());
+    }
 }

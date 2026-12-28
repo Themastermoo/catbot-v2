@@ -16,7 +16,7 @@ sha2 = { workspace = true }
 tar = { version = "0.4", default-features = false }
 tokio = { workspace = true }
 uuid = { workspace = true }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 axum = { workspace = true }

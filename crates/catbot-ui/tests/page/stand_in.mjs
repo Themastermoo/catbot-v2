@@ -103,6 +103,10 @@ export function startStandIn({ port = 0, missing = [], wordDelay = 12, locked = 
   // ---- What the app has today
   on("GET", "/api/health", () => ({ ok: true, version: "2.0.0", bricks: 20, sqlRevisions: 16 }));
   on("GET", "/api/bricks", () => ({ bricks: [] }));
+  on("GET", "/rpc/v1/sandbox", () => ({ policy: { global_enabled: false, block_network: false, bot_modes: {}, backend_available: true } }));
+  on("GET", "/rpc/v1/expansions/managed", () => ({ expansions: [] }));
+  on("GET", "/rpc/v1/updates", () => ({ version: "test", os: "linux", arch: "x86_64", snapshots: [] }));
+  on("GET", "/rpc/v1/crashes", () => ({ crashes: [] }));
   on("GET", "/rpc/v1/gpus", () => ({ devices: [{ id: "amd-0", name: "Test GPU 16 GB", total_vram_mb: 16384, reserved_headroom_mb: 1638 }], leases: [{ gpu_id: "amd-0", vram_mb: 6000 }] }));
   on("GET", "/rpc/v1/infer/slots", () => ({ slots: w.slots }));
   on("POST", "/rpc/v1/infer/discover", () => ({ discovered: 1, endpoint: "http://127.0.0.1:11434", slots: w.slots }));

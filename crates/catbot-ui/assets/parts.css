@@ -301,6 +301,8 @@ progress { accent-color: var(--accent); height: 7px; }
   flex-direction: row;
   gap: 10px;
   overflow: hidden;
+}
+[data-widget="settings"] > .panel-body {
   container-type: inline-size;
 }
 @container (max-width: 460px) {

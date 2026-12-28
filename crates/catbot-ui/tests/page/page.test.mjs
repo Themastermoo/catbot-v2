@@ -15,12 +15,17 @@ const findPlaywright = () => {
 const playwright = findPlaywright();
 const skip = playwright ? false : "Playwright is not on this computer";
 let browser;
+const servers = new Set();
 before(async () => { if (playwright) browser = await playwright.chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] }); });
-after(() => browser?.close());
+after(async () => {
+  for (const server of servers) server.close();
+  await browser?.close();
+});
 
 /** Opens the page on Codemonkey's main chat. Fails the test for any script error or refused load. */
 async function open(options = {}, context = {}) {
   const server = await startStandIn(options);
+  servers.add(server);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 920 }, colorScheme: "dark", ...context });
   ctx.setDefaultTimeout(8000);
   const page = await ctx.newPage();
@@ -36,7 +41,7 @@ async function open(options = {}, context = {}) {
     page, server, box, ctx, errors,
     say: async (words) => { await box.fill(words); await box.press("Enter"); },
     calls: (method, p) => server.calls.filter((c) => c.method === method && c.path.startsWith(p)),
-    done: async () => { await ctx.close(); server.close(); assert.deepEqual(errors, []); assert.deepEqual(outside, [], "nothing loads from outside"); },
+    done: async () => { await ctx.close(); server.close(); servers.delete(server); assert.deepEqual(errors, []); assert.deepEqual(outside, [], "nothing loads from outside"); },
   };
 }
 const last = (page) => page.locator(".msg-list .msg").last();
@@ -145,7 +150,7 @@ test("an answer that fails leaves the question open and says so; the Inbox shows
   await t.page.locator(".msg-list .msg").first().waitFor();
   await fetch(`${t.server.url}/__test/ask`, { method: "POST", body: JSON.stringify({ detail: "cargo publish" }) });
   await t.page.locator(".chat-view .ask-card").waitFor();
-  await t.page.locator("[data-widget=inbox] .panel-title").click();
+  await t.page.locator("[data-dock=inbox]").click();
   await t.page.locator("[data-widget=inbox] .ask-card", { hasText: "cargo publish" }).waitFor();
   assert.match(await t.page.title(), /^\(3\)/);
   await t.page.route("**/rpc/v1/asks/*/answer", (r) => r.fulfill({ status: 500, json: { error: "the desk is closed" } }));
@@ -365,7 +370,7 @@ test("the board docks, resizes and folds, saves it, and moves the message box wi
   await t.done();
 });
 
-const PANELS = ["ais", "usage", "teammap", "tasks", "handoffs", "bursts", "chief", "schedules", "later", "triggers", "apps", "email", "skills", "secrets", "computers", "pictures", "comfyui", "blender", "pages", "memory", "voice", "appearance", "devices", "audit", "v1"];
+const PANELS = ["ais", "usage", "teammap", "tasks", "handoffs", "bursts", "chief", "schedules", "later", "triggers", "apps", "email", "skills", "secrets", "computers", "pictures", "comfyui", "blender", "pages", "memory", "voice", "appearance", "devices", "audit", "v1", "recovery", "sandbox", "expansions"];
 async function everyPanel(t) {
   await t.page.locator("[data-dock=settings]").click();
   const words = {};
@@ -424,12 +429,12 @@ test("the Team map moves a bot to another team, after asking", { skip }, async (
   await t.page.locator("[data-dock=team]").click();
   const bot = t.page.locator(".map-bot", { hasText: "Scout" });
   await bot.waitFor();
-  await t.page.waitForTimeout(200);
+  await t.page.locator(".workspace-grid.is-transitioning").waitFor({ state: "hidden" });
   const from = await bot.boundingBox();
   const to = await t.page.locator(".map-team[data-team=studio]").boundingBox();
-  await t.page.mouse.move(from.x + 60, from.y + 15);
+  await t.page.mouse.move(from.x + from.width / 3, from.y + from.height / 2);
   await t.page.mouse.down();
-  await t.page.mouse.move(to.x + 40, to.y + 30, { steps: 6 });
+  await t.page.mouse.move(to.x + to.width / 3, to.y + to.height / 2, { steps: 6 });
   await t.page.mouse.up();
   assert.equal(t.server.world.bots[4].team_id, null);
   await t.page.getByRole("button", { name: "Move", exact: true }).click();
@@ -472,7 +477,7 @@ test("a webhook trigger shows its address once; a skill is saved as a SKILL.md",
   await form.getByLabel(/^When to use/).fill('For "mail": sort it');
   await form.getByLabel(/^What to do/).fill("1. Open it");
   await form.getByRole("button", { name: "Save" }).click();
-  await t.page.waitForFunction(() => document.querySelectorAll(".modal-card").length === 1);
+  await t.page.waitForFunction(() => document.querySelectorAll(".modal-card").length === 0);
   assert.equal(JSON.parse(t.calls("POST", "/rpc/v1/skills")[0].body).text, '---\nname: sort-mail\ndescription: "For \\"mail\\": sort it"\n---\n\n1. Open it\n');
   await t.done();
 });
@@ -623,7 +628,7 @@ test("Esc twice stops a driven desktop, also from inside a dialog or the dock", 
 
 test("a page on the Stage runs closed off, and only it may write to the console", { skip }, async () => {
   const t = await open();
-  await t.page.locator(".stage-tabs button", { hasText: "Apps & Games" }).click();
+  await t.page.locator("[data-dock=apps]").click();
   await t.page.locator(".stage-app-card").click();
   await t.page.locator(".console-box", { hasText: "ready" }).waitFor();
   assert.equal(await t.page.locator(".sim-frame").getAttribute("sandbox"), "allow-scripts");
@@ -639,11 +644,17 @@ test("on a phone there is one box at a time, and nothing is wider than the scree
   const shown = () => t.page.locator(".widget-box:visible").evaluateAll((l) => l.map((e) => e.dataset.widget));
   assert.deepEqual(await shown(), ["chat"]);
   for (const box of ["chief", "bots", "projects", "gpus", "inbox", "stage"]) {
-    await t.page.locator(`.phone-tab[data-box=${box}]`).tap();
+    const extra = { chief: "Chief of Staff", gpus: "Dual-GPU Deck", stage: "Artifacts" }[box];
+    if (extra) {
+      await t.page.locator(".mobile-nav-btn", { hasText: "More" }).tap();
+      await t.page.locator(".mobile-more-btn", { hasText: extra }).tap();
+    } else {
+      await t.page.locator(".mobile-nav-btn", { hasText: new RegExp(box, "i") }).tap();
+    }
     assert.deepEqual(await shown(), [box]);
     assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), box);
   }
-  await t.page.locator(".phone-tab[data-box=bots]").tap();
+  await t.page.locator(".mobile-nav-btn", { hasText: "Bots" }).tap();
   await t.page.locator(".bot-row", { hasText: "Palette" }).tap();
   assert.deepEqual(await shown(), ["chat"]);
   await fetch(`${t.server.url}/__test/ask`, { method: "POST", body: JSON.stringify({ bot_id: "palette", thread_id: t.server.world.threads.palette[0].thread_id, detail: "a\nb\nc\nd\ne\nf\ng\nh" }) });

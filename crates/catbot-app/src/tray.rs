@@ -106,7 +106,7 @@ mod platform {
             }
         }
 
-        fn activate(&mut self, _x: i32, _y: i32) {
+        fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
             let _ = self.proxy.send_event(AppEvent::ShowWindow);
         }
 
@@ -119,7 +119,7 @@ mod platform {
             vec![
                 StandardItem {
                     label: "Open Catbot V2".into(),
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _| {
                         let _ = this.proxy.send_event(AppEvent::ShowWindow);
                     }),
                     ..Default::default()
@@ -127,7 +127,7 @@ mod platform {
                 .into(),
                 StandardItem {
                     label: "Toggle Desktop Pets".into(),
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _| {
                         let _ = this.proxy.send_event(AppEvent::TogglePets);
                     }),
                     ..Default::default()
@@ -137,7 +137,7 @@ mod platform {
                 CheckmarkItem {
                     label: "Keep working when closed".into(),
                     checked: self.keep_in_tray,
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _| {
                         let mut prefs = DesktopPrefs::load(&this.home_dir);
                         prefs.keep_in_tray = !prefs.keep_in_tray;
                         if prefs.save(&this.home_dir).is_ok() {
@@ -150,7 +150,7 @@ mod platform {
                 CheckmarkItem {
                     label: "Start when I log in".into(),
                     checked: self.start_at_login,
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _| {
                         let next = !autostart::is_on();
                         if let Err(err) = autostart::set(next) {
                             eprintln!("catbot-v2: could not toggle start at login: {err}");
@@ -163,7 +163,7 @@ mod platform {
                 MenuItem::Separator,
                 StandardItem {
                     label: "Quit Catbot V2".into(),
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _| {
                         let _ = this.proxy.send_event(AppEvent::Quit);
                     }),
                     ..Default::default()

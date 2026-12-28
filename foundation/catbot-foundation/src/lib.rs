@@ -30,6 +30,9 @@ pub struct HostConfig {
     pub memory_vault: Option<PathBuf>,
 }
 
+/// The desktop shell, CLI and default configuration must agree and leave V1 on 8788.
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8798";
+
 impl Default for HostConfig {
     fn default() -> Self {
         let user_home = std::env::var_os("HOME")
@@ -56,7 +59,7 @@ impl Default for HostConfig {
 
         Self {
             home_dir,
-            listen_addr: "127.0.0.1:8788".parse().expect("valid loopback addr"),
+            listen_addr: DEFAULT_LISTEN.parse().expect("valid loopback addr"),
             codex_vault: codex.exists().then_some(codex),
             memory_vault: memory.exists().then_some(memory),
         }

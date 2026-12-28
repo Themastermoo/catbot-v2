@@ -27,8 +27,8 @@ let animGen = 0;
 const closingCards = new Set();
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-function notify() {
-  for (const fn of listeners) fn();
+function notify(opened) {
+  for (const fn of listeners) fn(opened);
 }
 
 export function onBoardChange(fn) {
@@ -248,7 +248,7 @@ export function openCard(id, params) {
     phoneBox = id;
     draw();
     widgets.get(id)?.meta.onOpen?.(params);
-    notify();
+    notify(id);
     return;
   }
   const wasOpen = model.isOpen(board, id);
@@ -258,7 +258,7 @@ export function openCard(id, params) {
   if (!wasOpen || params !== undefined) widgets.get(id)?.meta.onOpen?.(params);
   if (before) playBoardFlip(before, { enteringId: id, focusId: id });
   save();
-  notify();
+  notify(id);
 }
 
 export function closeCard(id) {

@@ -117,17 +117,15 @@ export function startMobile() {
   document.body.append(sheetEl, navEl);
 
   mq.addEventListener("change", syncDom);
-  onBoardChange(syncDom);
-  watch(["asks", "inbox"], drawNav);
-
-  // Tapping any bot, team, or thread on a phone jumps straight into Chat.
-  const toChat = () => { if (isMobileMode()) showMobileCard("chat"); };
-  document.addEventListener("catbot:open-bot", toChat);
-  document.addEventListener("catbot:open-team", toChat);
-  document.addEventListener("catbot:open-old-chat", toChat);
-  document.addEventListener("catbot:show-box", (e) => {
-    if (isMobileMode() && typeof e.detail === "string") showMobileCard(e.detail);
+  // Board navigation also covers direct bot taps, links, and programmatic opens.
+  onBoardChange((opened) => {
+    if (isMobileMode() && opened) {
+      activeCard = opened;
+      moreOpen = false;
+    }
+    syncDom();
   });
+  watch(["asks", "inbox"], drawNav);
 
   // Hardware back button hook for the Android companion shell.
   window.__catbotBack = () => {

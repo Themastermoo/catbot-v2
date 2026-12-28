@@ -18,19 +18,33 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .route("/rpc/v1/sandbox/bots/{bot_id}", put(put_bot_mode))
 }
 
-async fn get_policy(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
-    Json(json!({ "policy": host.command_sandbox.policy() }))
+async fn get_policy(
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let policy = host.command_sandbox.policy().map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Sandbox settings unavailable" })),
+        )
+    })?;
+    Ok(Json(json!({ "policy": policy })))
 }
 
 async fn put_policy(
     State(host): State<Arc<AssembledHost>>,
     Json(patch): Json<SandboxPolicyPatch>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let policy = host
-        .command_sandbox
-        .update_policy(patch)
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
-    host.publish("sandbox.changed", "command-sandbox", json!({ "policy": policy }));
+    let policy = host.command_sandbox.update_policy(patch).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    host.publish(
+        "sandbox.changed",
+        "command-sandbox",
+        json!({ "policy": policy }),
+    );
     Ok(Json(json!({ "ok": true, "policy": policy })))
 }
 
@@ -47,7 +61,16 @@ async fn put_bot_mode(
     let policy = host
         .command_sandbox
         .set_bot_mode(&bot_id, &req.mode)
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
-    host.publish("sandbox.changed", "command-sandbox", json!({ "bot_id": bot_id, "mode": req.mode }));
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    host.publish(
+        "sandbox.changed",
+        "command-sandbox",
+        json!({ "bot_id": bot_id, "mode": req.mode }),
+    );
     Ok(Json(json!({ "ok": true, "policy": policy })))
 }

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sql_ledger::{SqlLedger, SqlMigration};
 use thiserror::Error;
@@ -32,7 +32,7 @@ pub fn migrations() -> Vec<SqlMigration> {
                   bot_id TEXT PRIMARY KEY,
                   mode TEXT NOT NULL DEFAULT 'inherit'
               );"
-            .into(),
+        .into(),
     }]
 }
 
@@ -64,7 +64,9 @@ pub enum SandboxError {
     #[error("bubblewrap (bwrap) is not installed on this machine")]
     BackendUnavailable,
     #[error("database error: {0}")]
-    Db(String),
+    Db(#[from] rusqlite::Error),
+    #[error("command sandbox policy unavailable")]
+    Unavailable,
 }
 
 pub fn find_bwrap() -> Option<PathBuf> {
@@ -91,52 +93,41 @@ impl SqliteCommandSandbox {
         Ok(Self { ledger })
     }
 
-    pub fn policy(&self) -> SandboxPolicy {
-        let guard = self.ledger.lock().unwrap();
-        let (global_enabled, block_network) = guard
-            .connection()
-            .query_row(
-                "SELECT global_enabled, block_network FROM command_sandbox_policy WHERE id = 1",
-                [],
-                |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)),
-            )
-            .unwrap_or((false, false));
-
-        let mut bot_modes = BTreeMap::new();
-        if let Ok(mut stmt) = guard
-            .connection()
-            .prepare("SELECT bot_id, mode FROM command_sandbox_bots")
-            && let Ok(rows) =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        {
-            for (k, v) in rows.flatten() {
-                bot_modes.insert(k, v);
-            }
-        }
+    fn read_policy(conn: &Connection) -> Result<SandboxPolicy, SandboxError> {
+        let (global_enabled, block_network) = conn.query_row(
+            "SELECT global_enabled, block_network FROM command_sandbox_policy WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut stmt = conn.prepare("SELECT bot_id, mode FROM command_sandbox_bots")?;
+        let bot_modes = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let backend = find_bwrap();
-        SandboxPolicy {
+        Ok(SandboxPolicy {
             global_enabled,
             block_network,
             bot_modes,
             backend_available: backend.is_some(),
             backend_path: backend.map(|p| p.display().to_string()),
-        }
+        })
+    }
+
+    pub fn policy(&self) -> Result<SandboxPolicy, SandboxError> {
+        let guard = self.ledger.lock().map_err(|_| SandboxError::Unavailable)?;
+        Self::read_policy(guard.connection())
     }
 
     pub fn update_policy(&self, patch: SandboxPolicyPatch) -> Result<SandboxPolicy, SandboxError> {
-        let current = self.policy();
-        let global_enabled = patch.global_enabled.unwrap_or(current.global_enabled);
-        let block_network = patch.block_network.unwrap_or(current.block_network);
-        self.ledger
-            .lock()
-            .unwrap()
-            .connection()
-            .execute(
-                "UPDATE command_sandbox_policy SET global_enabled = ?1, block_network = ?2 WHERE id = 1",
-                params![i64::from(global_enabled), i64::from(block_network)],
-            )
-            .map_err(|e| SandboxError::Db(e.to_string()))?;
-        Ok(self.policy())
+        // Only write supplied fields. Concurrent patches must not undo each other.
+        let guard = self.ledger.lock().map_err(|_| SandboxError::Unavailable)?;
+        let conn = guard.connection();
+        conn.execute(
+            "UPDATE command_sandbox_policy SET global_enabled = COALESCE(?1, global_enabled),
+             block_network = COALESCE(?2, block_network) WHERE id = 1",
+            params![patch.global_enabled, patch.block_network],
+        )?;
+        Self::read_policy(conn)
     }
 
     pub fn set_bot_mode(&self, bot_id: &str, mode: &str) -> Result<SandboxPolicy, SandboxError> {
@@ -144,52 +135,40 @@ impl SqliteCommandSandbox {
         if !matches!(clean.as_str(), "inherit" | "on" | "off") {
             return Err(SandboxError::InvalidMode(clean));
         }
-        let guard = self.ledger.lock().unwrap();
+        let guard = self.ledger.lock().map_err(|_| SandboxError::Unavailable)?;
         if clean == "inherit" {
-            guard
-                .connection()
-                .execute("DELETE FROM command_sandbox_bots WHERE bot_id = ?1", params![bot_id])
-                .map_err(|e| SandboxError::Db(e.to_string()))?;
+            guard.connection().execute(
+                "DELETE FROM command_sandbox_bots WHERE bot_id = ?1",
+                params![bot_id],
+            )?;
         } else {
-            guard
-                .connection()
-                .execute(
-                    "INSERT INTO command_sandbox_bots (bot_id, mode) VALUES (?1, ?2)
+            guard.connection().execute(
+                "INSERT INTO command_sandbox_bots (bot_id, mode) VALUES (?1, ?2)
                      ON CONFLICT(bot_id) DO UPDATE SET mode = excluded.mode",
-                    params![bot_id, clean],
-                )
-                .map_err(|e| SandboxError::Db(e.to_string()))?;
+                params![bot_id, clean],
+            )?;
         }
-        drop(guard);
-        Ok(self.policy())
+        Self::read_policy(guard.connection())
     }
 
-    pub fn should_sandbox(&self, bot_id: &str) -> (bool, bool) {
-        let guard = self.ledger.lock().unwrap();
-        let (global_enabled, block_network) = guard
-            .connection()
-            .query_row(
-                "SELECT global_enabled, block_network FROM command_sandbox_policy WHERE id = 1",
-                [],
-                |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)),
-            )
-            .unwrap_or((false, false));
-        let mode: Option<String> = guard
-            .connection()
-            .query_row(
-                "SELECT mode FROM command_sandbox_bots WHERE bot_id = ?1",
-                params![bot_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        let enabled = match mode.as_deref() {
-            Some("on") => true,
-            Some("off") => false,
-            _ => global_enabled,
+    /// Read both settings in a single consistent statement. A failed lookup must
+    /// stop command execution, even if the default for a *new* policy is off.
+    pub fn should_sandbox(&self, bot_id: &str) -> Result<(bool, bool), SandboxError> {
+        let guard = self.ledger.lock().map_err(|_| SandboxError::Unavailable)?;
+        let mut stmt = guard.connection().prepare_cached(
+            "SELECT p.global_enabled, p.block_network, COALESCE(b.mode, 'inherit')
+             FROM command_sandbox_policy p LEFT JOIN command_sandbox_bots b ON b.bot_id = ?1
+             WHERE p.id = 1",
+        )?;
+        let (global, network, mode): (bool, bool, String) =
+            stmt.query_row([bot_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let enabled = match mode.as_str() {
+            "on" => true,
+            "off" => false,
+            "inherit" => global,
+            _ => return Err(SandboxError::InvalidMode(mode)),
         };
-        (enabled, block_network)
+        Ok((enabled, network))
     }
 
     /// Builds a bubblewrap (`bwrap`) invocation when sandboxing is active for `bot_id`.
@@ -202,7 +181,7 @@ impl SqliteCommandSandbox {
         rw_dirs: &[PathBuf],
         ro_dirs: &[PathBuf],
     ) -> Result<Option<SandboxCommand>, SandboxError> {
-        let (enabled, block_network) = self.should_sandbox(bot_id);
+        let (enabled, block_network) = self.should_sandbox(bot_id)?;
         if !enabled {
             return Ok(None);
         }
@@ -273,14 +252,14 @@ mod tests {
     fn defaults_off_and_supports_per_bot_overrides() {
         let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
         let sb = SqliteCommandSandbox::new(ledger).unwrap();
-        let pol = sb.policy();
+        let pol = sb.policy().unwrap();
         assert!(!pol.global_enabled);
         assert!(!pol.block_network);
-        assert_eq!(sb.should_sandbox("moxie"), (false, false));
+        assert_eq!(sb.should_sandbox("moxie").unwrap(), (false, false));
 
         sb.set_bot_mode("researcher", "on").unwrap();
-        assert_eq!(sb.should_sandbox("researcher"), (true, false));
-        assert_eq!(sb.should_sandbox("moxie"), (false, false));
+        assert_eq!(sb.should_sandbox("researcher").unwrap(), (true, false));
+        assert_eq!(sb.should_sandbox("moxie").unwrap(), (false, false));
 
         sb.update_policy(SandboxPolicyPatch {
             global_enabled: Some(true),
@@ -288,8 +267,8 @@ mod tests {
         })
         .unwrap();
         sb.set_bot_mode("moxie", "off").unwrap();
-        assert_eq!(sb.should_sandbox("moxie"), (false, true));
-        assert_eq!(sb.should_sandbox("other"), (true, true));
+        assert_eq!(sb.should_sandbox("moxie").unwrap(), (false, true));
+        assert_eq!(sb.should_sandbox("other").unwrap(), (true, true));
 
         if find_bwrap().is_some() {
             let wrapped = sb
@@ -299,5 +278,22 @@ mod tests {
             assert!(wrapped.args.contains(&"--unshare-net".to_string()));
             assert!(wrapped.args.contains(&"echo hi".to_string()));
         }
+    }
+
+    #[test]
+    fn unreadable_policy_blocks_wrapping_instead_of_running_unconfined() {
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let sb = SqliteCommandSandbox::new(ledger.clone()).unwrap();
+        ledger
+            .lock()
+            .unwrap()
+            .connection()
+            .execute("DELETE FROM command_sandbox_policy", [])
+            .unwrap();
+        assert!(sb.policy().is_err());
+        assert!(
+            sb.wrap_command("bot", Path::new("."), "test", &[], &[])
+                .is_err()
+        );
     }
 }

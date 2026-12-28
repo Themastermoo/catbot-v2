@@ -59,7 +59,7 @@ cargo run -p catbot-cli -- gpus
 cargo run -p catbot-cli -- discover-models
 cargo run -p catbot-cli -- import-v1 --with-history
 cargo run -p catbot-cli -- pair-code
-cargo run -p catbot-cli -- serve --listen 127.0.0.1:8798 --remote-listen 127.0.0.1:8799
+cargo run -p catbot-cli -- serve --listen 127.0.0.1:8798  # Studio uses 8799. Leave V1 remote on 8789.
 ./scripts/install-app.sh   # Build release catbot-v2 + Studio V2 and install Desktop & menu shortcuts
 ```
 

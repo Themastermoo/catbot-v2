@@ -32,7 +32,7 @@ use uuid::Uuid;
 use wry::{NewWindowResponse, WebViewBuilder};
 
 const APP_TITLE: &str = "Catbot V2";
-const DEFAULT_LISTEN: &str = "127.0.0.1:8798";
+use catbot_foundation::DEFAULT_LISTEN;
 const DEFAULT_STUDIO_ADDR: &str = "127.0.0.1:8799";
 const BG_DARK: (u8, u8, u8, u8) = (11, 15, 23, 255);
 const ICON_RGBA_64: &[u8] = include_bytes!("../assets/icon/catbot-v2-64.rgba");
