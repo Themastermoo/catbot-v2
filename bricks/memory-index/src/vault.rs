@@ -97,6 +97,49 @@ pub fn is_managed_windows_reparse_tag(tag: u32) -> bool {
     matches!(tag, IO_REPARSE_TAG_MOUNT_POINT | IO_REPARSE_TAG_SYMLINK)
 }
 
+#[cfg(windows)]
+fn windows_reparse_tag(path: &Path) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+    #[repr(C)]
+    struct Win32FindDataW {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTime,
+        ft_last_access_time: FileTime,
+        ft_last_write_time: FileTime,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        dw_reserved0: u32,
+        dw_reserved1: u32,
+        c_file_name: [u16; 260],
+        c_alternate_file_name: [u16; 14],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FindFirstFileW(lp_file_name: *const u16, lp_find_file_data: *mut Win32FindDataW) -> isize;
+        fn FindClose(h_find_file: isize) -> i32;
+    }
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut data = std::mem::MaybeUninit::<Win32FindDataW>::zeroed();
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), data.as_mut_ptr()) };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let data = unsafe {
+        FindClose(handle);
+        data.assume_init()
+    };
+    ((data.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0).then_some(data.dw_reserved0)
+}
+
 /// Validates a path before passing it to the Windows `mklink /J` junction fallback (`M5`).
 /// Refuses empty paths, relative paths, `..`, and any cmd-special or control characters.
 pub fn validate_windows_junction_path(path: &Path) -> Result<(), String> {
@@ -112,7 +155,7 @@ pub fn validate_windows_junction_path(path: &Path) -> Result<(), String> {
     if !is_abs {
         return Err(format!("junction path must be absolute: '{raw}'"));
     }
-    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if raw.split(['/', '\\']).any(|seg| seg == "..") {
         return Err(format!("junction path cannot contain '..': '{raw}'"));
     }
     const FORBIDDEN: &[char] = &['&', '|', '<', '>', '^', '%', '!', '"', '\'', '`', ';', '(', ')', '\n', '\r', '\0'];
@@ -122,8 +165,8 @@ pub fn validate_windows_junction_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns whether `link` is a symlink or managed junction that Catbot may replace or remove
-/// without touching a real user directory (`M4`, `M5`).
+/// Returns whether `link` is a symlink or managed NTFS junction (`MOUNT_POINT`/`SYMLINK` reparse
+/// tag) that Catbot may consider replacing or removing without touching a real user directory (`M4`, `M5`).
 pub fn is_managed_codex_link(link: &Path) -> bool {
     let Ok(meta) = link.symlink_metadata() else {
         return false;
@@ -134,19 +177,64 @@ pub fn is_managed_codex_link(link: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         if meta.file_type().is_symlink() {
             return true;
         }
-        // Only treat reparse points that `read_link` recognizes as SYMLINK or MOUNT_POINT (junction),
-        // never cloud placeholders or arbitrary reparse points.
-        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && std::fs::read_link(link).is_ok()
+        // Inspect the exact NTFS reparse tag via FindFirstFileW (`dwReserved0`) so cloud
+        // placeholders (OneDrive) and AppExecLinks are never treated as removable junctions (`M5`).
+        windows_reparse_tag(link).is_some_and(is_managed_windows_reparse_tag)
     }
     #[cfg(not(any(unix, windows)))]
     {
         meta.file_type().is_symlink()
     }
+}
+
+fn link_target_matches_known(link: &Path, known_targets: &[&Path]) -> bool {
+    let raw = std::fs::read_link(link).ok();
+    let canon = link.canonicalize().ok();
+    known_targets.iter().any(|k| {
+        if raw.as_deref() == Some(*k) {
+            return true;
+        }
+        if let (Some(got), Ok(want)) = (canon.as_ref(), k.canonicalize())
+            && got == &want
+        {
+            return true;
+        }
+        false
+    })
+}
+
+fn staging_link_path(dir: &Path, prefix: &str) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(".{prefix}-{}-{n}", std::process::id()))
+}
+
+fn remove_link_entry(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(path)
+    }
+    #[cfg(windows)]
+    {
+        std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::remove_file(path)
+    }
+}
+
+fn create_link_entry(codex: &Path, dest: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(codex, dest).map_err(|e| format!("could not link Codex: {e}"))?;
+    #[cfg(windows)]
+    link_codex_windows(codex, dest)?;
+    #[cfg(not(any(unix, windows)))]
+    return Err("linking Codex is not supported on this platform".into());
+    Ok(())
 }
 
 /// Links `dir/Codex` to the Codex vault. True if the link is there (made now or before).
@@ -172,22 +260,20 @@ fn link_codex_checked(dir: &Path, codex: &Path) -> Result<(), String> {
     if !codex.is_dir() {
         return Err(format!("Codex folder does not exist: {}", codex.display()));
     }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(codex, &link).map_err(|e| format!("could not link Codex: {e}"))?;
-    #[cfg(windows)]
-    link_codex_windows(codex, &link)?;
-    #[cfg(not(any(unix, windows)))]
-    return Err("linking Codex is not supported on this platform".into());
-
-    // Verify the final link resolves to the exact intended folder (`M4`, `M5`).
     let want = codex.canonicalize().map_err(|e| format!("Codex folder unreadable: {e}"))?;
-    let got = link.canonicalize().map_err(|e| format!("Codex link unreadable after creation: {e}"))?;
+    let staged = staging_link_path(dir, "codex-link-staging");
+    create_link_entry(codex, &staged)?;
+    let got = staged.canonicalize().map_err(|e| {
+        let _ = remove_link_entry(&staged);
+        format!("Codex link unreadable after staging: {e}")
+    })?;
     if got != want {
-        #[cfg(unix)]
-        let _ = std::fs::remove_file(&link);
-        #[cfg(windows)]
-        let _ = std::fs::remove_dir(&link);
+        let _ = remove_link_entry(&staged);
         return Err("Codex link did not resolve to the intended folder".into());
+    }
+    if let Err(err) = std::fs::rename(&staged, &link) {
+        let _ = remove_link_entry(&staged);
+        return Err(format!("could not place staged Codex link: {err}"));
     }
     Ok(())
 }
@@ -223,20 +309,28 @@ fn link_codex_windows(codex: &Path, link: &Path) -> Result<(), String> {
 
 /// Updates `dir/Codex` when the Codex changes or is turned off (`REQ-CXS-042`, `M4`, `M5`).
 ///
-/// - Replaces or removes ONLY a symlink/junction that Catbot manages (never deletes a real folder).
-/// - Refuses with an error if a real directory named `Codex` blocks pointing to a different folder.
-/// - Verifies the new link resolves to the intended folder before returning `Ok(true)`.
+/// Stages the new link under a temporary name in `dir`, verifies its resolved target, then
+/// atomically swaps it into place so a failed replacement never destroys the original link.
 pub fn relink_codex(dir: &Path, codex: Option<&Path>) -> Result<bool, String> {
+    relink_codex_with_owner(dir, codex, None)
+}
+
+/// Ownership-tracked variant of [`relink_codex`] (`M4(a)`, `M4(b)`).
+///
+/// When `known_managed_targets` is `Some(targets)`, Catbot replaces or removes an existing
+/// `dir/Codex` symlink/junction ONLY if its current target matches one of `targets` (the Codex
+/// path Catbot last registered in the ledger or created this run). Otherwise the user's link is
+/// left untouched and an error is returned.
+pub fn relink_codex_with_owner(
+    dir: &Path,
+    codex: Option<&Path>,
+    known_managed_targets: Option<&[&Path]>,
+) -> Result<bool, String> {
     let link = dir.join(CODEX_LINK);
-    if link.symlink_metadata().is_ok() {
-        if is_managed_codex_link(&link) {
-            #[cfg(unix)]
-            std::fs::remove_file(&link).map_err(|e| format!("could not remove old Codex link: {e}"))?;
-            #[cfg(windows)]
-            std::fs::remove_dir(&link).map_err(|e| format!("could not remove old Codex junction: {e}"))?;
-            #[cfg(not(any(unix, windows)))]
-            return Err("cannot remove Codex link on this platform".into());
-        } else {
+    let existing = link.symlink_metadata().is_ok();
+
+    if existing {
+        if !is_managed_codex_link(&link) {
             clear_cache();
             return match codex {
                 Some(target) => {
@@ -254,14 +348,86 @@ pub fn relink_codex(dir: &Path, codex: Option<&Path>) -> Result<bool, String> {
                 None => Ok(false),
             };
         }
+
+        // If the existing link already points at the requested target, nothing to change.
+        if let Some(target) = codex
+            && let (Ok(want), Ok(got)) = (target.canonicalize(), link.canonicalize())
+            && got == want
+        {
+            clear_cache();
+            return Ok(true);
+        }
+
+        // Tracked ownership check (`M4(b)`): refuse to modify a user-created Codex link pointing
+        // to an unrelated path Catbot never registered.
+        if let Some(known) = known_managed_targets
+            && !link_target_matches_known(&link, known)
+        {
+            return Err(format!(
+                "memory vault Codex link at {} points to a user-managed target; refusing to modify it",
+                link.display()
+            ));
+        }
     }
-    clear_cache();
+
     match codex {
+        None => {
+            if existing {
+                remove_link_entry(&link).map_err(|e| format!("could not remove old Codex link: {e}"))?;
+            }
+            clear_cache();
+            Ok(false)
+        }
         Some(target) => {
-            link_codex_checked(dir, target)?;
+            if !target.is_dir() {
+                return Err(format!("Codex folder does not exist: {}", target.display()));
+            }
+            let want = target.canonicalize().map_err(|e| format!("Codex folder unreadable: {e}"))?;
+            // Stage the replacement under a temporary name in `dir` and verify BEFORE touching `link` (`M4(a)`).
+            let staged = staging_link_path(dir, "codex-link-staging");
+            create_link_entry(target, &staged)?;
+            let got = staged.canonicalize().map_err(|e| {
+                let _ = remove_link_entry(&staged);
+                format!("staged Codex link unreadable: {e}")
+            })?;
+            if got != want {
+                let _ = remove_link_entry(&staged);
+                return Err("staged Codex link did not resolve to the intended folder".into());
+            }
+
+            #[cfg(unix)]
+            {
+                if let Err(err) = std::fs::rename(&staged, &link) {
+                    let _ = remove_link_entry(&staged);
+                    return Err(format!("could not atomically replace Codex link: {err}"));
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if existing {
+                    let backup = staging_link_path(dir, "codex-link-old");
+                    if let Err(err) = std::fs::rename(&link, &backup) {
+                        let _ = remove_link_entry(&staged);
+                        return Err(format!("could not move old Codex link aside: {err}"));
+                    }
+                    if let Err(err) = std::fs::rename(&staged, &link) {
+                        let _ = remove_link_entry(&staged);
+                        let restore_err = std::fs::rename(&backup, &link).err();
+                        return Err(match restore_err {
+                            Some(re) => format!("could not install Codex link ({err}) and rollback failed ({re})"),
+                            None => format!("could not install Codex link: {err}"),
+                        });
+                    }
+                    let _ = remove_link_entry(&backup);
+                } else if let Err(err) = std::fs::rename(&staged, &link) {
+                    let _ = remove_link_entry(&staged);
+                    return Err(format!("could not install Codex link: {err}"));
+                }
+            }
+
+            clear_cache();
             Ok(true)
         }
-        None => Ok(false),
     }
 }
 
@@ -613,11 +779,15 @@ mod tests {
         assert!(vault.join(CODEX_LINK).join("Keep.md").is_file());
     }
 
-    /// M5 regression: Windows junction path filter rejects cmd metacharacters and reparse tag check only accepts symlink/junction.
+    /// M5 regression: Windows junction path filter rejects cmd metacharacters (platform-correct)
+    /// and reparse tag check only accepts symlink/junction (wired into `is_managed_codex_link`).
     #[test]
     fn m5_windows_junction_path_filter_and_reparse_tag_rules() {
         assert!(validate_windows_junction_path(Path::new("C:\\Users\\Alice\\AppData\\Local\\CatbotV2\\VaultCodex")).is_ok());
+        #[cfg(not(windows))]
         assert!(validate_windows_junction_path(Path::new("/tmp/codex")).is_ok());
+        #[cfg(windows)]
+        assert!(validate_windows_junction_path(Path::new("/tmp/codex")).is_err());
         for bad in [
             "",
             "relative/path",
@@ -628,7 +798,7 @@ mod tests {
             "C:\\Users\\A>B\\VaultCodex",
             "C:\\Users\\A!B\\VaultCodex",
             "C:\\Users\\A\"B\\VaultCodex",
-            "/tmp/a/../b",
+            "C:\\Users\\Alice\\..\\Bob",
         ] {
             assert!(validate_windows_junction_path(Path::new(bad)).is_err(), "should reject {bad}");
         }
@@ -636,5 +806,29 @@ mod tests {
         assert!(is_managed_windows_reparse_tag(IO_REPARSE_TAG_SYMLINK));
         assert!(!is_managed_windows_reparse_tag(0x9000_001A)); // OneDrive cloud placeholder
         assert!(!is_managed_windows_reparse_tag(0x8000_001B)); // AppExecLink
+    }
+
+    /// M4(a) Round-2 regression: a failed relink must leave the original working Codex symlink intact.
+    #[cfg(unix)]
+    #[test]
+    fn m4_r2_failed_relink_preserves_existing_working_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        let codex_a = tmp.path().join("codex_a");
+        let missing = tmp.path().join("does_not_exist");
+        std::fs::create_dir_all(&codex_a).unwrap();
+        prepare(&vault, Some(&codex_a)).unwrap();
+        assert_eq!(vault.join(CODEX_LINK).canonicalize().unwrap(), codex_a.canonicalize().unwrap());
+
+        assert!(relink_codex(&vault, Some(&missing)).is_err());
+        assert!(
+            vault.join(CODEX_LINK).symlink_metadata().is_ok(),
+            "failed relink must NOT remove the original working Codex link"
+        );
+        assert_eq!(
+            vault.join(CODEX_LINK).canonicalize().unwrap(),
+            codex_a.canonicalize().unwrap(),
+            "original working Codex link must still point at codex_a"
+        );
     }
 }

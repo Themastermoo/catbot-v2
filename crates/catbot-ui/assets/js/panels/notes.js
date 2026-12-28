@@ -3,7 +3,7 @@
 import { h, fill } from "../dom.js";
 import { state } from "../store.js";
 import { get, post, id, hasDeviceKey, notesFileUrl } from "../api.js";
-import { attempt, showLoaded, notReady, openDialog, toast } from "../dialogs.js";
+import { attempt, notReady, openDialog, toast } from "../dialogs.js";
 import { showMarkdown } from "../chat/markdown.js";
 import { botSelect, card, lead, pill, row, small } from "./parts.js";
 
@@ -49,9 +49,23 @@ export const notesPanel = {
     let forwardStack = [];
     /** Remembered expanded folder paths for the active vault (`S8`). */
     const expandedFolders = new Set();
+    /** Paired-device picture blob URLs owned by the currently displayed note (`M8`). */
+    const noteObjectUrls = new Set();
+    let panelClosed = false;
+    /** Monotonic request counters to drop superseded async responses (`S4`, `M8`). */
+    let noteReqSeq = 0;
+    let treeReqSeq = 0;
+    let searchReqSeq = 0;
     let botId = state.activeBot;
     let currentView = startPath ? "note" : "tree";
     let searchActive = false;
+
+    const revokeNoteUrls = () => {
+      for (const u of noteObjectUrls) {
+        try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+      }
+      noteObjectUrls.clear();
+    };
 
     const codexBox = h("div", { class: "stack" });
     const vaultTabs = h("div", { class: "card-tabs", role: "tablist", "aria-label": "Vaults" });
@@ -136,22 +150,32 @@ export const notesPanel = {
     };
 
     const loadTree = async (bank) => {
+      const treq = ++treeReqSeq;
       if (!bank) {
         fill(treePane, small("No vault available."));
         return;
       }
-      await showLoaded(treePane, "Vault tree", async () => {
+      fill(treePane, h("div", { class: "mono", role: "status" }, "Loading…"));
+      try {
         const res = await get(`/rpc/v1/notes/tree?bank=${id(bank)}`);
+        if (panelClosed || treq !== treeReqSeq) return;
         const entries = res.entries || [];
-        if (!entries.length) return small("This vault is empty.");
-        const box = h("div", { class: "notes-tree-list" });
-        renderTreeNode(buildTree(entries), box);
-        return box;
-      });
-      markActiveInTree();
+        if (!entries.length) {
+          fill(treePane, small("This vault is empty."));
+        } else {
+          const box = h("div", { class: "notes-tree-list" });
+          renderTreeNode(buildTree(entries), box);
+          fill(treePane, box);
+        }
+        markActiveInTree();
+      } catch (e) {
+        if (panelClosed || treq !== treeReqSeq) return;
+        fill(treePane, e.missing ? notReady("Vault tree") : h("div", { class: "problem", role: "alert" }, e.message));
+      }
     };
 
     const showEmptyReader = () => {
+      revokeNoteUrls();
       fill(notePane, small("Select a note from the tree to read it."));
     };
 
@@ -159,9 +183,11 @@ export const notesPanel = {
       const changed = bank !== activeBank;
       activeBank = bank;
       searchActive = false;
+      searchReqSeq++;
       searchResults.hidden = true;
       browser.hidden = false;
       if (changed) {
+        noteReqSeq++;
         expandedFolders.clear();
         openNoteRef = null;
         showEmptyReader();
@@ -173,8 +199,10 @@ export const notesPanel = {
 
     /** Opens a note. `mode` is `"push"`, `"back"`, `"forward"`, or `"replace"`. */
     async function openNote(inBank, notePath, mode = "push") {
+      const req = ++noteReqSeq;
       const prev = openNoteRef ? { ...openNoteRef } : null;
       const n = await get(`/rpc/v1/notes/note?bank=${id(inBank)}&path=${id(notePath)}`);
+      if (panelClosed || req !== noteReqSeq) return;
       const next = { bank: n.bank || inBank, path: n.path || notePath };
 
       if (mode === "push" && prev && (prev.bank !== next.bank || prev.path !== next.path)) {
@@ -196,9 +224,13 @@ export const notesPanel = {
       if (bankChanged) {
         expandedFolders.clear();
         await loadTree(activeBank);
+        if (panelClosed || req !== noteReqSeq) return;
       } else {
         markActiveInTree();
       }
+
+      // Revoke any object URLs belonging to the previous note before rendering the next (`M8`).
+      revokeNoteUrls();
 
       // Build lookup maps for links and vault-internal images.
       const linkMap = new Map();
@@ -235,7 +267,18 @@ export const notesPanel = {
         if (!trimmed || /^[a-z]+:\/\//i.test(trimmed) || trimmed.startsWith("data:") || !openNoteRef) return null;
         const resolved = imageMap.has(trimmed) ? imageMap.get(trimmed) : imageMap.get(normLinkKey(trimmed));
         if (!resolved) return null;
-        return notesFileUrl(openNoteRef.bank, resolved);
+        const urlOrPromise = notesFileUrl(openNoteRef.bank, resolved);
+        if (typeof urlOrPromise === "string") return urlOrPromise;
+        return urlOrPromise.then((u) => {
+          if (typeof u === "string" && u.startsWith("blob:")) {
+            if (panelClosed || req !== noteReqSeq) {
+              try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+              return null;
+            }
+            noteObjectUrls.add(u);
+          }
+          return u;
+        });
       };
 
       const props = n.properties || [];
@@ -300,8 +343,9 @@ export const notesPanel = {
       notePane.scrollTop = 0;
     }
 
-    const runSearch = () => {
+    const runSearch = async () => {
       const q = find.value.trim();
+      const sreq = ++searchReqSeq;
       if (!q) {
         searchActive = false;
         searchResults.hidden = true;
@@ -311,19 +355,33 @@ export const notesPanel = {
       searchActive = true;
       browser.hidden = true;
       searchResults.hidden = false;
-      showLoaded(searchResults, "Memory search", async () => {
-        const { hits: rawHits = [] } = await get(`/rpc/v1/memory/search?bot_id=${id(botId)}&q=${id(q)}&limit=40`);
-        // Filter search results to the two vaults the Markdown Browser serves (`S5`).
+      fill(searchResults, h("div", { class: "mono", role: "status" }, "Loading…"));
+      try {
+        const banksParam = [...BROWSER_BANKS].join(",");
+        const { hits: rawHits = [] } = await get(
+          `/rpc/v1/memory/search?bot_id=${id(botId)}&q=${id(q)}&limit=40&banks=${id(banksParam)}`,
+        );
+        if (panelClosed || sreq !== searchReqSeq) return;
+        // Defense-in-depth client filter alongside server-side `banks=` filtering (`S5`).
         const hits = rawHits.filter((x) => BROWSER_BANKS.has(x.bank_id));
-        if (!hits.length) return small(`Nothing about "${q}".`);
-        return hits.map((x) => h("button", {
-          class: "thread-hit",
-          onclick: () => attempt(() => openNote(x.bank_id, x.rel_path, "push"), { failed: "The note did not open" }),
-        },
-        h("strong", null, x.title || x.rel_path),
-        h("span", { class: "mono" }, `${x.bank_id} / ${x.rel_path}`),
-        h("span", { class: "plain" }, x.snippet || x.summary)));
-      });
+        if (!hits.length) {
+          fill(searchResults, small(`Nothing about "${q}".`));
+        } else {
+          fill(
+            searchResults,
+            ...hits.map((x) => h("button", {
+              class: "thread-hit",
+              onclick: () => attempt(() => openNote(x.bank_id, x.rel_path, "push"), { failed: "The note did not open" }),
+            },
+            h("strong", null, x.title || x.rel_path),
+            h("span", { class: "mono" }, `${x.bank_id} / ${x.rel_path}`),
+            h("span", { class: "plain" }, x.snippet || x.summary))),
+          );
+        }
+      } catch (e) {
+        if (panelClosed || sreq !== searchReqSeq) return;
+        fill(searchResults, e.missing ? notReady("Memory search") : h("div", { class: "problem", role: "alert" }, e.message));
+      }
     };
 
     const loadCodexSettings = async () => {
@@ -355,7 +413,8 @@ export const notesPanel = {
                   });
                   if (!res) return;
                   dlg.close();
-                  // Drop history and open note when Codex root changes (`S4`).
+                  // Drop history, supersede in-flight note loads, and revoke blob URLs on Codex switch (`S4`, `M8`).
+                  noteReqSeq++;
                   backStack = [];
                   forwardStack = [];
                   openNoteRef = null;
@@ -450,11 +509,20 @@ export const notesPanel = {
     showEmptyReader();
     loadCodexSettings();
     loadVaults().then(() => {
-      if (startPath) {
+      if (!panelClosed && startPath) {
         attempt(() => openNote(startBank || activeBank || "codex", startPath, "replace"), {
           failed: "The note did not open",
         });
       }
     });
+
+    // Called by panels/window.js when closing or switching away from the Memory panel (`M8`, `S4`).
+    return () => {
+      panelClosed = true;
+      noteReqSeq++;
+      treeReqSeq++;
+      searchReqSeq++;
+      revokeNoteUrls();
+    };
   },
 };

@@ -142,7 +142,7 @@ pub fn build_remote_router(host: Arc<AssembledHost>) -> Router {
         .route("/rpc/v1/audit", get(recent_audit))
         .route("/rpc/v1/layout", get(get_layout).put(put_layout))
         .route("/rpc/v1/board", get(get_board_layout).put(put_board_layout))
-        .route("/stream/v1/events", get(event_stream))
+        .route("/stream/v1/events", get(event_stream_remote))
         .merge(routes::remote())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&host),
@@ -630,15 +630,30 @@ struct SearchMemoryQuery {
     q: String,
     #[serde(default)]
     limit: Option<usize>,
+    /// Optional comma-separated list of bank IDs to filter BEFORE `limit` is applied (`S5`).
+    #[serde(default)]
+    banks: Option<String>,
 }
 
 async fn search_memory(
     Query(q): Query<SearchMemoryQuery>,
     State(host): State<Arc<AssembledHost>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let bank_filter: Option<Vec<String>> = q.banks.as_deref().map(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
     let hits = host
         .memory_index
-        .search(&host.memory_access(&q.bot_id), &q.q, q.limit.unwrap_or(10))
+        .search_in_banks(
+            &host.memory_access(&q.bot_id),
+            &q.q,
+            q.limit.unwrap_or(10),
+            bank_filter.as_deref(),
+        )
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "hits": hits })))
 }
@@ -1321,6 +1336,20 @@ async fn put_board_layout(
 async fn event_stream(
     State(host): State<Arc<AssembledHost>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    event_stream_inner(host, false)
+}
+
+/// Remote Door event stream omits local filesystem paths from `codex.changed` events (`S3`).
+async fn event_stream_remote(
+    State(host): State<Arc<AssembledHost>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    event_stream_inner(host, true)
+}
+
+fn event_stream_inner(
+    host: Arc<AssembledHost>,
+    redact_remote: bool,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = host
         .foundation
         .lock()
@@ -1329,10 +1358,16 @@ async fn event_stream(
         .event_bus()
         .subscribe();
 
-    let s = stream::unfold(rx, |mut rx| async move {
+    let s = stream::unfold(rx, move |mut rx| async move {
         // Too slow: some events are lost, perhaps the end of a turn. Ending the stream makes the
         // page connect again, and a page that connects reads how things stand.
-        let ev = rx.recv().await.ok()?;
+        let mut ev = rx.recv().await.ok()?;
+        if redact_remote
+            && ev.topic == "codex.changed"
+            && let Some(obj) = ev.payload.as_object_mut()
+        {
+            obj.remove("path");
+        }
         let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
         Some((Ok(Event::default().event(ev.topic).data(data)), rx))
     });

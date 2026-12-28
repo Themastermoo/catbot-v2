@@ -912,3 +912,349 @@ async fn s2_codex_choice_persisted_after_boot_and_aborted_boot_writes_nothing() 
     assert_eq!(saved_src.as_deref(), Some("own"));
     host.shutdown().unwrap();
 }
+
+/// M2 + M3 Round-2 regression: replacing the registered starter Codex root at runtime with a
+/// symlink to another bot's workspace must be refused by the browser, bot folder access, and
+/// memory index, and report Codex unavailable (never serving or exposing the workspace).
+#[cfg(unix)]
+#[tokio::test]
+async fn m2_m3_r2_swapping_registered_starter_root_with_bot_workspace_symlink_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let mem = tmp.path().join("memory");
+    let host = AssembledHost::boot(isolated_config(home.clone(), mem), true, Some(vec![])).unwrap();
+    let app = build_router(host.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = http();
+
+    // Create another bot's private workspace with a secret note.
+    let other_ws = home.join("bots/other-bot");
+    std::fs::create_dir_all(&other_ws).unwrap();
+    std::fs::write(other_ws.join("Secret.md"), "# Other Bot Private Secret\n").unwrap();
+
+    // Replace the registered starter folder `<home>/VaultCodex` with a symlink to `other_ws`.
+    let starter = home.join("VaultCodex");
+    std::fs::remove_dir_all(&starter).unwrap();
+    std::os::unix::fs::symlink(&other_ws, &starter).unwrap();
+
+    // 1. Browser must NOT serve `Secret.md` through the swapped Codex root.
+    let resp = client
+        .get(format!("{base}/rpc/v1/notes/note?bank=codex&path=Secret.md"))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        resp.status() == reqwest::StatusCode::FORBIDDEN || resp.status() == reqwest::StatusCode::NOT_FOUND,
+        "browser must refuse swapped Codex root, got {}",
+        resp.status()
+    );
+
+    // 2. Bot folder resolver must NOT hand out the swapped root or other_ws to Moxie.
+    let moxie = host.chat_hub.get_bot("moxie").unwrap();
+    let ctx = turn_port::ToolContext {
+        bot_id: moxie.bot_id.clone(),
+        turn_id: uuid::Uuid::new_v4(),
+        thread_id: None,
+        workspace_dir: home.join("bots/moxie"),
+        approval_mode: "default".into(),
+    };
+    let folders = host.bot_access.folders_of(&moxie, &ctx);
+    assert!(
+        !folders.roots.iter().any(|r| r == &starter || r.canonicalize().ok() == other_ws.canonicalize().ok()),
+        "bot_access must not grant swapped Codex root: {:?}",
+        folders.roots
+    );
+    let eng_folders = host.bot_access.engine_folders(&moxie, &ctx);
+    assert!(
+        !eng_folders.writable.iter().any(|r| r == &starter || r.canonicalize().ok() == other_ws.canonicalize().ok()),
+        "engine_folders must not grant swapped Codex root: {:?}",
+        eng_folders.writable
+    );
+
+    // 3. Memory index must refuse scanning the swapped Codex root.
+    assert!(
+        host.memory_index.refresh(memory_index::CODEX_BANK, &starter).is_err(),
+        "memory_index.refresh must refuse swapped Codex root"
+    );
+
+    // 4. Status must report Codex unavailable, never the swapped target.
+    let status = host.codex_status();
+    assert_eq!(status.source, codex_starter::CodexSource::None);
+    assert_eq!(status.path, None);
+
+    host.shutdown().unwrap();
+}
+
+/// M4(b), M4(c), M4(d), and real server rollback Round-2 regression.
+#[cfg(unix)]
+#[tokio::test]
+async fn m4_r2_user_symlink_preserved_reselecting_starter_keeps_own_and_rollback_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let mem = tmp.path().join("memory");
+    let alt = tmp.path().join("alt_codex");
+    std::fs::create_dir_all(&alt).unwrap();
+    std::fs::write(alt.join("AltNote.md"), "# Alt Note\n").unwrap();
+
+    // 1. M4(c): switch away to `alt`, then reselect owned starter `<home>/VaultCodex` -> source MUST stay `Own`
+    // and deleting `<home>/VaultCodex` + rebooting recreates starter files.
+    let h1 = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    let starter = home.join("VaultCodex");
+    h1.set_codex_folder(alt.clone()).unwrap();
+    assert_eq!(h1.codex_status().source, codex_starter::CodexSource::Saved);
+
+    let reselected = h1.set_codex_folder(starter.clone()).unwrap();
+    assert_eq!(
+        reselected.source,
+        codex_starter::CodexSource::Own,
+        "reselecting Catbot's verified starter folder must preserve CodexSource::Own"
+    );
+    h1.shutdown().unwrap();
+
+    std::fs::remove_dir_all(&starter).unwrap();
+    let h2 = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    assert_eq!(h2.codex_status().source, codex_starter::CodexSource::Own);
+    assert!(starter.join("00 Home.md").is_file(), "reselected starter must recreate after deletion");
+
+    // 2. M4(d): test the REAL WorkspaceToolProvider path on a single turn_id across a Codex switch.
+    let moxie_ws = home.join("bots/moxie");
+    std::fs::create_dir_all(&moxie_ws).unwrap();
+    let turn_ctx = turn_port::ToolContext {
+        bot_id: "moxie".into(),
+        turn_id: uuid::Uuid::new_v4(),
+        thread_id: None,
+        workspace_dir: moxie_ws,
+        approval_mode: "default".into(),
+    };
+    let read_starter = h2
+        .tool_shelf
+        .call(&turn_ctx, "read_file", &json!({ "path": starter.join("00 Home.md").to_string_lossy() }))
+        .await;
+    assert!(read_starter.ok, "starter note readable before switch: {}", read_starter.text);
+    let read_alt_before = h2
+        .tool_shelf
+        .call(&turn_ctx, "read_file", &json!({ "path": alt.join("AltNote.md").to_string_lossy() }))
+        .await;
+    assert!(!read_alt_before.ok, "alt note must NOT be readable before switch");
+
+    h2.set_codex_folder(alt.clone()).unwrap();
+    let read_alt_after = h2
+        .tool_shelf
+        .call(&turn_ctx, "read_file", &json!({ "path": alt.join("AltNote.md").to_string_lossy() }))
+        .await;
+    assert!(read_alt_after.ok, "WorkspaceToolProvider resolves per call so alt note is readable: {}", read_alt_after.text);
+    let read_starter_after = h2
+        .tool_shelf
+        .call(&turn_ctx, "read_file", &json!({ "path": starter.join("00 Home.md").to_string_lossy() }))
+        .await;
+    assert!(!read_starter_after.ok, "old Codex is no longer readable on subsequent tool calls after switch");
+
+    // 3. M4 real server rollback: inject a SQLite trigger that aborts persisting `codex.path`,
+    // forcing rollback of BOTH the memory vault link AND memory_index bank registration!
+    let alt2 = tmp.path().join("alt_codex_2");
+    std::fs::create_dir_all(&alt2).unwrap();
+    std::fs::write(alt2.join("Alt2.md"), "# Alt 2\n").unwrap();
+    {
+        let guard = h2.ledger.lock().unwrap();
+        guard
+            .connection()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_codex_save
+                 BEFORE UPDATE ON ledger_settings
+                 WHEN NEW.key = 'codex.path'
+                 BEGIN SELECT RAISE(ABORT, 'simulated ledger failure'); END;",
+            )
+            .unwrap();
+    }
+    assert!(h2.set_codex_folder(alt2.clone()).is_err(), "DB trigger must fail switch");
+    assert_eq!(
+        mem.join("Codex").canonicalize().unwrap(),
+        alt.canonicalize().unwrap(),
+        "rollback must restore mem/Codex link to previous Codex"
+    );
+    assert_eq!(
+        h2.memory_index.bank_root(memory_index::CODEX_BANK).unwrap().unwrap().canonicalize().unwrap(),
+        alt.canonicalize().unwrap(),
+        "rollback must restore memory_index CODEX_BANK to previous Codex"
+    );
+    assert_eq!(h2.codex_status().path, Some(alt.canonicalize().unwrap()));
+    h2.shutdown().unwrap();
+
+    // 4. M4(b): an unrelated user symlink named `Codex` pointing somewhere Catbot never registered
+    // must NOT be removed on `off` or overwritten by `set_codex_folder`.
+    let user_other = tmp.path().join("user_custom_vault");
+    std::fs::create_dir_all(&user_other).unwrap();
+    std::fs::write(user_other.join("Mine.md"), "# Mine\n").unwrap();
+    std::fs::remove_file(mem.join("Codex")).unwrap();
+    std::os::unix::fs::symlink(&user_other, mem.join("Codex")).unwrap();
+
+    let mut cfg_off = isolated_config(home.clone(), mem.clone());
+    cfg_off.codex_env = Some("off".into());
+    let h_off = AssembledHost::boot(cfg_off, false, Some(vec![])).unwrap();
+    assert_eq!(
+        mem.join("Codex").canonicalize().unwrap(),
+        user_other.canonicalize().unwrap(),
+        "CATBOT_CODEX=off must NOT remove a user-created Codex symlink Catbot did not manage"
+    );
+    h_off.shutdown().unwrap();
+}
+
+/// S3 Round-2 regression: Remote Door `/stream/v1/events` must omit absolute local Codex path
+/// on `codex.changed` events while still notifying paired devices.
+#[tokio::test]
+async fn s3_r2_remote_door_sse_omits_codex_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = AssembledHost::boot(HostConfig::isolated_for_test(tmp.path()), true, Some(vec![])).unwrap();
+    let remote_app = build_remote_router(host.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, remote_app).await });
+
+    let code = host.remote_door.create_pairing_code().unwrap();
+    let client = http();
+    let paired: Value = client
+        .post(format!("{base}/rpc/v1/devices/pair"))
+        .json(&json!({ "code": code.code, "name": "Phone" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = paired["key"].as_str().unwrap().to_string();
+
+    let alt = tmp.path().join("switched_codex_secret_dir");
+    std::fs::create_dir_all(&alt).unwrap();
+
+    let mut resp = client
+        .get(format!("{base}/stream/v1/events?k={key}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+    let host_clone = host.clone();
+    let alt_clone = alt.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        host_clone.set_codex_folder(alt_clone).unwrap();
+    });
+
+    let mut collected = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(Some(chunk))) =
+            tokio::time::timeout(std::time::Duration::from_millis(400), resp.chunk()).await
+        {
+            collected.push_str(&String::from_utf8_lossy(&chunk));
+            if collected.contains("codex.changed") && collected.contains("data:") {
+                break;
+            }
+        }
+    }
+    assert!(collected.contains("codex.changed"), "expected codex.changed SSE event, got: {collected}");
+    let data_line = collected
+        .lines()
+        .find(|l| l.starts_with("data:") && l.contains("codex.changed"))
+        .expect("missing data line for codex.changed");
+    let ev: Value = serde_json::from_str(data_line.trim_start_matches("data:").trim()).unwrap();
+    assert!(
+        ev["payload"].get("path").is_none(),
+        "Remote Door SSE must omit payload.path, got: {ev}"
+    );
+    assert!(
+        !data_line.contains("switched_codex_secret_dir"),
+        "Remote Door SSE must not leak local directory path: {data_line}"
+    );
+    host.shutdown().unwrap();
+}
+
+/// S5 Round-2 regression: `/rpc/v1/memory/search?banks=codex,catbot-memory` filters on the server
+/// BEFORE applying `limit`, so project-bank hits cannot crowd out vault hits.
+#[tokio::test]
+async fn s5_r2_memory_search_filters_banks_before_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = AssembledHost::boot(HostConfig::isolated_for_test(tmp.path()), true, Some(vec![])).unwrap();
+    let app = build_router(host.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = http();
+
+    // Put 1 matching note in Codex and 6 matching notes in a project bank.
+    let codex_dir = host.codex_status().path.unwrap();
+    std::fs::write(codex_dir.join("VaultNeedle.md"), "# Vault Needle\n\nneedle_token_s5\n").unwrap();
+    host.memory_index.refresh(memory_index::CODEX_BANK, &codex_dir).unwrap();
+
+    let proj_dir = tmp.path().join("proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    for i in 0..6 {
+        std::fs::write(
+            proj_dir.join(format!("P{i}.md")),
+            format!("# Project {i}\n\nneedle_token_s5 needle_token_s5 needle_token_s5\n"),
+        )
+        .unwrap();
+    }
+    host.memory_index
+        .register_bank("project:testproj", &memory_index::BankScope::GlobalReadOnly, &proj_dir)
+        .unwrap();
+    host.memory_index.refresh("project:testproj", &proj_dir).unwrap();
+
+    // With limit=3 and banks=codex,catbot-memory, the Codex note MUST appear (not crowded out by project hits).
+    let res: Value = client
+        .get(format!(
+            "{base}/rpc/v1/memory/search?bot_id=moxie&q=needle_token_s5&limit=3&banks=codex,catbot-memory"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hits = res["hits"].as_array().unwrap();
+    assert!(
+        hits.iter().any(|h| h["bank_id"] == "codex" && h["rel_path"] == "VaultNeedle.md"),
+        "S5: Codex hit must not be crowded out by project hits: {hits:?}"
+    );
+    assert!(
+        hits.iter().all(|h| h["bank_id"] == "codex" || h["bank_id"] == "catbot-memory"),
+        "S5: filtered search must return only requested banks: {hits:?}"
+    );
+    host.shutdown().unwrap();
+}
+
+/// S2 strengthened regression: when boot fails AFTER SqlLedger opens and Codex resolution runs
+/// (before `foundation.boot()` finishes), no premature `codex.path`/`codex.source` is persisted.
+#[tokio::test]
+async fn s2_r2_aborted_boot_after_codex_resolution_writes_no_codex_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = HostConfig::isolated_for_test(tmp.path());
+    std::fs::create_dir_all(&cfg.home_dir).unwrap();
+    // Pre-create the DB with a conflicting `chat_sessions` table so `SqlLedger` opens and
+    // Codex resolution + starter prepare run, then `SqliteChatHub::new` fails mid-boot BEFORE `foundation.boot()`.
+    {
+        let ledger = sql_ledger::SqlLedger::open_with_backup_dir(&cfg.db_path(), cfg.backups_dir()).unwrap();
+        ledger
+            .connection()
+            .execute_batch("CREATE TABLE chat_sessions (broken INT);")
+            .unwrap();
+    }
+    assert!(
+        AssembledHost::boot(cfg.clone(), false, Some(vec![])).is_err(),
+        "boot must fail during mid-boot brick initialization"
+    );
+    assert!(cfg.db_path().is_file(), "DB must already exist for this test to verify post-open abort");
+    let ledger = sql_ledger::SqlLedger::open_with_backup_dir(&cfg.db_path(), cfg.backups_dir()).unwrap();
+    assert_eq!(
+        ledger.get_setting("codex.path").unwrap(),
+        None,
+        "S2: failed mid-boot must not persist premature codex.path"
+    );
+    assert_eq!(
+        ledger.get_setting("codex.source").unwrap(),
+        None,
+        "S2: failed mid-boot must not persist premature codex.source"
+    );
+}

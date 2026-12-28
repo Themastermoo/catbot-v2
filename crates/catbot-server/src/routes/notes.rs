@@ -67,55 +67,61 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
         .map_err(|_| ErrResp(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong inside Catbot.".into()))
 }
 
-fn allowed_vault_root(host: &AssembledHost, bank: &str) -> Result<PathBuf, ErrResp> {
+fn allowed_vault_pinned(
+    host: &AssembledHost,
+    bank: &str,
+) -> Result<markdown_browser::PinnedRoot, ErrResp> {
     if bank != CODEX_BANK && bank != VAULT_BANK {
         return Err(ErrResp(StatusCode::NOT_FOUND, "There is no such vault.".into()));
     }
-    let root = host
-        .memory_index
-        .bank_root(bank)
-        .map_err(|e| ErrResp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .filter(|p| p.is_dir())
-        .ok_or_else(|| ErrResp(StatusCode::NOT_FOUND, "That vault is not set up.".into()))?;
-    Ok(root)
+    match host.verified_vault_pinned(bank) {
+        Ok(Some(pinned)) => Ok(pinned),
+        Ok(None) => Err(ErrResp(StatusCode::NOT_FOUND, "That vault is not set up.".into())),
+        Err(msg) => {
+            eprintln!("catbot: refusing browser access to bank '{bank}': {msg}");
+            Err(ErrResp(StatusCode::FORBIDDEN, "Codex unavailable.".into()))
+        }
+    }
 }
 
-fn registered_codex_root(host: &AssembledHost) -> Option<PathBuf> {
-    host.memory_index
-        .bank_root(CODEX_BANK)
-        .ok()
-        .flatten()
-        .filter(|p| p.is_dir())
+fn registered_codex_pinned(host: &AssembledHost) -> Option<markdown_browser::PinnedRoot> {
+    match host.verified_codex_pinned() {
+        Ok(opt) => opt,
+        Err(msg) => {
+            eprintln!("catbot: Codex root unavailable during browser resolution: {msg}");
+            None
+        }
+    }
 }
 
-/// Bank-aware target resolution shared by `notes_note` and `notes_file` (`M2`, `REQ-MDB-010`, `019`).
+/// Bank-aware target resolution shared by `notes_note` and `notes_file` (`M2`, `M3`, `REQ-MDB-010`, `019`).
 /// Only `catbot-memory` + `Codex/...` may cross into the registered Codex bank, and ONLY when
-/// `<memory_root>/Codex` actually resolves to the registered Codex directory.
+/// `<memory_root>/Codex` actually resolves to the pinned, verified Codex directory.
 fn resolve_bank_target(
     host: &AssembledHost,
     bank: &str,
     path: &str,
-) -> Result<(String, PathBuf, String, Option<PathBuf>), ErrResp> {
-    let root = allowed_vault_root(host, bank)?;
-    let reg_codex = registered_codex_root(host);
+) -> Result<(String, markdown_browser::PinnedRoot, String, Option<markdown_browser::PinnedRoot>), ErrResp> {
+    let root = allowed_vault_pinned(host, bank)?;
+    let reg_codex = registered_codex_pinned(host);
 
     if bank == VAULT_BANK && path.starts_with("Codex/") {
-        let Some(codex_root) = reg_codex else {
+        let Some(codex_pinned) = reg_codex else {
             return Err(ErrResp(StatusCode::FORBIDDEN, "No Codex vault is active.".into()));
         };
         if let Some((_, inner)) =
-            markdown_browser::safe_memory_codex_path(&root, Some(&codex_root), path)
+            markdown_browser::safe_memory_codex_path_pinned(&root, Some(&codex_pinned), path)
         {
-            return Ok((CODEX_BANK.to_string(), codex_root, inner, None));
+            return Ok((CODEX_BANK.to_string(), codex_pinned, inner, None));
         }
         // Check if the memory vault's Codex link itself is valid (then inner may just be missing vs escaped).
-        if let Some(canon_codex) = markdown_browser::verified_codex_link_target(&root, &codex_root)
+        if markdown_browser::verified_codex_link_target_pinned(&root, &codex_pinned).is_some()
             && let Some(inner) = path.strip_prefix("Codex/")
         {
             if !markdown_browser::is_safe_rel_syntax(inner) {
                 return Err(ErrResp(StatusCode::FORBIDDEN, "Invalid path.".into()));
             }
-            return Ok((CODEX_BANK.to_string(), canon_codex, inner.to_string(), None));
+            return Ok((CODEX_BANK.to_string(), codex_pinned, inner.to_string(), None));
         }
         return Err(ErrResp(
             StatusCode::FORBIDDEN,
@@ -204,13 +210,11 @@ async fn list_vaults_home(State(host): Host) -> Result<Json<Value>, ErrResp> {
     let vaults = off_thread(move || {
         let mut out = Vec::new();
         for (bank, label) in [(CODEX_BANK, "Codex"), (VAULT_BANK, "Memory")] {
-            if let Ok(Some(root)) = host.memory_index.bank_root(bank)
-                && root.is_dir()
-            {
+            if let Ok(Some(pinned)) = host.verified_vault_pinned(bank) {
                 out.push(json!({
                     "bank": bank,
                     "name": label,
-                    "path": root.to_string_lossy(),
+                    "path": pinned.canonical_path.to_string_lossy(),
                 }));
             }
         }
@@ -225,9 +229,7 @@ async fn list_vaults_remote(State(host): Host) -> Result<Json<Value>, ErrResp> {
     let vaults = off_thread(move || {
         let mut out = Vec::new();
         for (bank, label) in [(CODEX_BANK, "Codex"), (VAULT_BANK, "Memory")] {
-            if let Ok(Some(root)) = host.memory_index.bank_root(bank)
-                && root.is_dir()
-            {
+            if let Ok(Some(_)) = host.verified_vault_pinned(bank) {
                 out.push(json!({
                     "bank": bank,
                     "name": label,
@@ -247,8 +249,8 @@ struct BankQuery {
 
 async fn notes_tree(State(host): Host, Query(q): Query<BankQuery>) -> Result<Json<Value>, ErrResp> {
     let bank = q.bank;
-    let root = allowed_vault_root(&host, &bank)?;
-    let entries = off_thread(move || markdown_browser::tree(&root)).await??;
+    let pinned = allowed_vault_pinned(&host, &bank)?;
+    let entries = off_thread(move || markdown_browser::tree_pinned(&pinned)).await??;
     Ok(Json(json!({ "bank": bank, "entries": entries })))
 }
 
@@ -259,11 +261,11 @@ struct NoteQuery {
 }
 
 async fn notes_note(State(host): Host, Query(q): Query<NoteQuery>) -> Result<Json<Value>, ErrResp> {
-    let (effective_bank, root, effective_path, linked_codex) =
+    let (effective_bank, pinned_root, effective_path, linked_codex) =
         resolve_bank_target(&host, &q.bank, &q.path)?;
     let path_for_read = effective_path.clone();
     let note = off_thread(move || {
-        markdown_browser::note_with_codex(&root, &path_for_read, linked_codex.as_deref())
+        markdown_browser::note_pinned(&pinned_root, &path_for_read, linked_codex.as_ref())
     })
     .await??;
     Ok(Json(json!({
@@ -278,10 +280,10 @@ async fn notes_note(State(host): Host, Query(q): Query<NoteQuery>) -> Result<Jso
 }
 
 async fn notes_file(State(host): Host, Query(q): Query<NoteQuery>) -> Result<Response, ErrResp> {
-    let (_effective_bank, root, effective_path, _linked_codex) =
+    let (_effective_bank, pinned_root, effective_path, _linked_codex) =
         resolve_bank_target(&host, &q.bank, &q.path)?;
     let (bytes, media_type) =
-        off_thread(move || markdown_browser::file(&root, &effective_path)).await??;
+        off_thread(move || markdown_browser::file_pinned(&pinned_root, &effective_path)).await??;
     Ok((
         [
             (header::CONTENT_TYPE, media_type),
@@ -303,7 +305,7 @@ async fn open_vault_folder(
     State(host): Host,
     Json(body): Json<OpenFolderBody>,
 ) -> Result<Json<Value>, ErrResp> {
-    let root = allowed_vault_root(&host, &body.bank)?;
-    open_dir_in_file_manager(&root)?;
-    Ok(Json(json!({ "ok": true, "bank": body.bank, "path": root.to_string_lossy() })))
+    let pinned = allowed_vault_pinned(&host, &body.bank)?;
+    open_dir_in_file_manager(&pinned.canonical_path)?;
+    Ok(Json(json!({ "ok": true, "bank": body.bank, "path": pinned.canonical_path.to_string_lossy() })))
 }

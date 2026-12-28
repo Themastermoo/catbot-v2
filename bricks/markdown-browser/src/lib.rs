@@ -72,12 +72,129 @@ pub fn is_safe_rel_syntax(rel: &str) -> bool {
     count > 0
 }
 
+/// Pinned identity of a registered vault root directory (`M2`, `M3`).
+///
+/// Recorded when a vault is registered and re-checked before every read so replacing the
+/// registered directory with a symlink or a different directory is refused immediately.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedRoot {
+    pub original_path: PathBuf,
+    pub canonical_path: PathBuf,
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        meta.file_type().is_symlink()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+impl PinnedRoot {
+    /// Captures the identity of an existing real (non-symlink/non-reparse) directory.
+    pub fn capture(root: &Path) -> Result<Self, BrowseError> {
+        let meta = root
+            .symlink_metadata()
+            .map_err(|_| BrowseError::NotFound(root.display().to_string()))?;
+        if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+            return Err(BrowseError::Refused(format!(
+                "vault root is a symlink or not a directory: {}",
+                root.display()
+            )));
+        }
+        let canon = root
+            .canonicalize()
+            .map_err(|_| BrowseError::NotFound(root.display().to_string()))?;
+        let canon_meta = canon
+            .symlink_metadata()
+            .map_err(|_| BrowseError::NotFound(canon.display().to_string()))?;
+        if is_symlink_or_reparse(&canon_meta) || !canon_meta.is_dir() {
+            return Err(BrowseError::Refused(format!(
+                "vault root canonical target is not a real directory: {}",
+                canon.display()
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.dev() != canon_meta.dev() || meta.ino() != canon_meta.ino() {
+                return Err(BrowseError::Refused(format!(
+                    "vault root identity mismatch at {}",
+                    root.display()
+                )));
+            }
+            Ok(Self {
+                original_path: root.to_path_buf(),
+                canonical_path: canon,
+                dev: meta.dev(),
+                ino: meta.ino(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {
+                original_path: root.to_path_buf(),
+                canonical_path: canon,
+            })
+        }
+    }
+
+    /// Re-verifies that the vault root is still the exact same non-symlink directory (`M2`, `M3`).
+    pub fn verify(&self) -> Result<&Path, BrowseError> {
+        let meta = self
+            .original_path
+            .symlink_metadata()
+            .map_err(|_| BrowseError::Refused("vault root is no longer available".into()))?;
+        if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+            return Err(BrowseError::Refused(
+                "vault root was replaced by a symlink or non-directory".into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.dev() != self.dev || meta.ino() != self.ino {
+                return Err(BrowseError::Refused(
+                    "vault root identity changed since registration".into(),
+                ));
+            }
+        }
+        let canon = self
+            .original_path
+            .canonicalize()
+            .map_err(|_| BrowseError::Refused("vault root could not be resolved".into()))?;
+        if canon != self.canonical_path {
+            return Err(BrowseError::Refused(
+                "vault root canonical path changed since registration".into(),
+            ));
+        }
+        Ok(&self.canonical_path)
+    }
+}
+
 /// The single path-safety check used by every function in this brick (`REQ-MDB-019`, `M2`).
 ///
-/// Strictly requires the canonicalized target to stay inside `root`. Refuses `..`, absolute paths,
-/// backslashes, and ANY symlink/junction leading outside `root`.
+/// Strictly requires the canonicalized target to stay inside `root` and refuses a symlinked `root`,
+/// `..`, absolute paths, backslashes, and ANY symlink/junction leading outside `root`.
 pub fn safe_path(root: &Path, rel: &str) -> Option<PathBuf> {
     if !is_safe_rel_syntax(rel) {
+        return None;
+    }
+    let root_meta = root.symlink_metadata().ok()?;
+    if is_symlink_or_reparse(&root_meta) || !root_meta.is_dir() {
         return None;
     }
     let canon_root = root.canonicalize().ok()?;
@@ -88,14 +205,21 @@ pub fn safe_path(root: &Path, rel: &str) -> Option<PathBuf> {
 /// Verifies that `<memory_root>/Codex` resolves to the exact registered `codex_root` directory,
 /// returning `codex_root`'s canonical path (`M2`).
 pub fn verified_codex_link_target(memory_root: &Path, registered_codex: &Path) -> Option<PathBuf> {
-    let canon_mem = memory_root.canonicalize().ok()?;
-    let canon_codex = registered_codex.canonicalize().ok()?;
-    if !canon_codex.is_dir() {
-        return None;
-    }
+    let mem_pinned = PinnedRoot::capture(memory_root).ok()?;
+    let codex_pinned = PinnedRoot::capture(registered_codex).ok()?;
+    verified_codex_link_target_pinned(&mem_pinned, &codex_pinned)
+}
+
+/// Pinned-root variant of [`verified_codex_link_target`] (`M2`).
+pub fn verified_codex_link_target_pinned(
+    memory_root: &PinnedRoot,
+    registered_codex: &PinnedRoot,
+) -> Option<PathBuf> {
+    let canon_mem = memory_root.verify().ok()?;
+    let canon_codex = registered_codex.verify().ok()?;
     let link = canon_mem.join(CODEX_LINK);
     let canon_link = link.canonicalize().ok()?;
-    (canon_link == canon_codex).then_some(canon_codex)
+    (canon_link == canon_codex).then(|| canon_codex.to_path_buf())
 }
 
 /// Explicit, bank-aware resolution for `Codex/<inner>` from the memory vault (`M2`, `REQ-MDB-010`).
@@ -109,6 +233,19 @@ pub fn safe_memory_codex_path(
     let reg = registered_codex?;
     let inner = rel.strip_prefix("Codex/")?;
     let canon_codex = verified_codex_link_target(memory_root, reg)?;
+    let target = safe_path(&canon_codex, inner)?;
+    Some((target, inner.to_string()))
+}
+
+/// Pinned-root variant of [`safe_memory_codex_path`] (`M2`).
+pub fn safe_memory_codex_path_pinned(
+    memory_root: &PinnedRoot,
+    registered_codex: Option<&PinnedRoot>,
+    rel: &str,
+) -> Option<(PathBuf, String)> {
+    let reg = registered_codex?;
+    let inner = rel.strip_prefix("Codex/")?;
+    let canon_codex = verified_codex_link_target_pinned(memory_root, reg)?;
     let target = safe_path(&canon_codex, inner)?;
     Some((target, inner.to_string()))
 }
@@ -160,34 +297,103 @@ pub fn image_media_type(path: &str) -> Option<&'static str> {
     }
 }
 
-/// Opens `path`, verifies it is a regular file within `max_bytes` using the opened descriptor's
-/// metadata (closing the check-then-open race), and performs a bounded read (`M2`, `S6`).
-fn read_bounded_regular_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, BrowseError> {
-    let f = std::fs::File::open(path)?;
-    let meta = f.metadata()?;
-    if !meta.is_file() {
-        return Err(BrowseError::Refused(format!("not a regular file: '{label}'")));
-    }
-    if meta.len() > max_bytes {
+/// Bounded reader that refuses oversized `declared_len` BEFORE issuing any `read()` call and
+/// caps total bytes read to `max_bytes + 1` even if the file grows while open (`S6`).
+pub fn read_bounded_from_reader<R: Read>(
+    reader: R,
+    declared_len: u64,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, BrowseError> {
+    if declared_len > max_bytes {
         return Err(BrowseError::Refused(format!("file exceeds size limit: '{label}'")));
     }
-    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
-    f.take(max_bytes + 1).read_to_end(&mut buf)?;
+    let mut buf = Vec::with_capacity(declared_len.min(max_bytes) as usize);
+    reader.take(max_bytes + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > max_bytes {
         return Err(BrowseError::Refused(format!("file exceeds size limit: '{label}'")));
     }
     Ok(buf)
 }
 
+/// Opens `path`, verifies the opened handle is a regular file contained inside `pinned_root`
+/// (re-verifying `pinned_root` identity before and after open, and verifying the opened descriptor's
+/// kernel-resolved path on Linux via `/proc/self/fd/<fd>`), checks `fstat` size before reading,
+/// and performs a bounded read (`M2`, `M3`, `S6`).
+fn read_bounded_regular_file_under(
+    pinned_root: &PinnedRoot,
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, BrowseError> {
+    let canon_root = pinned_root.verify()?;
+    let f = std::fs::File::open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(BrowseError::Refused(format!("not a regular file: '{label}'")));
+    }
+    // Enforce containment on the OPENED file handle, not metadata alone (`M2`).
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd_link = format!("/proc/self/fd/{}", f.as_raw_fd());
+        let opened_real = std::fs::read_link(&fd_link).map_err(|_| {
+            BrowseError::Refused(format!("could not verify opened handle path: '{label}'"))
+        })?;
+        if !opened_real.starts_with(canon_root) {
+            return Err(BrowseError::Refused(format!(
+                "opened file escaped pinned vault root: '{label}'"
+            )));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let check_canon = path
+            .canonicalize()
+            .map_err(|_| BrowseError::Refused(format!("path disappeared during open: '{label}'")))?;
+        if !check_canon.starts_with(canon_root) {
+            return Err(BrowseError::Refused(format!(
+                "opened file escaped pinned vault root: '{label}'"
+            )));
+        }
+        let path_meta = std::fs::metadata(&check_canon)?;
+        if path_meta.dev() != meta.dev() || path_meta.ino() != meta.ino() {
+            return Err(BrowseError::Refused(format!(
+                "opened file changed during open: '{label}'"
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let check_canon = path
+            .canonicalize()
+            .map_err(|_| BrowseError::Refused(format!("path disappeared during open: '{label}'")))?;
+        if !check_canon.starts_with(canon_root) {
+            return Err(BrowseError::Refused(format!(
+                "opened file escaped pinned vault root: '{label}'"
+            )));
+        }
+    }
+    // Re-verify the pinned root after opening to catch concurrent root replacement (`M2`, `M3`).
+    pinned_root.verify()?;
+    read_bounded_from_reader(f, meta.len(), max_bytes, label)
+}
+
 /// Lists every non-hidden folder and `.md` note in `root`.
 /// Folders come first, then notes, each sorted by name (`REQ-MDB-003`).
 /// Skips hidden entries (`.obsidian`, `.git`, `.trash`, etc.) and symlinks.
 pub fn tree(root: &Path) -> Result<Vec<Entry>, BrowseError> {
-    if !root.is_dir() {
-        return Err(BrowseError::NotFound(root.display().to_string()));
-    }
+    let pinned = PinnedRoot::capture(root)?;
+    tree_pinned(&pinned)
+}
+
+/// Pinned-root variant of [`tree`] (`M2`, `M3`).
+pub fn tree_pinned(pinned_root: &PinnedRoot) -> Result<Vec<Entry>, BrowseError> {
+    let canon = pinned_root.verify()?;
     let mut out = Vec::new();
-    walk_tree(root, root, "", &mut out)?;
+    walk_tree(canon, canon, "", &mut out)?;
+    pinned_root.verify()?;
     Ok(out)
 }
 
@@ -533,6 +739,18 @@ pub fn note_with_codex(
     rel: &str,
     registered_codex: Option<&Path>,
 ) -> Result<Note, BrowseError> {
+    let pinned = PinnedRoot::capture(root)?;
+    let pinned_codex = registered_codex.and_then(|c| PinnedRoot::capture(c).ok());
+    note_pinned(&pinned, rel, pinned_codex.as_ref())
+}
+
+/// Pinned-root variant of [`note_with_codex`] (`M2`, `M3`).
+pub fn note_pinned(
+    pinned_root: &PinnedRoot,
+    rel: &str,
+    registered_codex: Option<&PinnedRoot>,
+) -> Result<Note, BrowseError> {
+    let root = pinned_root.verify()?;
     if !is_safe_rel_syntax(rel) || !is_markdown_name(rel) {
         return Err(BrowseError::Refused(format!("invalid note path '{rel}'")));
     }
@@ -546,14 +764,15 @@ pub fn note_with_codex(
             "resolved target is not a markdown note: '{rel}'"
         )));
     }
-    let bytes = read_bounded_regular_file(&canon_file, MAX_NOTE_BYTES, rel)?;
+    let bytes = read_bounded_regular_file_under(pinned_root, &canon_file, MAX_NOTE_BYTES, rel)?;
     let raw = String::from_utf8_lossy(&bytes).into_owned();
     let (properties, text) = split_frontmatter(&raw);
 
     let index = VaultFiles::scan(root)?;
     let canon_rel = index.lookup_path(rel).unwrap_or_else(|| rel.to_string());
 
-    let verified_codex = registered_codex.and_then(|reg| verified_codex_link_target(root, reg));
+    let verified_codex =
+        registered_codex.and_then(|reg| verified_codex_link_target_pinned(pinned_root, reg));
 
     // Extract outgoing links and embedded images from the note body.
     let extracted = extract_links_and_images(&text);
@@ -599,7 +818,9 @@ pub fn note_with_codex(
         let Some(other_path) = safe_path(root, other_rel) else {
             continue;
         };
-        let Ok(other_bytes) = read_bounded_regular_file(&other_path, MAX_NOTE_BYTES, other_rel) else {
+        let Ok(other_bytes) =
+            read_bounded_regular_file_under(pinned_root, &other_path, MAX_NOTE_BYTES, other_rel)
+        else {
             continue;
         };
         let content = String::from_utf8_lossy(&other_bytes);
@@ -649,8 +870,15 @@ fn resolve_with_index(
 
 /// Reads an in-vault picture file (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg` only).
 /// Enforces the picture allowlist on BOTH the requested path and the resolved canonical target,
-/// and opens + validates metadata before performing a bounded read (`M2`, `S6`, `REQ-MDB-011`, `019`).
+/// verifies opened-handle containment under the pinned root, and performs a bounded read (`M2`, `S6`).
 pub fn file(root: &Path, rel: &str) -> Result<(Vec<u8>, &'static str), BrowseError> {
+    let pinned = PinnedRoot::capture(root)?;
+    file_pinned(&pinned, rel)
+}
+
+/// Pinned-root variant of [`file`] (`M2`, `M3`).
+pub fn file_pinned(pinned_root: &PinnedRoot, rel: &str) -> Result<(Vec<u8>, &'static str), BrowseError> {
+    let root = pinned_root.verify()?;
     if !is_safe_rel_syntax(rel) {
         return Err(BrowseError::Refused(format!("invalid file path '{rel}'")));
     }
@@ -663,7 +891,7 @@ pub fn file(root: &Path, rel: &str) -> Result<(Vec<u8>, &'static str), BrowseErr
         .ok_or_else(|| BrowseError::Refused(format!("invalid file target: '{rel}'")))?;
     let media_type = image_media_type(target_name)
         .ok_or_else(|| BrowseError::Refused(format!("resolved file type not allowed: '{rel}'")))?;
-    let bytes = read_bounded_regular_file(&canon, MAX_IMAGE_BYTES, rel)?;
+    let bytes = read_bounded_regular_file_under(pinned_root, &canon, MAX_IMAGE_BYTES, rel)?;
     Ok((bytes, media_type))
 }
 
@@ -1071,9 +1299,62 @@ mod tests {
         assert_eq!(bytes, b"\x89PNG\r\n\x1a\n");
     }
 
-    /// S6 regression: oversized notes in the vault are skipped without unbounded reads and rejected if opened directly.
+    /// S6 strengthened regression: verifies oversized files are rejected BEFORE reading any bytes
+    /// (counting reader observes 0 reads), and growing readers stop at `max_bytes + 1`.
     #[test]
     fn s6_bounded_read_rejects_oversized_note_and_skips_in_backlinks() {
+        struct CountingReader {
+            remaining: usize,
+            reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            bytes_read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl std::io::Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let n = buf.len().min(self.remaining);
+                for b in &mut buf[..n] {
+                    *b = b'a';
+                }
+                self.remaining -= n;
+                self.bytes_read.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                Ok(n)
+            }
+        }
+
+        // 1. Metadata exceeds limit -> 0 read() calls, 0 bytes read!
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r = CountingReader {
+            remaining: (MAX_NOTE_BYTES as usize) * 10,
+            reads: reads.clone(),
+            bytes_read: bytes.clone(),
+        };
+        assert!(matches!(
+            read_bounded_from_reader(r, MAX_NOTE_BYTES + 1, MAX_NOTE_BYTES, "huge.md"),
+            Err(BrowseError::Refused(_))
+        ));
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0, "must not read oversized file");
+        assert_eq!(bytes.load(std::sync::atomic::Ordering::SeqCst), 0, "must read 0 bytes");
+
+        // 2. Metadata under limit, file grows while reading -> stops at max_bytes + 1 (not 10x!).
+        let reads2 = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bytes2 = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r2 = CountingReader {
+            remaining: 100_000,
+            reads: reads2.clone(),
+            bytes_read: bytes2.clone(),
+        };
+        assert!(matches!(
+            read_bounded_from_reader(r2, 100, 1024, "growing.md"),
+            Err(BrowseError::Refused(_))
+        ));
+        assert!(
+            bytes2.load(std::sync::atomic::Ordering::SeqCst) <= 1025,
+            "bounded read must stop at max_bytes + 1, read {}",
+            bytes2.load(std::sync::atomic::Ordering::SeqCst)
+        );
+
+        // 3. On-disk sparse oversized note is refused and skipped in backlinks.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::write(root.join("Target.md"), "# Target\n").unwrap();
@@ -1084,6 +1365,36 @@ mod tests {
         assert!(matches!(note(root, "Huge.md"), Err(BrowseError::Refused(_))));
         let target = note(root, "Target.md").unwrap();
         assert!(target.backlinks.is_empty());
+    }
+
+    /// M2 Round-2 regression: PinnedRoot refuses a registered root that is later replaced by a
+    /// symlink OR by a new directory (different inode), and `read_bounded_regular_file_under`
+    /// enforces opened-handle containment.
+    #[cfg(unix)]
+    #[test]
+    fn m2_r2_pinned_root_refuses_swapped_root_symlink_and_different_inode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("VaultCodex");
+        let other = tmp.path().join("other_bot_ws");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(root.join("Ok.md"), "# Ok\n").unwrap();
+        std::fs::write(other.join("Secret.md"), "# Secret\n").unwrap();
+
+        let pinned = PinnedRoot::capture(&root).unwrap();
+        assert!(note_pinned(&pinned, "Ok.md", None).is_ok());
+
+        // Replace root with a symlink to `other` -> refused!
+        std::fs::remove_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&other, &root).unwrap();
+        assert!(matches!(note_pinned(&pinned, "Secret.md", None), Err(BrowseError::Refused(_))));
+        assert!(matches!(tree_pinned(&pinned), Err(BrowseError::Refused(_))));
+
+        // Replace symlink with a brand new real directory (new inode) -> still refused!
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Impostor.md"), "# Impostor\n").unwrap();
+        assert!(matches!(note_pinned(&pinned, "Impostor.md", None), Err(BrowseError::Refused(_))));
     }
 
     /// Spec section 7 row 22 (`REQ-MDB-021`): tree < 1s and note with backlinks < 500ms on 1,000 notes.

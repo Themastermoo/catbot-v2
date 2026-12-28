@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use chat_hub::{BotProfile, BotTeam, SqliteChatHub};
+use markdown_browser::PinnedRoot;
 use memory_index::map::{Depth, map_section};
 use memory_index::vault::{self, NoteOwner};
 use memory_index::{CODEX_BANK, MemoryAccess, MemoryReaders};
@@ -13,9 +14,42 @@ use project_port::ProjectRecord;
 use turn_port::ToolContext;
 use workspace_tools::{BotFolders, Folders};
 
+use crate::assembly::validate_codex_root_with_starter;
+
 /// Folders in Catbot's own home that a bot may meet. The rest (keys, the database) is hidden even
 /// from a bot whose folder holds all of it.
 const NOT_SECRET: &[&str] = &["bots", "memory", "assets", "pages", "VaultCodex"];
+
+/// Pinned Codex root handed to [`BotAccess`] and re-verified on every access (`M2`, `M3`).
+#[derive(Debug, Clone)]
+pub struct PinnedCodex {
+    pub pinned: PinnedRoot,
+    pub is_own_starter: bool,
+    pub starter_id: Option<String>,
+    pub home_dir: PathBuf,
+    pub memory_vault: Option<PathBuf>,
+    pub user_home: Option<PathBuf>,
+}
+
+impl PinnedCodex {
+    /// Re-verifies that the registered Codex root is still the exact same non-symlink directory
+    /// (canonical path + Unix device/inode) AND still passes [`validate_codex_root_with_starter`].
+    pub fn verify(&self) -> Result<PathBuf, String> {
+        let canon = self
+            .pinned
+            .verify()
+            .map_err(|e| format!("Codex root failed identity check: {e}"))?;
+        validate_codex_root_with_starter(
+            &self.pinned.original_path,
+            &self.home_dir,
+            self.memory_vault.as_deref(),
+            self.user_home.as_deref(),
+            self.is_own_starter,
+            self.starter_id.as_deref(),
+        )?;
+        Ok(canon.to_path_buf())
+    }
+}
 
 pub struct BotAccess {
     pub hub: Arc<SqliteChatHub>,
@@ -23,7 +57,7 @@ pub struct BotAccess {
     pub home: PathBuf,
     /// Catbot's own address, as a command would name it.
     pub own_door: String,
-    pub codex: RwLock<Option<PathBuf>>,
+    pub codex: RwLock<Option<PinnedCodex>>,
     pub vault: Option<PathBuf>,
 }
 
@@ -32,11 +66,24 @@ fn owner(bot: &BotProfile) -> NoteOwner {
 }
 
 impl BotAccess {
+    /// Returns the verified canonical Codex path, or `None` if no Codex is active or the
+    /// registered Codex root was replaced/tampered with (`M2`, `M3`).
     pub fn codex_path(&self) -> Option<PathBuf> {
-        self.codex.read().unwrap().clone()
+        let guard = self.codex.read().unwrap();
+        let entry = guard.as_ref()?;
+        match entry.verify() {
+            Ok(p) => Some(p),
+            Err(err) => {
+                eprintln!(
+                    "catbot: refusing Codex access at {}: {err}",
+                    entry.pinned.original_path.display()
+                );
+                None
+            }
+        }
     }
 
-    pub fn set_codex(&self, next: Option<PathBuf>) {
+    pub fn set_codex(&self, next: Option<PinnedCodex>) {
         *self.codex.write().unwrap() = next;
     }
 
@@ -77,8 +124,13 @@ impl BotAccess {
         self.home.join("assets").join(asset_id.to_string())
     }
 
-    /// Builds the `Folders` snapshot for a bot turn. A running turn keeps the snapshot it started
-    /// with; the next turn calls `folders_of` again and sees any updated Codex folder (`REQ-CXS-042`, `M4`).
+    /// Resolves the allowed [`Folders`] for a bot (`REQ-CXS-042`, `M4(d)`).
+    ///
+    /// - Catbot's built-in `WorkspaceToolProvider` calls `BotFolders::folders` on every tool call,
+    ///   so tool calls after a Codex switch immediately see the new Codex root and stop seeing the
+    ///   old one.
+    /// - External account engines call [`engine_folders`] once when a turn starts, so an
+    ///   already-launched external process keeps its launch folders until the next turn.
     pub fn folders_of(&self, bot: &BotProfile, ctx: &ToolContext) -> Folders {
         let mut roots = vec![ctx.workspace_dir.clone()];
         roots.extend(self.vault().map(Path::to_path_buf));
@@ -214,7 +266,7 @@ impl MemoryReaders for BotAccess {
     fn access(&self, bot_id: &str) -> Option<MemoryAccess> {
         let bot = self.hub.get_bot(bot_id).ok()?;
         let mut denied: Vec<String> = self.projects_of(&bot).1.iter().map(|p| format!("project:{}", p.project_id)).collect();
-        if !bot.codex_access {
+        if !bot.codex_access || self.codex_path().is_none() {
             denied.push(CODEX_BANK.into());
         }
         let team_notes: Vec<String> = self.team_of(&bot).into_iter().map(|t| t.name).collect();

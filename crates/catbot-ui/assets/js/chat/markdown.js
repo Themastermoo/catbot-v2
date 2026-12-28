@@ -230,7 +230,7 @@ function vaultPicture(source, name) {
     img.src = source;
   } else if (source && typeof source.then === "function") {
     source
-      .then((url) => { img.src = url; })
+      .then((url) => { if (url) img.src = url; })
       .catch(() => img.replaceWith(h("span", { class: "md-no-picture" }, `Picture "${name || "picture"}" cannot be shown.`)));
   }
   img.onerror = () => img.replaceWith(h("span", { class: "md-no-picture" }, `Picture "${name || "picture"}" cannot be shown.`));

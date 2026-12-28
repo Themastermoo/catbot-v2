@@ -139,12 +139,119 @@ pub enum MemoryError {
     Io(String),
 }
 
+/// Pinned identity of a registered memory bank root (`M2`, `M3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankRootIdentity {
+    pub original_path: PathBuf,
+    pub canonical_path: PathBuf,
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        meta.file_type().is_symlink()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+impl BankRootIdentity {
+    pub fn capture(root: &Path) -> Result<Self, MemoryError> {
+        let meta = root
+            .symlink_metadata()
+            .map_err(|e| MemoryError::Io(format!("cannot stat bank root {}: {e}", root.display())))?;
+        if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+            return Err(MemoryError::Io(format!(
+                "refusing symlink or non-directory bank root: {}",
+                root.display()
+            )));
+        }
+        let canon = root
+            .canonicalize()
+            .map_err(|e| MemoryError::Io(format!("cannot resolve bank root {}: {e}", root.display())))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let cmeta = canon
+                .symlink_metadata()
+                .map_err(|e| MemoryError::Io(format!("cannot stat canonical root: {e}")))?;
+            if is_symlink_or_reparse(&cmeta) || !cmeta.is_dir() || cmeta.dev() != meta.dev() || cmeta.ino() != meta.ino() {
+                return Err(MemoryError::Io(format!(
+                    "bank root identity mismatch at {}",
+                    root.display()
+                )));
+            }
+            Ok(Self {
+                original_path: root.to_path_buf(),
+                canonical_path: canon,
+                dev: meta.dev(),
+                ino: meta.ino(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {
+                original_path: root.to_path_buf(),
+                canonical_path: canon,
+            })
+        }
+    }
+
+    pub fn verify(&self) -> Result<&Path, MemoryError> {
+        let meta = self
+            .original_path
+            .symlink_metadata()
+            .map_err(|e| MemoryError::Io(format!("bank root unavailable: {e}")))?;
+        if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+            return Err(MemoryError::Io(format!(
+                "bank root was replaced by a symlink or non-directory: {}",
+                self.original_path.display()
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.dev() != self.dev || meta.ino() != self.ino {
+                return Err(MemoryError::Io(format!(
+                    "bank root identity changed since registration: {}",
+                    self.original_path.display()
+                )));
+            }
+        }
+        let canon = self
+            .original_path
+            .canonicalize()
+            .map_err(|e| MemoryError::Io(format!("bank root cannot be resolved: {e}")))?;
+        if canon != self.canonical_path {
+            return Err(MemoryError::Io(format!(
+                "bank root canonical path changed: {}",
+                self.original_path.display()
+            )));
+        }
+        Ok(&self.canonical_path)
+    }
+}
+
 /// Pure-Rust SQLite FTS5 Markdown indexer with bank-level ACL filtering.
 pub struct SqliteMemoryIndex {
     ledger: Arc<Mutex<SqlLedger>>,
     /// Per-bank generation bumped on every root change or unregistration so stale refreshes
     /// cannot commit old notes after a Codex switch (`M4`).
     generations: Mutex<HashMap<String, u64>>,
+    /// Pinned identity of each registered bank root, re-verified on scan and note read (`M2`, `M3`).
+    pinned_roots: Mutex<HashMap<String, BankRootIdentity>>,
 }
 
 impl SqliteMemoryIndex {
@@ -153,7 +260,17 @@ impl SqliteMemoryIndex {
         Ok(Self {
             ledger,
             generations: Mutex::new(HashMap::new()),
+            pinned_roots: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Re-verifies the pinned root identity of `bank_id`, if registered in this process (`M2`, `M3`).
+    pub fn verify_bank_root(&self, bank_id: &str) -> Result<Option<PathBuf>, MemoryError> {
+        let pinned = self.pinned_roots.lock().unwrap().get(bank_id).cloned();
+        match pinned {
+            Some(id) => Ok(Some(id.verify()?.to_path_buf())),
+            None => Ok(None),
+        }
     }
 
     fn generation(&self, bank_id: &str) -> u64 {
@@ -177,6 +294,11 @@ impl SqliteMemoryIndex {
             BankScope::PrivateBot(b) => ("bot", Some(b.as_str())),
             BankScope::SharedTeam(t) => ("team", Some(t.as_str())),
             BankScope::GlobalReadOnly => ("global", None),
+        };
+        let pinned = if root_path.symlink_metadata().is_ok() {
+            Some(BankRootIdentity::capture(root_path)?)
+        } else {
+            None
         };
         let root_str = root_path.to_string_lossy().to_string();
         let mut guard = self.ledger.lock().unwrap();
@@ -210,6 +332,17 @@ impl SqliteMemoryIndex {
         )?;
         tx.commit()?;
         drop(guard);
+        {
+            let mut pins = self.pinned_roots.lock().unwrap();
+            match pinned {
+                Some(id) => {
+                    pins.insert(bank_id.to_string(), id);
+                }
+                None => {
+                    pins.remove(bank_id);
+                }
+            }
+        }
         if root_changed {
             self.bump_generation(bank_id);
         }
@@ -225,6 +358,7 @@ impl SqliteMemoryIndex {
         tx.execute("DELETE FROM memory_banks WHERE bank_id = ?1", params![bank_id])?;
         tx.commit()?;
         drop(guard);
+        self.pinned_roots.lock().unwrap().remove(bank_id);
         self.bump_generation(bank_id);
         Ok(())
     }
@@ -286,6 +420,26 @@ impl SqliteMemoryIndex {
         expected_gen: u64,
         expected_root: &str,
     ) -> Result<Refreshed, MemoryError> {
+        if self.generation(bank_id) != expected_gen {
+            return Ok(Refreshed::default());
+        }
+        // Re-verify pinned root identity before scanning so a swapped symlink/dir is never indexed (`M2`, `M3`).
+        if let Some(pinned_canon) = self.verify_bank_root(bank_id)? {
+            let meta = root_path
+                .symlink_metadata()
+                .map_err(|e| MemoryError::Io(e.to_string()))?;
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(MemoryError::Io(format!(
+                    "bank '{bank_id}' root is now a symlink or non-directory"
+                )));
+            }
+            let canon = root_path.canonicalize().map_err(|e| MemoryError::Io(e.to_string()))?;
+            if canon != pinned_canon {
+                return Err(MemoryError::Io(format!(
+                    "bank '{bank_id}' root no longer matches pinned identity"
+                )));
+            }
+        }
         std::fs::read_dir(root_path).map_err(|e| MemoryError::Io(e.to_string()))?;
         let mut known: HashMap<String, (i64, i64)> = {
             let guard = self.ledger.lock().unwrap();
@@ -406,13 +560,31 @@ impl SqliteMemoryIndex {
 
     /// Searches the banks the bot may read, without other bots' own notes.
     pub fn search(&self, access: &MemoryAccess, query: &str, limit: usize) -> Result<Vec<MemoryHit>, MemoryError> {
+        self.search_in_banks(access, query, limit, None)
+    }
+
+    /// Searches the banks the bot may read, optionally restricted to `only_banks` BEFORE the
+    /// result `limit` is applied (`S5`).
+    pub fn search_in_banks(
+        &self,
+        access: &MemoryAccess,
+        query: &str,
+        limit: usize,
+        only_banks: Option<&[String]>,
+    ) -> Result<Vec<MemoryHit>, MemoryError> {
         let safe_q = sanitize_fts_query(query);
         if safe_q.is_empty() {
             return Ok(Vec::new());
         }
         let guard = self.ledger.lock().unwrap();
         let conn = guard.connection();
-        let banks = permitted_banks(conn, access)?;
+        let mut banks = permitted_banks(conn, access)?;
+        if let Some(filter) = only_banks {
+            banks.retain(|b| filter.iter().any(|want| want == b));
+        }
+        if banks.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut stmt = conn.prepare(
             "SELECT bank_id, rel_path, title, summary, snippet(memory_fts, 4, '[', ']', '...', 14)
              FROM memory_fts
@@ -438,6 +610,8 @@ impl SqliteMemoryIndex {
 
     /// One note, from the disk as it is now. `access`: the bot that asks, or none for the person.
     pub fn read_note(&self, access: Option<&MemoryAccess>, bank_id: &str, rel_path: &str) -> Result<String, MemoryError> {
+        // Re-verify pinned root identity before reading (`M2`, `M3`).
+        let pinned_canon = self.verify_bank_root(bank_id).map_err(|_| MemoryError::NoNote)?;
         let root = {
             let guard = self.ledger.lock().unwrap();
             let conn = guard.connection();
@@ -454,8 +628,17 @@ impl SqliteMemoryIndex {
         if !plain || !rel_path.ends_with(".md") || rel_path.contains('\\') {
             return Err(MemoryError::NoNote);
         }
+        let root_meta = Path::new(&root).symlink_metadata().map_err(|_| MemoryError::NoNote)?;
+        if is_symlink_or_reparse(&root_meta) || !root_meta.is_dir() {
+            return Err(MemoryError::NoNote);
+        }
         // Links are followed only inside the bank's own folder.
         let root = Path::new(&root).canonicalize().map_err(|_| MemoryError::NoNote)?;
+        if let Some(ref want) = pinned_canon
+            && &root != want
+        {
+            return Err(MemoryError::NoNote);
+        }
         let file = root.join(relative).canonicalize().map_err(|_| MemoryError::NoNote)?;
         let meta = std::fs::metadata(&file).map_err(|_| MemoryError::NoNote)?;
         if !file.starts_with(&root) || !meta.is_file() || meta.len() > MOST_NOTE_BYTES {

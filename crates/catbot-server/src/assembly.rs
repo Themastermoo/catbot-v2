@@ -42,7 +42,7 @@ use voice_engine::{
     VoiceStore, WhisperSttAdapter,
 };
 
-use crate::bot_access::BotAccess;
+use crate::bot_access::{BotAccess, PinnedCodex};
 use crate::bot_tools::{OsTools, WorkTools};
 use crate::chat_link::{ChatLink, DeskLink, pictures_for_the_door};
 use crate::engine_link::EngineLink;
@@ -59,6 +59,8 @@ const BOARD_LAYOUT_SETTING_KEY: &str = "ui.board_layout_2d";
 const CHIEF_BOT_SETTING_KEY: &str = "ui.chief_bot_id";
 const CODEX_PATH_SETTING_KEY: &str = "codex.path";
 const CODEX_SOURCE_SETTING_KEY: &str = "codex.source";
+const CODEX_STARTER_ID_SETTING_KEY: &str = "codex.starter_id";
+const CODEX_MANAGED_LINK_SETTING_KEY: &str = "codex.managed_link_target";
 const CODEX_NOTICE_SETTING_KEY: &str = "codex.notice_key";
 const CODEX_PROBLEM_INBOX_KEY: &str = "codex:problem";
 
@@ -96,12 +98,41 @@ pub fn validate_codex_root(
     user_home: Option<&Path>,
     allow_starter: bool,
 ) -> Result<PathBuf, String> {
+    validate_codex_root_with_starter(candidate, home_dir, memory_vault, user_home, allow_starter, None)
+}
+
+/// Validates a candidate Codex root directory with optional ledger starter-id verification (`M1`, `M3`).
+pub fn validate_codex_root_with_starter(
+    candidate: &Path,
+    home_dir: &Path,
+    memory_vault: Option<&Path>,
+    user_home: Option<&Path>,
+    allow_starter: bool,
+    expected_starter_id: Option<&str>,
+) -> Result<PathBuf, String> {
     let raw = candidate.to_string_lossy();
     if raw.trim().is_empty() {
         return Err("Choose a folder path.".into());
     }
     if !candidate.is_absolute() {
         return Err("Choose a full folder path.".into());
+    }
+    let meta = candidate
+        .symlink_metadata()
+        .map_err(|e| format!("Could not inspect folder {}: {e}", candidate.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("Refusing symlink as Codex folder: {}", candidate.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(format!("Refusing reparse point as Codex folder: {}", candidate.display()));
+        }
+    }
+    if !meta.is_dir() {
+        return Err(format!("Not a folder: {}", candidate.display()));
     }
     let canon = candidate
         .canonicalize()
@@ -113,7 +144,11 @@ pub fn validate_codex_root(
     // Explicitly allow the verified owned starter folder `<home_dir>/VaultCodex`.
     if allow_starter {
         let expected = codex_starter::expected_own_dir(home_dir);
-        if codex_starter::is_owned_starter_dir(&expected)
+        let starter_owned = match expected_starter_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => codex_starter::is_owned_starter_dir_matching(&expected, id),
+            None => codex_starter::is_owned_starter_dir(&expected),
+        };
+        if starter_owned
             && expected.canonicalize().ok().as_deref() == Some(canon.as_path())
         {
             return Ok(canon);
@@ -193,12 +228,14 @@ pub fn validate_codex_root(
     Ok(canon)
 }
 
-/// Persists `codex.path`, `codex.source`, and optionally `codex.notice_key` in one atomic SQLite
-/// transaction (`M4`, `S2`).
+/// Persists `codex.path`, `codex.source`, and optionally `codex.starter_id`,
+/// `codex.managed_link_target`, and `codex.notice_key` in one atomic SQLite transaction (`M1`, `M4`, `S2`).
 fn persist_codex_settings_tx(
     ledger: &Mutex<SqlLedger>,
     path: &Path,
     source: CodexSource,
+    starter_id: Option<&str>,
+    managed_link_target: Option<&Path>,
     clear_notice: bool,
 ) -> Result<(), String> {
     let mut guard = ledger.lock().unwrap();
@@ -220,6 +257,23 @@ fn persist_codex_settings_tx(
         rusqlite::params![CODEX_SOURCE_SETTING_KEY, source.as_str(), now],
     )
     .map_err(|e| format!("Could not save Codex source: {e}"))?;
+    if let Some(sid) = starter_id.map(str::trim).filter(|s| !s.is_empty()) {
+        tx.execute(
+            "INSERT INTO ledger_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            rusqlite::params![CODEX_STARTER_ID_SETTING_KEY, sid, now],
+        )
+        .map_err(|e| format!("Could not save Codex starter id: {e}"))?;
+    }
+    if let Some(target) = managed_link_target {
+        let target_str = target.to_string_lossy().to_string();
+        tx.execute(
+            "INSERT INTO ledger_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            rusqlite::params![CODEX_MANAGED_LINK_SETTING_KEY, target_str, now],
+        )
+        .map_err(|e| format!("Could not save managed Codex link target: {e}"))?;
+    }
     if clear_notice {
         tx.execute(
             "INSERT INTO ledger_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
@@ -747,6 +801,12 @@ pub struct AssembledHost {
     pub layout: Mutex<WorkspaceLayout>,
     pub chief_bot_id: Arc<Mutex<Option<String>>>,
     pub codex_state: RwLock<CodexState>,
+    /// Pinned identity of the active Codex root (re-verified on every browser/bot read, `M2`/`M3`).
+    pinned_codex: RwLock<Option<PinnedCodex>>,
+    /// Pinned identity of the memory vault root (`M2`).
+    pinned_memory_vault: Option<markdown_browser::PinnedRoot>,
+    /// Last Codex target that Catbot itself linked in `<memory_vault>/Codex` (`M4(b)`).
+    managed_link_target: RwLock<Option<PathBuf>>,
     /// Serializes Codex switches so settings, bank, link, and bot-access stay consistent (`M4`).
     codex_lock: Mutex<()>,
 }
@@ -801,7 +861,7 @@ impl AssembledHost {
             .unwrap_or_else(|| config.home_dir.join("memory"));
         let user_home = current_user_home();
 
-        let saved_codex = {
+        let (saved_codex, saved_starter_id, saved_managed_link) = {
             let guard = ledger.lock().unwrap();
             let saved_path = guard
                 .get_setting(CODEX_PATH_SETTING_KEY)
@@ -813,12 +873,25 @@ impl AssembledHost {
                 .ok()
                 .flatten()
                 .and_then(|s| CodexSource::from_str_opt(&s));
-            saved_path
+            let starter_id = guard
+                .get_setting(CODEX_STARTER_ID_SETTING_KEY)
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty());
+            let managed_link = guard
+                .get_setting(CODEX_MANAGED_LINK_SETTING_KEY)
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let saved = saved_path
                 .zip(saved_source)
                 .map(|(p, source)| SavedCodex {
                     path: PathBuf::from(p),
                     source,
-                })
+                    starter_id: starter_id.clone(),
+                });
+            (saved, starter_id, managed_link)
         };
 
         let choice = match codex_starter.as_ref() {
@@ -837,10 +910,11 @@ impl AssembledHost {
 
         let mut codex_path: Option<PathBuf> = None;
         let mut codex_source = choice.source;
+        let mut codex_starter_id: Option<String> = saved_starter_id.clone();
         let mut codex_startup_log: Option<String> = None;
         let mut codex_problem: Option<(String, String, String)> = None;
         // Deferred until after `foundation.boot()?` succeeds (`S2`).
-        let mut pending_codex_save: Option<(PathBuf, CodexSource)> = None;
+        let mut pending_codex_save: Option<(PathBuf, CodexSource, Option<String>)> = None;
 
         match choice.source {
             CodexSource::Own => {
@@ -848,11 +922,16 @@ impl AssembledHost {
                 if let (Some(starter), Some(dir)) = (codex_starter.as_ref(), choice.path.as_ref())
                     && dir == &expected
                 {
-                    match starter.prepare(dir) {
-                        Ok(_) => {
+                    match starter.prepare_with_owner(dir, saved_starter_id.as_deref()) {
+                        Ok(rep) => {
+                            let effective_id = rep
+                                .owner_id
+                                .or_else(|| codex_starter::read_owner_marker(dir))
+                                .or_else(|| saved_starter_id.clone());
+                            codex_starter_id = effective_id.clone();
                             codex_path = Some(dir.clone());
-                            if saved_codex.is_none() {
-                                pending_codex_save = Some((dir.clone(), CodexSource::Own));
+                            if saved_codex.is_none() || saved_starter_id.is_none() || saved_starter_id != effective_id {
+                                pending_codex_save = Some((dir.clone(), CodexSource::Own, effective_id));
                             }
                         }
                         Err(err) => {
@@ -879,17 +958,18 @@ impl AssembledHost {
             }
             CodexSource::Found | CodexSource::Saved | CodexSource::Env => {
                 if let Some(dir) = choice.path {
-                    match validate_codex_root(
+                    match validate_codex_root_with_starter(
                         &dir,
                         &config.home_dir,
                         Some(&memory_vault_candidate),
                         user_home.as_deref(),
                         choice.source == CodexSource::Saved,
+                        saved_starter_id.as_deref(),
                     ) {
                         Ok(valid) => {
                             codex_path = Some(valid.clone());
                             if choice.source == CodexSource::Found && saved_codex.is_none() {
-                                pending_codex_save = Some((valid, CodexSource::Found));
+                                pending_codex_save = Some((valid, CodexSource::Found, None));
                             }
                         }
                         Err(reason) => {
@@ -951,24 +1031,56 @@ impl AssembledHost {
             eprintln!("catbot: could not clear Codex bank: {err}");
         }
         // The bots' memory vault: the person's, or one in Catbot's own folder.
+        let link_existed_before_prepare = memory_vault_candidate
+            .join(memory_index::vault::CODEX_LINK)
+            .symlink_metadata()
+            .is_ok();
         let memory_vault = memory_index::vault::prepare(&memory_vault_candidate, codex_path.as_deref())
             .is_ok()
             .then_some(memory_vault_candidate);
+        let mut active_managed_link: Option<PathBuf> = saved_managed_link.clone();
         if let Some(ref mem) = memory_vault {
+            // If `vault::prepare` just created a brand-new link, record that target as managed (`M4(b)`).
+            if !link_existed_before_prepare
+                && let Some(ref codex) = codex_path
+                && mem.join(memory_index::vault::CODEX_LINK).symlink_metadata().is_ok()
+            {
+                active_managed_link = Some(codex.clone());
+            }
+            let mut known_targets: Vec<PathBuf> = Vec::new();
+            if let Some(ref m) = active_managed_link {
+                known_targets.push(m.clone());
+            }
+            if let Some(ref s) = saved_codex {
+                known_targets.push(s.path.clone());
+            }
+            let known_refs: Vec<&Path> = known_targets.iter().map(PathBuf::as_path).collect();
             match codex_path.as_deref().filter(|p| p.is_dir()) {
                 Some(codex) => {
                     let current = mem.join(memory_index::vault::CODEX_LINK).canonicalize().ok();
                     let want = codex.canonicalize().ok();
-                    if current != want
-                        && let Err(err) = memory_index::vault::relink_codex(mem, Some(codex))
-                    {
-                        eprintln!("catbot: could not update memory vault Codex link: {err}");
+                    if current != want {
+                        match memory_index::vault::relink_codex_with_owner(mem, Some(codex), Some(&known_refs)) {
+                            Ok(true) => {
+                                active_managed_link = Some(codex.to_path_buf());
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                eprintln!("catbot: could not update memory vault Codex link: {err}");
+                            }
+                        }
                     }
                 }
                 None => {
-                    // When Codex is off or unavailable, remove any stale managed Codex symlink (`M4`).
-                    if let Err(err) = memory_index::vault::relink_codex(mem, None) {
-                        eprintln!("catbot: could not clear stale memory vault Codex link: {err}");
+                    // When Codex is off or unavailable, remove ONLY a managed Codex link Catbot
+                    // registered (never a real directory or unrelated user symlink, `M4(b)`).
+                    match memory_index::vault::relink_codex_with_owner(mem, None, Some(&known_refs)) {
+                        Ok(_) => {
+                            active_managed_link = None;
+                        }
+                        Err(err) => {
+                            eprintln!("catbot: preserving unmanaged memory vault Codex link: {err}");
+                        }
                     }
                 }
             }
@@ -980,6 +1092,19 @@ impl AssembledHost {
                 eprintln!("catbot: could not register memory vault bank at {}: {err}", mem.display());
             }
         }
+        let pinned_memory_vault = memory_vault
+            .as_deref()
+            .and_then(|m| markdown_browser::PinnedRoot::capture(m).ok());
+        let initial_pinned_codex = codex_path.as_ref().and_then(|p| {
+            markdown_browser::PinnedRoot::capture(p).ok().map(|pinned| PinnedCodex {
+                pinned,
+                is_own_starter: codex_source == CodexSource::Own,
+                starter_id: codex_starter_id.clone(),
+                home_dir: config.home_dir.clone(),
+                memory_vault: memory_vault.clone(),
+                user_home: user_home.clone(),
+            })
+        });
 
         // 3. Build GPU lease broker and dual-GPU local inference engine.
         let gpus = gpus_override.unwrap_or_else(discover_local_gpus);
@@ -1194,7 +1319,7 @@ impl AssembledHost {
             projects: project_hub.clone(),
             home: config.home_dir.clone(),
             own_door: own_door.clone(),
-            codex: RwLock::new(codex_path.clone()),
+            codex: RwLock::new(initial_pinned_codex.clone()),
             vault: memory_vault,
         });
         struct SandboxAdapter(Arc<command_sandbox::SqliteCommandSandbox>);
@@ -1357,10 +1482,25 @@ impl AssembledHost {
         foundation.boot()?;
 
         // Persist the first-start Codex choice only after foundation boot succeeds (`S2`).
-        if let Some((ref dir, src)) = pending_codex_save
-            && let Err(err) = persist_codex_settings_tx(&ledger, dir, src, true)
+        if let Some((ref dir, src, ref sid)) = pending_codex_save {
+            if let Err(err) = persist_codex_settings_tx(
+                &ledger,
+                dir,
+                src,
+                sid.as_deref(),
+                active_managed_link.as_deref(),
+                true,
+            ) {
+                eprintln!("catbot: could not persist initial Codex choice at {}: {err}", dir.display());
+            }
+        } else if let Some(ref target) = active_managed_link
+            && saved_managed_link.as_deref() != Some(target.as_path())
+            && let Err(err) = ledger
+                .lock()
+                .unwrap()
+                .set_setting(CODEX_MANAGED_LINK_SETTING_KEY, &target.to_string_lossy())
         {
-            eprintln!("catbot: could not persist initial Codex choice at {}: {err}", dir.display());
+            eprintln!("catbot: could not persist managed Codex link target: {err}");
         }
 
         let codex_state = RwLock::new(CodexState {
@@ -1416,45 +1556,154 @@ impl AssembledHost {
             layout: Mutex::new(layout),
             chief_bot_id,
             codex_state,
+            pinned_codex: RwLock::new(initial_pinned_codex),
+            pinned_memory_vault,
+            managed_link_target: RwLock::new(active_managed_link),
             codex_lock: Mutex::new(()),
         }))
     }
 
+    /// Re-verifies the registered Codex root against its pinned identity (canonical path + Unix
+    /// device/inode) and `validate_codex_root` (`M2`, `M3`). Returns `Ok(Some(pinned))` when valid,
+    /// `Ok(None)` when no Codex is configured, or `Err(reason)` if tampered/replaced.
+    pub fn verified_codex_pinned(&self) -> Result<Option<markdown_browser::PinnedRoot>, String> {
+        let entry = self.pinned_codex.read().unwrap().clone();
+        match entry {
+            None => Ok(None),
+            Some(c) => {
+                c.verify()?;
+                Ok(Some(c.pinned))
+            }
+        }
+    }
+
+    /// Re-verifies the pinned root for a browser-supported vault (`codex` or `catbot-memory`) (`M2`, `M3`).
+    pub fn verified_vault_pinned(&self, bank: &str) -> Result<Option<markdown_browser::PinnedRoot>, String> {
+        match bank {
+            memory_index::CODEX_BANK => self.verified_codex_pinned(),
+            memory_index::VAULT_BANK => match self.pinned_memory_vault.as_ref() {
+                None => Ok(None),
+                Some(p) => {
+                    p.verify().map_err(|e| format!("Memory vault unavailable: {e}"))?;
+                    Ok(Some(p.clone()))
+                }
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// Current Codex status. If the registered Codex root fails pinned identity or safety checks
+    /// (e.g. replaced by a symlink or another folder), reports Codex unavailable (`M2`, `M3`).
     pub fn codex_status(&self) -> CodexState {
-        self.codex_state.read().unwrap().clone()
+        let st = self.codex_state.read().unwrap().clone();
+        if st.path.is_some()
+            && let Err(err) = self.verified_codex_pinned()
+        {
+            eprintln!("catbot: Codex unavailable: {err}");
+            return CodexState {
+                path: None,
+                source: CodexSource::None,
+                startup_log: Some(format!("Codex unavailable: {err}")),
+            };
+        }
+        st
     }
 
     /// Saves a user-chosen Codex folder and switches to it without restart (`REQ-CXS-042`, `M3`, `M4`).
     ///
-    /// - Serialized behind `codex_lock` so settings, bank, link, and bot-access stay consistent.
+    /// - Serialized behind `codex_lock` so settings, bank, link, pinned identity, and bot-access stay consistent.
     /// - Validates the candidate folder against unsafe roots (data dir, bot workspaces, home, credentials).
-    /// - Verifies the memory vault link resolves to the new folder before succeeding, and restores
-    ///   previous state on failure.
-    /// - A running turn keeps the `Folders` snapshot it started with; the next turn receives the new Codex.
+    /// - Preserves `CodexSource::Own` when reselecting Catbot's verified starter folder (`M4(c)`).
+    /// - Stages and verifies the memory vault link atomically; refuses to modify an unmanaged user symlink (`M4(a)/(b)`).
+    /// - Checks and reports rollback errors if a step fails after linking.
+    /// - `WorkspaceToolProvider` reads `BotAccess` per tool call (immediately adopting the new Codex and
+    ///   revoking the old one); already-launched account engine processes keep their launch folders until the next turn (`M4(d)`).
     /// - Never moves, deletes, or writes into the old or new folder.
     pub fn set_codex_folder(&self, raw_path: PathBuf) -> Result<CodexState, String> {
         let _guard = self.codex_lock.lock().unwrap();
-        let next = validate_codex_root(
+        let saved_starter_id = self
+            .ledger
+            .lock()
+            .unwrap()
+            .get_setting(CODEX_STARTER_ID_SETTING_KEY)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+        let user_home = current_user_home();
+        let next = validate_codex_root_with_starter(
             &raw_path,
             &self.home_dir,
             self.bot_access.vault.as_deref(),
-            current_user_home().as_deref(),
+            user_home.as_deref(),
             true,
+            saved_starter_id.as_deref(),
         )?;
 
+        // Preserve `CodexSource::Own` when reselecting Catbot's verified starter folder (`M4(c)`).
+        let expected_own = codex_starter::expected_own_dir(&self.home_dir);
+        let is_own_starter = expected_own.canonicalize().ok().as_deref() == Some(next.as_path())
+            && match saved_starter_id.as_deref() {
+                Some(id) => codex_starter::is_owned_starter_dir_matching(&expected_own, id),
+                None => codex_starter::is_owned_starter_dir(&expected_own),
+            };
+        let next_source = if is_own_starter {
+            CodexSource::Own
+        } else {
+            CodexSource::Saved
+        };
+        let next_starter_id = if is_own_starter {
+            codex_starter::read_owner_marker(&expected_own).or(saved_starter_id.clone())
+        } else {
+            None
+        };
+
+        let next_pinned_root = markdown_browser::PinnedRoot::capture(&next)
+            .map_err(|e| format!("Could not pin Codex folder {}: {e}", next.display()))?;
+        let next_pinned_codex = PinnedCodex {
+            pinned: next_pinned_root,
+            is_own_starter,
+            starter_id: next_starter_id.clone(),
+            home_dir: self.home_dir.clone(),
+            memory_vault: self.bot_access.vault.clone(),
+            user_home,
+        };
+
         let prev_state = self.codex_state.read().unwrap().clone();
+        let prev_managed = self.managed_link_target.read().unwrap().clone();
         let prev_bank = self
             .memory_index
             .bank_root(memory_index::CODEX_BANK)
             .ok()
             .flatten();
 
-        // 1. Update and verify the memory vault `Codex` link first (refuses if blocked by a real folder).
+        let mut known_targets: Vec<PathBuf> = Vec::new();
+        if let Some(ref m) = prev_managed {
+            known_targets.push(m.clone());
+        }
+        if let Some(ref p) = prev_state.path {
+            known_targets.push(p.clone());
+        }
+        let known_refs: Vec<&Path> = known_targets.iter().map(PathBuf::as_path).collect();
+
+        // 1. Atomically stage, verify, and swap the memory vault `Codex` link (`M4(a)`, `M4(b)`).
+        let mut relinked_vault = false;
         if let Some(ref vault) = self.bot_access.vault {
-            memory_index::vault::relink_codex(vault, Some(&next))?;
+            relinked_vault = memory_index::vault::relink_codex_with_owner(
+                vault,
+                Some(&next),
+                Some(&known_refs),
+            )?;
         } else {
             memory_index::map::clear_cache();
         }
+
+        let rollback_link = |vault: &Path| -> Option<String> {
+            let mut rollback_known = known_targets.clone();
+            rollback_known.push(next.clone());
+            let rb_refs: Vec<&Path> = rollback_known.iter().map(PathBuf::as_path).collect();
+            memory_index::vault::relink_codex_with_owner(vault, prev_state.path.as_deref(), Some(&rb_refs))
+                .err()
+        };
 
         // 2. Register the new Codex bank (bumps bank generation so any in-flight refresh aborts).
         if let Err(err) = self.memory_index.register_bank(
@@ -1462,37 +1711,62 @@ impl AssembledHost {
             &BankScope::GlobalReadOnly,
             &next,
         ) {
-            if let Some(ref vault) = self.bot_access.vault {
-                let _ = memory_index::vault::relink_codex(vault, prev_state.path.as_deref());
+            let mut msg = format!("Could not register Codex vault: {err}");
+            if relinked_vault
+                && let Some(ref vault) = self.bot_access.vault
+                && let Some(rb_err) = rollback_link(vault)
+            {
+                eprintln!("catbot: Codex link rollback failed: {rb_err}");
+                msg.push_str(&format!(" (link rollback also failed: {rb_err})"));
             }
-            return Err(format!("Could not register Codex vault: {err}"));
+            return Err(msg);
         }
 
-        // 3. Persist path and source atomically in one transaction; restore link & bank on failure.
-        if let Err(err) = persist_codex_settings_tx(&self.ledger, &next, CodexSource::Saved, true) {
-            match prev_bank.as_deref() {
-                Some(old) => {
-                    let _ = self.memory_index.register_bank(
-                        memory_index::CODEX_BANK,
-                        &BankScope::GlobalReadOnly,
-                        old,
-                    );
-                }
-                None => {
-                    let _ = self.memory_index.unregister_bank(memory_index::CODEX_BANK);
-                }
+        // 3. Persist path, source, and managed link target atomically; restore link & bank on failure.
+        if let Err(err) = persist_codex_settings_tx(
+            &self.ledger,
+            &next,
+            next_source,
+            next_starter_id.as_deref(),
+            relinked_vault.then_some(next.as_path()),
+            true,
+        ) {
+            let mut rollback_errors: Vec<String> = Vec::new();
+            let bank_rb = match prev_bank.as_deref() {
+                Some(old) => self.memory_index.register_bank(
+                    memory_index::CODEX_BANK,
+                    &BankScope::GlobalReadOnly,
+                    old,
+                ),
+                None => self.memory_index.unregister_bank(memory_index::CODEX_BANK),
+            };
+            if let Err(rb_err) = bank_rb {
+                eprintln!("catbot: Codex bank rollback failed: {rb_err}");
+                rollback_errors.push(format!("bank rollback failed: {rb_err}"));
             }
-            if let Some(ref vault) = self.bot_access.vault {
-                let _ = memory_index::vault::relink_codex(vault, prev_state.path.as_deref());
+            if relinked_vault
+                && let Some(ref vault) = self.bot_access.vault
+                && let Some(rb_err) = rollback_link(vault)
+            {
+                eprintln!("catbot: Codex link rollback failed: {rb_err}");
+                rollback_errors.push(format!("link rollback failed: {rb_err}"));
             }
-            return Err(err);
+            return if rollback_errors.is_empty() {
+                Err(err)
+            } else {
+                Err(format!("{err} ({})", rollback_errors.join("; ")))
+            };
         }
 
-        // 4. Commit in-memory state for the next turn and refresh the index.
-        self.bot_access.set_codex(Some(next.clone()));
+        // 4. Commit in-memory state (pinned root + bot_access + status) and refresh the index.
+        *self.pinned_codex.write().unwrap() = Some(next_pinned_codex.clone());
+        self.bot_access.set_codex(Some(next_pinned_codex));
+        if relinked_vault {
+            *self.managed_link_target.write().unwrap() = Some(next.clone());
+        }
         let updated = CodexState {
             path: Some(next.clone()),
-            source: CodexSource::Saved,
+            source: next_source,
             startup_log: None,
         };
         *self.codex_state.write().unwrap() = updated.clone();
@@ -1509,8 +1783,8 @@ impl AssembledHost {
             "codex-starter",
             serde_json::json!({
                 "path": next,
-                "source": CodexSource::Saved.as_str(),
-                "source_label": CodexSource::Saved.label(),
+                "source": next_source.as_str(),
+                "source_label": next_source.label(),
             }),
         );
         Ok(updated)

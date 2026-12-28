@@ -5,17 +5,26 @@
 //!   refusing symlinks/junctions anywhere along the path and never seeding pre-existing unowned
 //!   user vaults.
 
+#[cfg(not(unix))]
 use std::fs::OpenOptions;
+#[cfg(not(unix))]
+use std::io::Read;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 pub const CONTRACT: &str = "codex.starter/v1";
 
 /// Hidden ownership marker written when Catbot creates its own starter Codex (`M1`).
 /// Because it starts with `.`, `markdown-browser` and `memory-index` ignore it automatically.
 pub const OWNER_MARKER: &str = ".catbot-codex-starter";
+
+/// Exact first line required inside [`OWNER_MARKER`] (`M1(a)`).
+pub const OWNER_MARKER_MAGIC: &str = "catbot-v2-starter-codex:v1";
+
+const MAX_MARKER_BYTES: u64 = 256;
 
 /// Required starter folders (`REQ-CXS-020`).
 pub const STARTER_FOLDERS: &[&str] = &[
@@ -95,19 +104,142 @@ fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-/// True only when `dir` is an ordinary (non-symlink/non-reparse) directory containing Catbot's
-/// starter ownership marker as a regular file.
-pub fn is_owned_starter_dir(dir: &Path) -> bool {
-    let Ok(dir_meta) = dir.symlink_metadata() else {
-        return false;
-    };
-    if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
-        return false;
+fn parse_owner_marker_bytes(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let magic = lines.next()?;
+    if magic != OWNER_MARKER_MAGIC {
+        return None;
     }
-    let Ok(marker_meta) = dir.join(OWNER_MARKER).symlink_metadata() else {
-        return false;
-    };
-    !is_symlink_or_reparse(&marker_meta) && marker_meta.is_file()
+    let owner_line = lines.next()?;
+    let token = owner_line.strip_prefix("owner=")?.trim();
+    if lines.next().is_some() {
+        return None;
+    }
+    Uuid::parse_str(token).ok()?;
+    Some(token.to_string())
+}
+
+#[cfg(unix)]
+mod unix_fs {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::io::{self, Read};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    use super::{MAX_MARKER_BYTES, OWNER_MARKER, parse_owner_marker_bytes};
+
+    fn cstr(p: &std::ffi::OsStr) -> io::Result<CString> {
+        CString::new(p.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))
+    }
+
+    pub fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
+        let c = cstr(path.as_os_str())?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::open(c.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    pub fn openat_dir_nofollow(parent: &OwnedFd, name: &std::ffi::OsStr) -> io::Result<OwnedFd> {
+        let c = cstr(name)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(parent.as_raw_fd(), c.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    pub fn mkdirat_nofollow(parent: &OwnedFd, name: &std::ffi::OsStr) -> io::Result<()> {
+        let c = cstr(name)?;
+        let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), c.as_ptr(), 0o755) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn create_file_at_excl_nofollow(parent: &OwnedFd, name: &std::ffi::OsStr) -> io::Result<File> {
+        let c = cstr(name)?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(parent.as_raw_fd(), c.as_ptr(), flags, 0o644 as libc::c_uint) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    pub fn read_owner_marker_fd(dir_fd: &OwnedFd) -> Option<String> {
+        let c = CString::new(OWNER_MARKER).ok()?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(dir_fd.as_raw_fd(), c.as_ptr(), flags) };
+        if fd < 0 {
+            return None;
+        }
+        let f = unsafe { File::from_raw_fd(fd) };
+        let meta = f.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_MARKER_BYTES {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(meta.len() as usize);
+        f.take(MAX_MARKER_BYTES + 1).read_to_end(&mut buf).ok()?;
+        if buf.len() as u64 > MAX_MARKER_BYTES {
+            return None;
+        }
+        parse_owner_marker_bytes(&buf)
+    }
+}
+
+/// Reads and validates Catbot's starter ownership marker inside `dir`, returning the verified
+/// owner UUID token if and only if `dir` is a non-symlink directory containing [`OWNER_MARKER`]
+/// as a regular non-symlink file with Catbot's magic header and UUID (`M1(a)`).
+pub fn read_owner_marker(dir: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let dir_fd = unix_fs::open_dir_nofollow(dir).ok()?;
+        unix_fs::read_owner_marker_fd(&dir_fd)
+    }
+    #[cfg(not(unix))]
+    {
+        let dir_meta = dir.symlink_metadata().ok()?;
+        if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+            return None;
+        }
+        let marker = dir.join(OWNER_MARKER);
+        let marker_meta = marker.symlink_metadata().ok()?;
+        if is_symlink_or_reparse(&marker_meta) || !marker_meta.is_file() {
+            return None;
+        }
+        let f = std::fs::File::open(&marker).ok()?;
+        let fmeta = f.metadata().ok()?;
+        if !fmeta.is_file() || fmeta.len() > MAX_MARKER_BYTES {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(fmeta.len() as usize);
+        f.take(MAX_MARKER_BYTES + 1).read_to_end(&mut buf).ok()?;
+        if buf.len() as u64 > MAX_MARKER_BYTES {
+            return None;
+        }
+        parse_owner_marker_bytes(&buf)
+    }
+}
+
+/// True only when `dir` is an ordinary (non-symlink/non-reparse) directory containing Catbot's
+/// starter ownership marker as a regular file with valid magic + UUID content (`M1(a)`).
+pub fn is_owned_starter_dir(dir: &Path) -> bool {
+    read_owner_marker(dir).is_some()
+}
+
+/// True only when `dir` carries a valid ownership marker whose owner token matches `expected_id`
+/// saved in Catbot's settings ledger (`M1(a)`).
+pub fn is_owned_starter_dir_matching(dir: &Path, expected_id: &str) -> bool {
+    !expected_id.trim().is_empty() && read_owner_marker(dir).as_deref() == Some(expected_id.trim())
 }
 
 /// Where the chosen Codex came from (`REQ-CXS-040`).
@@ -163,6 +295,9 @@ impl CodexSource {
 pub struct SavedCodex {
     pub path: PathBuf,
     pub source: CodexSource,
+    /// Random owner token persisted in `ledger_settings` (`codex.starter_id`) when Catbot created
+    /// its own starter folder (`M1(a)`).
+    pub starter_id: Option<String>,
 }
 
 /// Inputs passed to [`resolve`]. Nothing is read from global environment inside [`resolve`].
@@ -187,16 +322,21 @@ pub struct CodexChoice {
     pub missing_saved: Option<PathBuf>,
 }
 
-/// Files created by [`prepare`].
+/// Files created by [`prepare`] plus the verified or newly generated starter owner token.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub written: Vec<PathBuf>,
+    pub owner_id: Option<String>,
 }
 
 /// Port trait for brick substitution (spec §5.1, §7).
 pub trait CodexStarterPort: Send + Sync {
     fn resolve(&self, inputs: &ResolveInputs) -> CodexChoice;
     fn prepare(&self, dir: &Path) -> io::Result<Report>;
+    fn prepare_with_owner(&self, dir: &Path, expected_owner_id: Option<&str>) -> io::Result<Report> {
+        let _ = expected_owner_id;
+        self.prepare(dir)
+    }
 }
 
 /// Default production brick implementation.
@@ -210,6 +350,10 @@ impl CodexStarterPort for StarterCodex {
 
     fn prepare(&self, dir: &Path) -> io::Result<Report> {
         prepare(dir)
+    }
+
+    fn prepare_with_owner(&self, dir: &Path, expected_owner_id: Option<&str>) -> io::Result<Report> {
+        prepare_with_owner(dir, expected_owner_id)
     }
 }
 
@@ -281,7 +425,11 @@ pub fn resolve(inputs: &ResolveInputs) -> CodexChoice {
                         };
                     }
                     Ok(meta) if !is_symlink_or_reparse(&meta) && meta.is_dir() => {
-                        if is_owned_starter_dir(&own_dir) {
+                        let owned = match saved.starter_id.as_deref() {
+                            Some(expected_id) => is_owned_starter_dir_matching(&own_dir, expected_id),
+                            None => is_owned_starter_dir(&own_dir),
+                        };
+                        if owned {
                             return CodexChoice {
                                 path: Some(own_dir),
                                 source: CodexSource::Own,
@@ -335,11 +483,11 @@ pub fn resolve(inputs: &ResolveInputs) -> CodexChoice {
     }
 
     // Fallback to <home_dir>/VaultCodex: if an ordinary pre-existing folder is already there
-    // without Catbot's ownership marker, treat it as a user vault and never seed it (M1).
+    // on first start (with no saved ownership in the ledger), NEVER seed it even if a file with
+    // the marker name exists (M1(a)).
     if let Ok(meta) = own_dir.symlink_metadata()
         && !is_symlink_or_reparse(&meta)
         && meta.is_dir()
-        && !is_owned_starter_dir(&own_dir)
     {
         return CodexChoice {
             path: Some(own_dir),
@@ -355,7 +503,40 @@ pub fn resolve(inputs: &ResolveInputs) -> CodexChoice {
     }
 }
 
-/// Ensures `sub` under `base` exists as real directories without following any symlink/junction.
+#[cfg(unix)]
+fn ensure_subdir_fd(root_fd: &std::os::fd::OwnedFd, rel: &str) -> io::Result<std::os::fd::OwnedFd> {
+    let mut current: Option<std::os::fd::OwnedFd> = None;
+    for comp in Path::new(rel).components() {
+        let Component::Normal(part) = comp else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid starter subfolder '{rel}'"),
+            ));
+        };
+        let parent = current.as_ref().unwrap_or(root_fd);
+        match unix_fs::mkdirat_nofollow(parent, part) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        let next = unix_fs::openat_dir_nofollow(parent, part).map_err(|err| {
+            if err.raw_os_error() == Some(libc::ELOOP) || err.raw_os_error() == Some(libc::ENOTDIR) {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing to follow symlink or non-directory in starter subfolder '{rel}'"),
+                )
+            } else {
+                err
+            }
+        })?;
+        current = Some(next);
+    }
+    current.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty starter subfolder"))
+}
+
+/// Ensures `sub` under `base` exists as real directories without following any symlink/junction
+/// on non-Unix platforms (`M1(b)`).
+#[cfg(not(unix))]
 fn ensure_real_subpath(base: &Path, canon_base: &Path, rel: &str) -> io::Result<PathBuf> {
     let mut cur = base.to_path_buf();
     for comp in Path::new(rel).components() {
@@ -380,6 +561,13 @@ fn ensure_real_subpath(base: &Path, canon_base: &Path, rel: &str) -> io::Result<
             }
             Err(err) => return Err(err),
         }
+        let after = cur.symlink_metadata()?;
+        if is_symlink_or_reparse(&after) || !after.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("starter folder became symlink or non-directory at {}", cur.display()),
+            ));
+        }
         let canon_cur = cur.canonicalize()?;
         if !canon_cur.starts_with(canon_base) {
             return Err(io::Error::new(
@@ -392,14 +580,147 @@ fn ensure_real_subpath(base: &Path, canon_base: &Path, rel: &str) -> io::Result<
 }
 
 /// Writes missing starter folders and files under `dir`.
-///
-/// Safety guarantees (`M1`, `REQ-CXS-010`, `REQ-CXS-011`):
-/// - Refuses symlinks, junctions, or reparse points at `dir` or any intermediate folder.
-/// - Refuses a pre-existing directory that does not carry [`OWNER_MARKER`].
-/// - Writes [`OWNER_MARKER`] when creating `dir` fresh.
-/// - Never modifies or deletes any existing file.
 pub fn prepare(dir: &Path) -> io::Result<Report> {
-    // Check parent exists and is not a symlink itself when creating `dir`.
+    prepare_with_owner(dir, None)
+}
+
+/// Writes missing starter folders and files under `dir`, verifying `expected_owner_id` against
+/// [`OWNER_MARKER`] when `dir` already exists (`M1(a)`, `M1(b)`, `REQ-CXS-010`, `REQ-CXS-011`).
+///
+/// Safety guarantees:
+/// - On Unix, creates and opens `dir`, every intermediate subfolder, the ownership marker, and
+///   every starter file relative to opened directory file descriptors (`openat` / `mkdirat` with
+///   `O_NOFOLLOW | O_DIRECTORY` and `O_CREAT | O_EXCL | O_NOFOLLOW`), closing parent-check TOCTOU races.
+/// - Refuses symlinks, junctions, or reparse points at `dir` or any intermediate folder.
+/// - Refuses a pre-existing directory that does not carry a valid [`OWNER_MARKER`] (magic + UUID,
+///   matching `expected_owner_id` when supplied).
+/// - Never modifies or deletes any existing file.
+pub fn prepare_with_owner(dir: &Path, expected_owner_id: Option<&str>) -> io::Result<Report> {
+    #[cfg(unix)]
+    {
+        prepare_unix(dir, expected_owner_id)
+    }
+    #[cfg(not(unix))]
+    {
+        prepare_non_unix(dir, expected_owner_id)
+    }
+}
+
+#[cfg(unix)]
+fn prepare_unix(dir: &Path, expected_owner_id: Option<&str>) -> io::Result<Report> {
+    let parent = dir.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("starter Codex path has no parent: {}", dir.display()),
+        )
+    })?;
+    let dir_name = dir.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("starter Codex path has no folder name: {}", dir.display()),
+        )
+    })?;
+
+    if parent.symlink_metadata().is_err() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let parent_fd = unix_fs::open_dir_nofollow(parent).map_err(|err| {
+        if err.raw_os_error() == Some(libc::ELOOP) || err.raw_os_error() == Some(libc::ENOTDIR) {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to create starter Codex under symlink/non-dir {}",
+                    parent.display()
+                ),
+            )
+        } else {
+            err
+        }
+    })?;
+
+    let (root_fd, owner_id) = match unix_fs::mkdirat_nofollow(&parent_fd, dir_name) {
+        Ok(()) => {
+            let root_fd = unix_fs::openat_dir_nofollow(&parent_fd, dir_name).map_err(|err| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("could not open newly created starter Codex {}: {err}", dir.display()),
+                )
+            })?;
+            let token = expected_owner_id
+                .map(str::trim)
+                .filter(|s| Uuid::parse_str(s).is_ok())
+                .map(str::to_string)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            let mut marker_f = unix_fs::create_file_at_excl_nofollow(
+                &root_fd,
+                std::ffi::OsStr::new(OWNER_MARKER),
+            )?;
+            marker_f.write_all(format!("{OWNER_MARKER_MAGIC}\nowner={token}\n").as_bytes())?;
+            (root_fd, token)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let root_fd = unix_fs::openat_dir_nofollow(&parent_fd, dir_name).map_err(|e| {
+                if e.raw_os_error() == Some(libc::ELOOP) || e.raw_os_error() == Some(libc::ENOTDIR) {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("refusing to seed symlink or non-directory at {}", dir.display()),
+                    )
+                } else {
+                    e
+                }
+            })?;
+            let Some(actual) = unix_fs::read_owner_marker_fd(&root_fd) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("refusing to seed pre-existing unowned folder at {}", dir.display()),
+                ));
+            };
+            if let Some(want) = expected_owner_id.map(str::trim).filter(|s| !s.is_empty())
+                && actual != want
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("starter ownership token mismatch at {}", dir.display()),
+                ));
+            }
+            (root_fd, actual)
+        }
+        Err(err) => return Err(err),
+    };
+
+    for folder in STARTER_FOLDERS {
+        let _ = ensure_subdir_fd(&root_fd, folder)?;
+    }
+
+    let mut report = Report {
+        written: Vec::new(),
+        owner_id: Some(owner_id),
+    };
+    for &(rel, content) in STARTER_FILES {
+        let p = Path::new(rel);
+        let file_name = p.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid starter file '{rel}'"))
+        })?;
+        let subdir_fd = match p.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            Some(parent_rel) => Some(ensure_subdir_fd(&root_fd, &parent_rel.to_string_lossy())?),
+            None => None,
+        };
+        let target_dir_fd = subdir_fd.as_ref().unwrap_or(&root_fd);
+        match unix_fs::create_file_at_excl_nofollow(target_dir_fd, file_name) {
+            Ok(mut f) => {
+                f.write_all(content.as_bytes())?;
+                report.written.push(PathBuf::from(rel));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(not(unix))]
+fn prepare_non_unix(dir: &Path, expected_owner_id: Option<&str>) -> io::Result<Report> {
     if let Some(parent) = dir.parent() {
         match parent.symlink_metadata() {
             Ok(meta) => {
@@ -417,7 +738,7 @@ pub fn prepare(dir: &Path) -> io::Result<Report> {
         }
     }
 
-    match dir.symlink_metadata() {
+    let owner_id = match dir.symlink_metadata() {
         Ok(meta) => {
             if is_symlink_or_reparse(&meta) || !meta.is_dir() {
                 return Err(io::Error::new(
@@ -425,22 +746,43 @@ pub fn prepare(dir: &Path) -> io::Result<Report> {
                     format!("refusing to seed symlink or non-directory at {}", dir.display()),
                 ));
             }
-            if !is_owned_starter_dir(dir) {
+            let Some(actual) = read_owner_marker(dir) else {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!("refusing to seed pre-existing unowned folder at {}", dir.display()),
                 ));
+            };
+            if let Some(want) = expected_owner_id.map(str::trim).filter(|s| !s.is_empty())
+                && actual != want
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("starter ownership token mismatch at {}", dir.display()),
+                ));
             }
+            actual
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            // Atomic mkdir: does not follow symlinks.
             std::fs::create_dir(dir)?;
+            let after = dir.symlink_metadata()?;
+            if is_symlink_or_reparse(&after) || !after.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("starter Codex became symlink/non-dir at {}", dir.display()),
+                ));
+            }
+            let token = expected_owner_id
+                .map(str::trim)
+                .filter(|s| Uuid::parse_str(s).is_ok())
+                .map(str::to_string)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
             let marker = dir.join(OWNER_MARKER);
             let mut f = OpenOptions::new().write(true).create_new(true).open(&marker)?;
-            f.write_all(b"catbot-v2-starter-codex\n")?;
+            f.write_all(format!("{OWNER_MARKER_MAGIC}\nowner={token}\n").as_bytes())?;
+            token
         }
         Err(err) => return Err(err),
-    }
+    };
 
     let canon_root = dir.canonicalize()?;
 
@@ -448,7 +790,10 @@ pub fn prepare(dir: &Path) -> io::Result<Report> {
         ensure_real_subpath(dir, &canon_root, folder)?;
     }
 
-    let mut report = Report::default();
+    let mut report = Report {
+        written: Vec::new(),
+        owner_id: Some(owner_id),
+    };
     for &(rel, content) in STARTER_FILES {
         if let Some(parent_rel) = Path::new(rel).parent().filter(|p| !p.as_os_str().is_empty()) {
             let parent_str = parent_rel.to_string_lossy();
@@ -509,6 +854,7 @@ mod tests {
             saved: Some(SavedCodex {
                 path: home.join("VaultCodex"),
                 source: CodexSource::Own,
+                starter_id: None,
             }),
             default_codex_dir: Some(user_codex.clone()),
             home_dir: home.clone(),
@@ -523,6 +869,7 @@ mod tests {
             saved: Some(SavedCodex {
                 path: gone.clone(),
                 source: CodexSource::Saved,
+                starter_id: None,
             }),
             default_codex_dir: Some(user_codex.clone()),
             home_dir: home.clone(),
@@ -538,6 +885,7 @@ mod tests {
             saved: Some(SavedCodex {
                 path: home.join("VaultCodex"),
                 source: CodexSource::Own,
+                starter_id: None,
             }),
             default_codex_dir: Some(user_codex.clone()),
             home_dir: home.clone(),
@@ -550,6 +898,7 @@ mod tests {
             saved: Some(SavedCodex {
                 path: home.join("VaultCodex"),
                 source: CodexSource::Own,
+                starter_id: None,
             }),
             default_codex_dir: Some(user_codex),
             home_dir: home,
@@ -615,6 +964,7 @@ mod tests {
             saved: Some(SavedCodex {
                 path: elsewhere.clone(),
                 source: CodexSource::Own,
+                starter_id: None,
             }),
             default_codex_dir: None,
             home_dir: tmp.path().join("data_b"),
@@ -637,7 +987,8 @@ mod tests {
             // (d) Linked intermediate folder inside an owned starter Codex -> refused, 0 files written.
             let owned = tmp.path().join("data_d/VaultCodex");
             std::fs::create_dir_all(owned.join("90 Meta")).unwrap();
-            std::fs::write(owned.join(OWNER_MARKER), "catbot-v2-starter-codex\n").unwrap();
+            let tok = Uuid::new_v4().to_string();
+            std::fs::write(owned.join(OWNER_MARKER), format!("{OWNER_MARKER_MAGIC}\nowner={tok}\n")).unwrap();
             let victim_sub = tmp.path().join("victim_templates");
             std::fs::create_dir_all(&victim_sub).unwrap();
             std::os::unix::fs::symlink(&victim_sub, owned.join("90 Meta/Templates")).unwrap();
@@ -735,5 +1086,74 @@ mod tests {
                 .to_string_lossy()
                 .contains("versions")
         );
+    }
+
+    /// M1(a) + M1(b) Round-2 regression: an unrelated regular file named `.catbot-codex-starter`,
+    /// a symlinked marker file, a marker whose UUID disagrees with the ledger token, or a symlinked
+    /// parent must NEVER grant ownership or allow seeding.
+    #[test]
+    fn m1_r2_bogus_marker_file_does_not_grant_ownership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let starter = tmp.path().join("VaultCodex");
+        std::fs::create_dir_all(&starter).unwrap();
+        std::fs::write(starter.join(OWNER_MARKER), "unrelated user file\n").unwrap();
+
+        assert!(
+            !is_owned_starter_dir(&starter),
+            "filename alone must never prove starter ownership"
+        );
+        assert!(
+            prepare(&starter).is_err(),
+            "prepare must refuse to seed a folder with an unrelated marker file"
+        );
+        assert!(
+            !starter.join("00 Home.md").exists(),
+            "starter files must never be written into a folder with a bogus marker"
+        );
+
+        // Even with the magic line + a valid UUID, a mismatch against the ledger's expected token fails.
+        let forged_id = Uuid::new_v4().to_string();
+        let ledger_id = Uuid::new_v4().to_string();
+        std::fs::write(
+            starter.join(OWNER_MARKER),
+            format!("{OWNER_MARKER_MAGIC}\nowner={forged_id}\n"),
+        )
+        .unwrap();
+        assert!(!is_owned_starter_dir_matching(&starter, &ledger_id));
+        assert!(prepare_with_owner(&starter, Some(&ledger_id)).is_err());
+        assert!(!starter.join("00 Home.md").exists());
+
+        // `resolve` with a saved ledger starter_id rejects a directory whose marker does not match.
+        let choice = resolve(&ResolveInputs {
+            env_codex: None,
+            saved: Some(SavedCodex {
+                path: starter.clone(),
+                source: CodexSource::Own,
+                starter_id: Some(ledger_id),
+            }),
+            default_codex_dir: None,
+            home_dir: tmp.path().to_path_buf(),
+        });
+        assert_eq!(choice.source, CodexSource::Saved);
+
+        #[cfg(unix)]
+        {
+            // Symlinked marker file must never pass `read_owner_marker`.
+            let real_marker = tmp.path().join("real_marker");
+            std::fs::write(&real_marker, format!("{OWNER_MARKER_MAGIC}\nowner={forged_id}\n")).unwrap();
+            let linked_marker_dir = tmp.path().join("linked_marker_vault");
+            std::fs::create_dir_all(&linked_marker_dir).unwrap();
+            std::os::unix::fs::symlink(&real_marker, linked_marker_dir.join(OWNER_MARKER)).unwrap();
+            assert!(!is_owned_starter_dir(&linked_marker_dir));
+            assert!(prepare(&linked_marker_dir).is_err());
+
+            // Symlinked parent directory must be refused by `open(O_NOFOLLOW | O_DIRECTORY)`.
+            let real_parent = tmp.path().join("real_parent");
+            std::fs::create_dir_all(&real_parent).unwrap();
+            let linked_parent = tmp.path().join("linked_parent");
+            std::os::unix::fs::symlink(&real_parent, &linked_parent).unwrap();
+            assert!(prepare(&linked_parent.join("VaultCodex")).is_err());
+            assert!(!real_parent.join("VaultCodex").exists());
+        }
     }
 }

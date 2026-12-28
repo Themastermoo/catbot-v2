@@ -118,6 +118,7 @@ globalThis.document = {
 globalThis.localStorage = { getItem: () => "", setItem: () => {}, removeItem: () => {} };
 globalThis.location = { origin: "http://127.0.0.1:8798" };
 
+const { setDeviceKey } = await import("../../assets/js/api.js");
 const { showMarkdown } = await import("../../assets/js/chat/markdown.js");
 const { notesPanel } = await import("../../assets/js/panels/notes.js");
 
@@ -285,4 +286,144 @@ test("M7, S4, S5, S8: Codex Settings dialog Cancel/Save closes cleanly, resets h
   assert.equal(findAll(docBody, (n) => n.classList.contains("modal-card")).length, 0, "M7: Save must close dialog");
   assert.ok(allText(root).includes("/tmp/test/NewCodex"), "M7: updated Codex path must render after Save");
   assert.ok(allText(root).includes("Select a note from the tree to read it."), "S4: reader resets on Codex switch");
+});
+
+test("M8 R2: paired-device picture object URLs are revoked when replacing note or closing panel", async () => {
+  const created = [];
+  const revoked = [];
+  const origCreate = globalThis.URL.createObjectURL;
+  const origRevoke = globalThis.URL.revokeObjectURL;
+  globalThis.URL.createObjectURL = () => {
+    const u = `blob:test-${created.length + 1}`;
+    created.push(u);
+    return u;
+  };
+  globalThis.URL.revokeObjectURL = (u) => { revoked.push(u); };
+
+  try {
+    setDeviceKey("paired-key-revoke-test");
+    globalThis.fetch = async (url) => {
+      const u = new URL(url, "http://127.0.0.1:8789");
+      const jsonResp = (data) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
+      if (u.pathname === "/rpc/v1/notes/vaults") {
+        return jsonResp({ vaults: [{ bank: "codex", name: "Codex" }] });
+      }
+      if (u.pathname === "/rpc/v1/notes/tree") {
+        return jsonResp({
+          bank: "codex",
+          entries: [
+            { path: "A.md", is_folder: false },
+            { path: "B.md", is_folder: false },
+          ],
+        });
+      }
+      if (u.pathname === "/rpc/v1/notes/note") {
+        const p = u.searchParams.get("path");
+        const img = p === "A.md" ? "a.png" : "b.png";
+        return jsonResp({
+          bank: "codex",
+          path: p,
+          text: `# ${p}\n\n![[${img}]]`,
+          properties: [],
+          links: [],
+          images: [{ target: img, resolved: img }],
+          backlinks: [],
+        });
+      }
+      if (u.pathname === "/rpc/v1/notes/file") {
+        return { ok: true, status: 200, blob: async () => new Blob(["png"], { type: "image/png" }) };
+      }
+      return { ok: false, status: 404, text: async () => "{}" };
+    };
+
+    const root = new FakeNode("div");
+    const cleanup = notesPanel.mount(root);
+    await flush();
+
+    // Open Note A -> creates blob:test-1
+    await findAll(root, (n) => n.tagName === "button" && n.dataset.notePath === "A.md")[0].click();
+    await flush();
+    assert.deepEqual(created, ["blob:test-1"]);
+
+    // Open Note B -> must revoke blob:test-1 and create blob:test-2
+    await findAll(root, (n) => n.tagName === "button" && n.dataset.notePath === "B.md")[0].click();
+    await flush();
+    assert.ok(revoked.includes("blob:test-1"), `expected blob:test-1 to be revoked on note switch, revoked=${JSON.stringify(revoked)}`);
+    assert.deepEqual(created, ["blob:test-1", "blob:test-2"]);
+
+    // Close panel -> must return a cleanup function and revoke blob:test-2
+    assert.equal(typeof cleanup, "function", "notesPanel.mount must return a cleanup function");
+    cleanup();
+    assert.ok(revoked.includes("blob:test-2"), `expected blob:test-2 to be revoked on panel close, revoked=${JSON.stringify(revoked)}`);
+  } finally {
+    setDeviceKey("");
+    globalThis.URL.createObjectURL = origCreate;
+    globalThis.URL.revokeObjectURL = origRevoke;
+  }
+});
+
+test("S4 R2: superseded async openNote response does not overwrite newer note", async () => {
+  let resolveSlowA = null;
+  globalThis.fetch = async (url) => {
+    const u = new URL(url, "http://127.0.0.1:8798");
+    const jsonResp = (data) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
+    if (u.pathname === "/rpc/v1/settings/codex") {
+      return jsonResp({ path: "/tmp/c", source: "own", source_label: "Catbot made this" });
+    }
+    if (u.pathname === "/rpc/v1/notes/vaults") {
+      return jsonResp({ vaults: [{ bank: "codex", name: "Codex" }] });
+    }
+    if (u.pathname === "/rpc/v1/notes/tree") {
+      return jsonResp({
+        bank: "codex",
+        entries: [
+          { path: "SlowA.md", is_folder: false },
+          { path: "FastB.md", is_folder: false },
+        ],
+      });
+    }
+    if (u.pathname === "/rpc/v1/notes/note") {
+      const p = u.searchParams.get("path");
+      if (p === "SlowA.md") {
+        return await new Promise((resolve) => {
+          resolveSlowA = () => resolve(jsonResp({
+            bank: "codex",
+            path: "SlowA.md",
+            text: "# STALE_NOTE_A",
+            properties: [],
+            links: [],
+            images: [],
+            backlinks: [],
+          }));
+        });
+      }
+      return jsonResp({
+        bank: "codex",
+        path: "FastB.md",
+        text: "# CURRENT_NOTE_B",
+        properties: [],
+        links: [],
+        images: [],
+        backlinks: [],
+      });
+    }
+    return { ok: false, status: 404, text: async () => "{}" };
+  };
+
+  const root = new FakeNode("div");
+  notesPanel.mount(root);
+  await flush();
+
+  // Start slow request for SlowA, then click FastB before SlowA returns.
+  findAll(root, (n) => n.tagName === "button" && n.dataset.notePath === "SlowA.md")[0].click();
+  await flush();
+  findAll(root, (n) => n.tagName === "button" && n.dataset.notePath === "FastB.md")[0].click();
+  await flush();
+
+  assert.ok(allText(root).includes("CURRENT_NOTE_B"), "FastB should be rendered");
+  // Now the superseded SlowA response arrives late — it MUST be ignored!
+  resolveSlowA();
+  await flush();
+  assert.ok(allText(root).includes("CURRENT_NOTE_B"), "S4: newer note FastB must remain visible");
+  assert.ok(!allText(root).includes("STALE_NOTE_A"), "S4: superseded SlowA response must not overwrite FastB");
 });
