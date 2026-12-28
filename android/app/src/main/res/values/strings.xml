@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Catbot V2</string>
+    <style name="Theme.CatbotV2" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#090d14</item>
+        <item name="android:statusBarColor">#090d14</item>
+        <item name="android:navigationBarColor">#090d14</item>
+    </style>
+</resources>

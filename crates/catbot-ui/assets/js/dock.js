@@ -7,6 +7,7 @@ import { shortWhen } from "./words.js";
 import { halt, mountSkydiveViewport, isGeneration } from "./stage.js";
 import { waiting } from "./inbox.js";
 import { isOpen, toggleCard, onBoardChange } from "./board.js";
+import { openConnectionDialog } from "./pairing.js";
 
 let bar = null;
 let code = null;
@@ -16,9 +17,17 @@ const driveBadge = () => (state.drive.hud?.active ? "HUD ON" : state.drive.hud?.
 /** Pairing a phone or another computer, and the devices that are paired. */
 export function devicesView(redraw = () => {}) {
   const paired = state.devices.filter((d) => d.active);
+  const copyText = (text, label) => navigator.clipboard?.writeText(text).then(() => toast(`Copied ${label}.`)).catch(() => toast(text));
   return h("div", { class: "stack" },
-    h("div", { class: "card-row" }, h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(async () => { code = (await post("/rpc/v1/devices/pairing")).pairing; redraw(); }, { button: e.currentTarget, failed: "No pairing code (only at home)" }) }, "+ Pairing Code")),
-    code ? h("div", { class: "card" }, h("div", { class: "card-row" }, h("strong", null, "Pairing code"), h("span", { class: "pill pill-ok pair-code" }, code.code)), h("div", { class: "mono" }, "Open Catbot's remote address on the other device and type this code. It works once, for 10 minutes.")) : null,
+    h("div", { class: "card-row wrap" },
+      h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(async () => { code = (await post("/rpc/v1/devices/pairing")).pairing; redraw(); }, { button: e.currentTarget, failed: "No pairing code (only at home)" }) }, "+ Pairing Code"),
+      h("button", { class: "btn btn-sm", onclick: openConnectionDialog }, "🔗 Switch Server / Work PC")),
+    code ? h("div", { class: "card" },
+      h("div", { class: "card-row" },
+        h("strong", null, "Pairing code"),
+        h("span", { class: "pill pill-ok pair-code" }, code.code),
+        h("button", { class: "btn btn-sm", onclick: () => copyText(code.code, "pairing code") }, "Copy")),
+      h("div", { class: "mono" }, "Open your Catbot V2 Remote Door URL on your Android phone or Work PC (or open ?pair=" + code.code + ") and enter this code. Single-use, valid 10 minutes.")) : null,
     paired.length ? paired.map((d) => h("div", { class: "card" }, h("div", { class: "card-row" }, h("strong", null, d.name), h("button", { class: "btn btn-sm btn-danger", onclick: (e) => attempt(async () => { await post(`/rpc/v1/devices/${id(d.device_id)}/unpair`); await load("devices"); redraw(); }, { button: e.currentTarget, failed: "Still paired" }) }, "Unpair")), h("div", { class: "mono" }, `Paired ${shortWhen(d.paired_at)}`))) : h("div", { class: "mono" }, "No devices are paired."));
 }
 

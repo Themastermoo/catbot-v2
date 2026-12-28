@@ -20,10 +20,10 @@ macro_rules! files {
 
 /// Scripts and styles. A test holds this list against the folder.
 const FILES: &[(&str, &[u8])] = files![
-    "style.css", "parts.css", "mascots.css",
+    "style.css", "parts.css", "mascots.css", "mobile.css",
     "js/api.js", "js/asks.js", "js/assets_view.js", "js/board.js", "js/board_model.js", "js/bot_store.js", "js/bots.js",
     "js/chief.js", "js/dialogs.js", "js/dock.js", "js/docking.js", "js/dom.js", "js/events.js", "js/gpus.js", "js/inbox.js",
-    "js/main.js", "js/mascot_life.js", "js/mascots.js", "js/pairing.js", "js/projects.js", "js/stage.js", "js/store.js", "js/studio_mode.js",
+    "js/main.js", "js/mascot_life.js", "js/mascots.js", "js/mobile.js", "js/pairing.js", "js/projects.js", "js/stage.js", "js/store.js", "js/studio_mode.js",
     "js/team_menus.js", "js/theme.js", "js/turns.js", "js/voice.js", "js/words.js",
     "js/chat/attach.js", "js/chat/bot_chat.js", "js/chat/changes.js", "js/chat/composer.js", "js/chat/context.js",
     "js/chat/drafts.js", "js/chat/later.js", "js/chat/live_voice.js", "js/chat/markdown.js", "js/chat/messages.js", "js/chat/mic.js",

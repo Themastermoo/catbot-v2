@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Tailscale Funnel uses HTTPS; allow cleartext for LAN/local testing only. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

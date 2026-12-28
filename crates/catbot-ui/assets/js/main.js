@@ -16,6 +16,7 @@ import { inboxWidget, waiting } from "./inbox.js";
 import { stageWidget, generationsWidget, appsWidget, auditWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
 import { startDock, skydiveWidget, modelsWidget, remoteWidget } from "./dock.js";
 import { startStudioMode } from "./studio_mode.js";
+import { startMobile } from "./mobile.js";
 import { startAsks } from "./asks.js";
 import { startTurns } from "./turns.js";
 import { openAsset } from "./assets_view.js";
@@ -65,6 +66,7 @@ for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidge
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 startStudioMode($("mode-switch"));
+startMobile();
 watch(["bots", "teams"], () => refreshHead("bots"));
 watch(["chatMode", "activeBot", "activeTeamId", "activeChannelId", "teams", "channels"], () => refreshHead("chat"));
 watch("projectEntries", () => refreshHead("projects"));
@@ -153,6 +155,7 @@ on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.pre
 
 startAsks();
 whenSignedOut(askPairing);
+if (new URLSearchParams(location.search).get("pair")) askPairing();
 startMascots();
 addEventListener("resize", closeMenu);
 

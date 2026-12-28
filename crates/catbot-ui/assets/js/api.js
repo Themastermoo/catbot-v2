@@ -2,13 +2,16 @@
 // may be missing from this copy of the app.
 
 const KEY = "catbot_v2_device_key";
-let deviceKey = localStorage.getItem(KEY) || "";
+const nativeKey = () => { try { return window.CatbotAndroid?.getDeviceKey?.() || ""; } catch { return ""; } };
+let deviceKey = localStorage.getItem(KEY) || nativeKey() || "";
+if (deviceKey && !localStorage.getItem(KEY)) localStorage.setItem(KEY, deviceKey);
 let onSignedOut = () => {};
 
 export const hasDeviceKey = () => Boolean(deviceKey);
 export function setDeviceKey(key) {
   deviceKey = key || "";
   if (key) localStorage.setItem(KEY, key); else localStorage.removeItem(KEY);
+  try { window.CatbotAndroid?.saveSession?.(location.origin, deviceKey); } catch { /* web */ }
 }
 /** Called when the remote door wants a paired device. */
 export const whenSignedOut = (fn) => { onSignedOut = fn; };
@@ -36,13 +39,16 @@ async function errorOf(res) {
   return new ApiError(missing ? notHere() : words || `Catbot answered ${res.status}.`, res.status, missing);
 }
 
+const opId = () => (crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+
 async function call(method, path, body, keepalive = false) {
   let res;
+  const dedup = deviceKey && method === "POST" && path === "/rpc/v1/turns" ? { "x-catbot-operation-id": opId() } : {};
   try {
     res = await fetch(path, {
       method,
       keepalive,
-      headers: { ...auth(), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: { ...auth(), ...dedup, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
