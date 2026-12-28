@@ -3,13 +3,13 @@
 
 export const ALL = [
   "chief", "bots", "chat", "projects", "stage",
-  "generations", "apps", "audit",
+  "generations", "apps", "pdfs", "audit",
   "gpus", "inbox", "skydive", "models", "modules", "remote",
   "team", "auto", "settings",
 ];
 
 const DEFAULT_HIDDEN = new Set([
-  "generations", "apps", "audit",
+  "generations", "apps", "pdfs", "audit",
   "gpus", "inbox", "skydive", "models", "modules", "remote",
   "team", "auto", "settings",
 ]);

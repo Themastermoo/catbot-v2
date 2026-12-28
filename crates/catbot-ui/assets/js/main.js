@@ -14,6 +14,7 @@ import { projectsWidget, openNewProject } from "./projects.js";
 import { gpusWidget } from "./gpus.js";
 import { inboxWidget, waiting } from "./inbox.js";
 import { stageWidget, generationsWidget, appsWidget, auditWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
+import { pdfsWidget, openPdfInFence } from "./pdfs.js";
 import { startDock, skydiveWidget, modelsWidget, remoteWidget } from "./dock.js";
 import { modulesWidget } from "./modules.js";
 import { startStudioMode } from "./studio_mode.js";
@@ -68,7 +69,7 @@ const chatWidget = {
   },
 };
 
-for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, auditWidget, skydiveWidget, modelsWidget, modulesWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
+for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, pdfsWidget, auditWidget, skydiveWidget, modelsWidget, modulesWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 startStudioMode($("mode-switch"));
@@ -76,7 +77,7 @@ startMobile();
 watch(["bots", "teams"], () => refreshHead("bots"));
 watch(["chatMode", "activeBot", "activeTeamId", "activeChannelId", "teams", "channels"], () => refreshHead("chat"));
 watch("projectEntries", () => refreshHead("projects"));
-watch("assets", () => { refreshHead("stage"); refreshHead("generations"); });
+watch("assets", () => { refreshHead("stage"); refreshHead("generations"); refreshHead("pdfs"); });
 watch("pages", () => refreshHead("apps"));
 watch("audit", () => refreshHead("audit"));
 watch("gpus", () => refreshHead("gpus"));
@@ -103,7 +104,12 @@ document.addEventListener("click", (e) => {
   else if (d.openTeamChat) showTeam(d.openTeamChat);
   else if (d.openOldChat) showOldChat(d.openOldChat);
   else if (d.openThread) showBot(d.botId || state.activeBot, d.openThread);
-  else if (d.openStagePage) { closePanels(); openPage(d.openStagePage); } else if (d.openAsset) openAsset(d.openAsset, d.assetName, d.assetMime);
+  else if (d.openStagePage) { closePanels(); openPage(d.openStagePage); } else if (d.openAsset) {
+    const mime = String(d.assetMime || "").toLowerCase();
+    const nm = String(d.assetName || "").toLowerCase();
+    if (mime === "application/pdf" || nm.endsWith(".pdf")) openPdfInFence(d.openAsset);
+    else openAsset(d.openAsset, d.assetName, d.assetMime);
+  }
   else if (d.openSettings) openPanel(d.openSettings, { focusEngine: d.focusEngine });
 });
 document.addEventListener("catbot:open-bot", (e) => (typeof e.detail === "string" ? showBot(e.detail) : showBot(e.detail?.bot_id, e.detail?.thread_id)));

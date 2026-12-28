@@ -14,6 +14,7 @@ mod expansions;
 mod local_models;
 mod notes;
 mod ops;
+mod pdfs;
 mod pets;
 mod projects;
 pub use projects::scan_projects_folder;
@@ -32,6 +33,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .merge(local_models::home())
         .merge(notes::home())
         .merge(ops::home())
+        .merge(pdfs::home())
         .merge(pets::home())
         .merge(sandbox::home())
         .merge(team::home())
@@ -45,6 +47,7 @@ pub fn remote() -> Router<Arc<AssembledHost>> {
         .merge(engines::remote())
         .merge(expansions::remote())
         .merge(notes::remote())
+        .merge(pdfs::remote())
         .merge(team::remote())
         .merge(teams::remote())
         .merge(tools::remote())

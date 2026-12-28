@@ -303,6 +303,40 @@ progress { accent-color: var(--accent); height: 7px; }
 .asset-big { max-width: 100%; max-height: 70vh; align-self: center; border-radius: 9px; }
 .asset-pdf { width: 100%; height: 70vh; background: #fff; border: 1px solid var(--border); }
 
+/* PDFs Fences card */
+.pdf-toolbar { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.pdf-fence-body { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
+.pdf-composer { display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; }
+.pdf-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pdf-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.pdf-md-input { width: 100%; font-family: var(--mono); font-size: 12px; resize: vertical; min-height: 110px; }
+.pdf-viewer-shell { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 220px; border: 1px solid var(--border); border-radius: 10px; background: rgb(var(--c-well) / 0.72); overflow: hidden; }
+.pdf-viewer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: rgb(var(--c-head-2) / 0.78); flex-wrap: wrap; }
+.pdf-viewer-title { font-size: 12px; max-width: 240px; }
+.pdf-viewer-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pdf-page-counter { font-size: 11px; padding: 0 4px; }
+.pdf-viewer-stage { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.pdf-page-scroll { flex: 1 1 auto; overflow: auto; padding: 10px; display: flex; justify-content: center; align-items: flex-start; background: rgb(var(--c-deep) / 0.55); }
+.pdf-page-img { max-width: none; height: auto; border-radius: 4px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); background: #fff; }
+.pdf-zoom-60 { width: 60%; }
+.pdf-zoom-80 { width: 80%; }
+.pdf-zoom-100 { width: 100%; }
+.pdf-zoom-120 { width: 120%; }
+.pdf-zoom-140 { width: 140%; }
+.pdf-zoom-160 { width: 160%; }
+.pdf-zoom-180 { width: 180%; }
+.pdf-zoom-200 { width: 200%; }
+.pdf-fence-frame { width: 100%; height: 100%; min-height: 320px; border: 0; background: #fff; }
+.pdf-text-pre { margin: 0; padding: 12px; font: 12px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--text); overflow: auto; flex: 1; }
+.pdf-placeholder { padding: 18px; text-align: center; }
+.pdf-list { display: flex; flex-direction: column; gap: 5px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+.pdf-list.compact { flex: 0 0 auto; max-height: 132px; border-top: 1px solid var(--border); padding-top: 6px; }
+.pdf-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: rgb(var(--c-glass) / 0.55); color: var(--text); cursor: pointer; transition: border-color 0.14s, background 0.14s; }
+.pdf-item:hover { border-color: var(--border-glow); background: rgb(var(--c-raised) / 0.8); }
+.pdf-item.active { border-color: rgb(var(--c-glow) / 0.65); background: rgb(var(--c-glow) / 0.14); }
+.pdf-item-icon { font-size: 16px; flex-shrink: 0; }
+.pdf-item-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
+
 /* Embedded panel cards (Team Hub, Automation, Settings) & empty board */
 .empty-board {
   flex: 1;

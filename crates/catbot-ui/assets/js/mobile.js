@@ -21,6 +21,7 @@ const MORE_CARDS = [
   { id: "stage", icon: "🖼", label: "Artifacts" },
   { id: "generations", icon: "✨", label: "Generations" },
   { id: "apps", icon: "🎮", label: "Apps & Games" },
+  { id: "pdfs", icon: "📄", label: "PDFs" },
   { id: "team", icon: "🗺", label: "Team Hub" },
   { id: "auto", icon: "⏰", label: "Automation" },
   { id: "models", icon: "⚙", label: "Local Models" },

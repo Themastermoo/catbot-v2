@@ -120,6 +120,21 @@ export async function notesFileUrl(bank, path) {
   return URL.createObjectURL(await res.blob());
 }
 
+/** An address that shows a rendered PDF page PNG. Fetches with bearer auth on paired devices. */
+export async function pdfPageUrl(assetId, page) {
+  const key = `pdf:${assetId}:${page}`;
+  const path = `/rpc/v1/pdfs/${id(assetId)}/page/${page}`;
+  if (!deviceKey) return path;
+  if (!blobs.has(key)) {
+    blobs.set(key, fetch(path, { headers: auth() }).then(async (r) => {
+      if (!r.ok) throw await errorOf(r);
+      return URL.createObjectURL(await r.blob());
+    }));
+    blobs.get(key).catch(() => blobs.delete(key));
+  }
+  return blobs.get(key);
+}
+
 export async function assetText(assetId, limit = 200000) {
   const res = await fetch(`/rpc/v1/assets/${id(assetId)}/blob`, { headers: auth() });
   if (!res.ok) throw await errorOf(res);

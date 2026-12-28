@@ -5,6 +5,7 @@ import { post, id } from "./api.js";
 import { attempt, toast } from "./dialogs.js";
 import { shortWhen } from "./words.js";
 import { halt, mountSkydiveViewport, isGeneration } from "./stage.js";
+import { isPdfAsset } from "./pdfs.js";
 import { waiting } from "./inbox.js";
 import { isOpen, toggleCard, onBoardChange } from "./board.js";
 import { openConnectionDialog } from "./pairing.js";
@@ -109,6 +110,7 @@ const GROUPS = [
   [
     { id: "generations", icon: "✨", label: () => "Generations", title: "Generations", pill: () => { const n = state.assets.filter(isGeneration).length; return n ? { text: String(n), cls: "pill-muted" } : null; } },
     { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", pill: () => (state.pages.length ? { text: String(state.pages.length), cls: "pill-ok" } : null) },
+    { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", pill: () => { const n = state.assets.filter(isPdfAsset).length; return n ? { text: String(n), cls: "pill-ok" } : null; } },
     { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive (Drive & Viewport)", pill: () => (state.drive.hud?.active ? { text: "ON", cls: "pill-ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "pill-warn" } : null) },
     { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log" },
     { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck" },
