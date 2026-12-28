@@ -60,8 +60,8 @@ fn resolve_expansion(host: &AssembledHost, id: &str) -> Option<(String, Option<S
             return Some((base.trim_end_matches('/').to_string(), key, "desk".into()));
         }
     }
-    if id == "qwenchauffer" {
-        let base = crate::local_prefs::LocalModelPrefs::load(&host.home_dir).chauffeur_endpoint;
+    if id == "pitcrew" || id == "qwenchauffer" {
+        let base = crate::local_prefs::LocalModelPrefs::load(&host.home_dir).pitcrew_endpoint;
         if is_loopback_http(&base) {
             return Some((base.trim_end_matches('/').to_string(), None, "desk".into()));
         }
@@ -93,8 +93,8 @@ async fn list_expansions(State(host): State<Arc<AssembledHost>>) -> Json<Value> 
     let studio_base = host.studio_endpoint.lock().unwrap().clone();
     let studio_key = host.studio_key.lock().unwrap().clone();
     let studio_online = probe_online(&studio_base, studio_key.as_deref()).await;
-    let chauffer_base = crate::local_prefs::LocalModelPrefs::load(&host.home_dir).chauffeur_endpoint;
-    let chauffer_online = probe_online(&chauffer_base, None).await;
+    let pitcrew_base = crate::local_prefs::LocalModelPrefs::load(&host.home_dir).pitcrew_endpoint;
+    let pitcrew_online = probe_online(&pitcrew_base, None).await;
 
     let mut out = vec![
         json!({
@@ -111,15 +111,15 @@ async fn list_expansions(State(host): State<Arc<AssembledHost>>) -> Json<Value> 
             "enabled": true,
         }),
         json!({
-            "id": "qwenchauffer",
-            "name": "QwenChauffer",
-            "icon": "🚘",
+            "id": "pitcrew",
+            "name": "Catbot PitCrew",
+            "icon": "🏁",
             "description": "Dual-GPU local model router & expandable Team-of-Experts swarm.",
-            "endpoint": chauffer_base,
+            "endpoint": pitcrew_base,
             "ui_path": "desk",
             "builtin": true,
-            "online": chauffer_online,
-            "managed_running": chauffer_online,
+            "online": pitcrew_online,
+            "managed_running": pitcrew_online,
             "has_key": false,
             "enabled": true,
         }),

@@ -19,25 +19,25 @@ export function botRow(b, leadId) {
   const title = b.title?.trim();
   const asks = state.asks.filter((a) => a.bot_id === b.bot_id).length;
   const isLocal = b.engine_id === "ollama";
-  const chauffeurOn = isLocal && (state.chauffeurBots || []).includes(b.bot_id);
-  const chauffeurBtn = isLocal && !hasDeviceKey()
+  const pitcrewOn = isLocal && (state.pitcrewBots || []).includes(b.bot_id);
+  const pitcrewBtn = isLocal && !hasDeviceKey()
     ? h("button", {
       type: "button",
-      class: `bot-mode-btn ${chauffeurOn ? "on" : ""}`,
-      title: chauffeurOn
-        ? "QwenChauffer active (fast front-desk + Team-of-Experts escalation). Click to switch back to Direct Ollama."
-        : "Direct Ollama mode. Click to switch this bot to QwenChauffer (fast front-desk + Team-of-Experts).",
-      "aria-pressed": String(chauffeurOn),
+      class: `bot-mode-btn ${pitcrewOn ? "on" : ""}`,
+      title: pitcrewOn
+        ? "Catbot PitCrew active (fast front-desk + Team-of-Experts escalation). Click to switch back to Direct Ollama."
+        : "Direct Ollama mode. Click to switch this bot to Catbot PitCrew (fast front-desk + Team-of-Experts).",
+      "aria-pressed": String(pitcrewOn),
       onclick: async (e) => {
         e.stopPropagation();
-        const next = !chauffeurOn;
-        const r = await attempt(() => post(`/rpc/v1/local-models/chauffeur/${id(b.bot_id)}`, { enabled: next }), { button: e.currentTarget, failed: "Could not switch local model handler" });
+        const next = !pitcrewOn;
+        const r = await attempt(() => post(`/rpc/v1/local-models/pitcrew/${id(b.bot_id)}`, { enabled: next }), { button: e.currentTarget, failed: "Could not switch local model handler" });
         if (r?.ok) {
           await load("localModels");
-          toast(`${b.name || b.bot_id}: ${next ? "QwenChauffer active" : "Direct Ollama"}`);
+          toast(`${b.name || b.bot_id}: ${next ? "Catbot PitCrew active" : "Direct Ollama"}`);
         }
       },
-    }, chauffeurOn ? "🚘 Chauffeur" : "⚡ Direct")
+    }, pitcrewOn ? "🏁 PitCrew" : "⚡ Direct")
     : null;
   const row = h("button", { class: `bot-row ${active ? "active" : ""}`, "aria-current": active ? "true" : null, data: { selectBot: b.bot_id, catFollow: true } },
     botMark(b, 28, botMood(b.bot_id), b.bot_id === state.justRepliedBot),
@@ -45,9 +45,9 @@ export function botRow(b, leadId) {
       h("span", { class: "bot-name" }, b.name || b.bot_id, b.bot_id === leadId ? h("span", { class: "chief-star", title: "Team Chief" }, "★") : null),
       h("span", { class: "bot-role" }, title || `@${b.bot_id}`)),
     asks ? h("span", { class: "pill pill-warn", title: "Waits for your answer" }, `${asks} ?`) : title ? h("span", { class: "bot-handle", title: `@${b.bot_id}` }, `@${b.bot_id}`) : null);
-  return h("div", { class: "row-line" }, row, chauffeurBtn, withMenu(row, `More for ${b.name || b.bot_id}`, (at) => openBotMenu(at, b.bot_id)));
+  return h("div", { class: "row-line" }, row, pitcrewBtn, withMenu(row, `More for ${b.name || b.bot_id}`, (at) => openBotMenu(at, b.bot_id)));
 }
-const rowSig = (b, leadId) => JSON.stringify([b, leadId === b.bot_id, state.chatMode === "bot" && b.bot_id === state.activeBot, botMood(b.bot_id), state.asks.filter((a) => a.bot_id === b.bot_id).length, b.bot_id === state.justRepliedBot, (state.chauffeurBots || []).includes(b.bot_id)]);
+const rowSig = (b, leadId) => JSON.stringify([b, leadId === b.bot_id, state.chatMode === "bot" && b.bot_id === state.activeBot, botMood(b.bot_id), state.asks.filter((a) => a.bot_id === b.bot_id).length, b.bot_id === state.justRepliedBot, (state.pitcrewBots || []).includes(b.bot_id)]);
 
 function toggle(teamId) {
   if (!folded.delete(teamId)) folded.add(teamId);
@@ -137,7 +137,7 @@ export const botsWidget = {
       list);
     on("teams.changed", () => load("teams", "bots", "channels"));
     on("local_models.changed", () => load("localModels"));
-    watch(["bots", "teams", "channels", "activeBot", "activeTeamId", "activeChannelId", "chatMode", "turns", "asks", "justRepliedBot", "chauffeurBots"], draw);
+    watch(["bots", "teams", "channels", "activeBot", "activeTeamId", "activeChannelId", "chatMode", "turns", "asks", "justRepliedBot", "pitcrewBots"], draw);
     draw();
   },
 };

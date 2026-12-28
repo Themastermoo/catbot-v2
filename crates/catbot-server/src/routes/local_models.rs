@@ -16,7 +16,8 @@ use crate::local_prefs::LocalModelPrefs;
 pub fn home() -> Router<Arc<AssembledHost>> {
     Router::new()
         .route("/rpc/v1/local-models/settings", get(get_settings).put(put_settings))
-        .route("/rpc/v1/local-models/chauffeur/{bot_id}", post(set_bot_chauffeur))
+        .route("/rpc/v1/local-models/pitcrew/{bot_id}", post(set_bot_pitcrew))
+        .route("/rpc/v1/local-models/chauffeur/{bot_id}", post(set_bot_pitcrew))
         .route("/rpc/v1/local-models/warmup", post(warmup_model))
         .route("/rpc/v1/local-models/apply-ollama-service", post(apply_ollama_service))
 }
@@ -84,7 +85,7 @@ fn terminal_apply_command(prefs: &LocalModelPrefs) -> String {
     )
 }
 
-async fn probe_chauffeur(endpoint: &str) -> Value {
+async fn probe_pitcrew(endpoint: &str) -> Value {
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_millis(600))
@@ -109,41 +110,41 @@ async fn get_settings(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
         .await
         .unwrap_or_else(|_| json!({}));
     let loaded = probe_ollama_ps().await;
-    let chauffeur = probe_chauffeur(&prefs.chauffeur_endpoint).await;
+    let pitcrew = probe_pitcrew(&prefs.pitcrew_endpoint).await;
     Json(json!({
         "prefs": prefs,
         "service": service,
         "loaded_models": loaded,
-        "chauffeur": chauffeur,
+        "pitcrew": pitcrew,
         "apply_command": terminal_apply_command(&prefs),
     }))
 }
 
 #[derive(Deserialize)]
-struct ChauffeurToggleReq {
+struct PitCrewToggleReq {
     enabled: bool,
 }
 
-async fn set_bot_chauffeur(
+async fn set_bot_pitcrew(
     State(host): State<Arc<AssembledHost>>,
     Path(bot_id): Path<String>,
-    Json(req): Json<ChauffeurToggleReq>,
+    Json(req): Json<PitCrewToggleReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mut prefs = LocalModelPrefs::load(&host.home_dir);
-    prefs.set_chauffeur(&bot_id, req.enabled);
+    prefs.set_pitcrew(&bot_id, req.enabled);
     prefs
         .save(&host.home_dir)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
     host.publish(
         "local_models.changed",
         "local-models",
-        json!({ "bot_id": bot_id, "chauffeur": req.enabled, "chauffeur_bots": prefs.chauffeur_bots }),
+        json!({ "bot_id": bot_id, "pitcrew": req.enabled, "pitcrew_bots": prefs.pitcrew_bots }),
     );
     Ok(Json(json!({
         "ok": true,
         "bot_id": bot_id,
         "enabled": req.enabled,
-        "chauffeur_bots": prefs.chauffeur_bots,
+        "pitcrew_bots": prefs.pitcrew_bots,
     })))
 }
 

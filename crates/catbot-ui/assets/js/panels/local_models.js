@@ -33,8 +33,8 @@ export const localModelsPanel = {
       const p = { keep_alive: "30m", prewarm_on_select: true, default_think_off: true, service_flash_attention: true, service_keep_alive: true, ...(data.prefs || {}) };
       const svc = data.service || {};
       const loaded = data.loaded_models || [];
-      const ch = data.chauffeur || {};
-      const chBots = p.chauffeur_bots || [];
+      const pc = data.pitcrew || {};
+      const pcBots = p.pitcrew_bots || [];
 
       const save = (patch) => attempt(async () => {
         await put("/rpc/v1/local-models/settings", patch);
@@ -51,11 +51,11 @@ export const localModelsPanel = {
       return [
         card(
           row(
-            h("strong", null, "🚘 QwenChauffer (Local Router & Team-of-Experts)"),
-            pill(ch.online ? `ONLINE · ${(ch.mode || "router").toUpperCase()}` : "OFFLINE", ch.online ? "ok" : "warn")),
-          small(`Standalone dual-GPU orchestrator at ${p.chauffeur_endpoint || "http://127.0.0.1:8802"} · ${chBots.length} bot${chBots.length === 1 ? "" : "s"} in Chauffeur mode. Flip any local bot with the button right on its bot card.`),
+            h("strong", null, "🏁 Catbot PitCrew (Local Router & Team-of-Experts)"),
+            pill(pc.online ? `ONLINE · ${(pc.mode || "router").toUpperCase()}` : "OFFLINE", pc.online ? "ok" : "warn")),
+          small(`Standalone dual-GPU orchestrator at ${p.pitcrew_endpoint || "http://127.0.0.1:8802"} · ${pcBots.length} bot${pcBots.length === 1 ? "" : "s"} in PitCrew mode. Flip any local bot with the button right on its bot card.`),
           h("div", { class: "card-row wrap" },
-            h("a", { class: "btn btn-sm btn-accent", href: "/x/qwenchauffer/desk", target: "_blank", rel: "noopener" }, "↗ Open QwenChauffer Desk"),
+            h("a", { class: "btn btn-sm btn-accent", href: "/x/pitcrew/desk", target: "_blank", rel: "noopener" }, "↗ Open Catbot PitCrew Desk"),
             h("button", { class: "btn btn-sm", onclick: reload }, "↻ Refresh status"))),
         card(
           h("strong", null, "Catbot V2 Local Defaults"),

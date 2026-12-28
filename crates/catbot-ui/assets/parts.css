@@ -428,7 +428,7 @@ progress { accent-color: var(--accent); height: 7px; }
   *, ::before, ::after { animation: none !important; transition: none !important; }
 }
 
-/* Bot-card local model handler toggle (Direct Ollama <-> QwenChauffer) */
+/* Bot-card local model handler toggle (Direct Ollama <-> Catbot PitCrew) */
 .bot-mode-btn {
   flex: 0 0 auto;
   font-size: 10.5px;

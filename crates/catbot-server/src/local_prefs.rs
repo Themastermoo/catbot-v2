@@ -20,10 +20,12 @@ pub struct LocalModelPrefs {
     pub default_think_off: bool,
     pub service_flash_attention: bool,
     pub service_keep_alive: bool,
-    /// Bot IDs whose Ollama turns route through QwenChauffer (fast front-desk + Team-of-Experts).
-    pub chauffeur_bots: Vec<String>,
-    /// Loopback URL for the QwenChauffer companion module.
-    pub chauffeur_endpoint: String,
+    /// Bot IDs whose Ollama turns route through Catbot PitCrew (fast front-desk + Team-of-Experts).
+    #[serde(alias = "chauffeur_bots")]
+    pub pitcrew_bots: Vec<String>,
+    /// Loopback URL for the Catbot PitCrew companion module.
+    #[serde(alias = "chauffeur_endpoint")]
+    pub pitcrew_endpoint: String,
 }
 
 impl Default for LocalModelPrefs {
@@ -34,8 +36,8 @@ impl Default for LocalModelPrefs {
             default_think_off: true,
             service_flash_attention: true,
             service_keep_alive: true,
-            chauffeur_bots: Vec::new(),
-            chauffeur_endpoint: "http://127.0.0.1:8802".into(),
+            pitcrew_bots: Vec::new(),
+            pitcrew_endpoint: "http://127.0.0.1:8802".into(),
         }
     }
 }
@@ -55,14 +57,14 @@ impl LocalModelPrefs {
         std::fs::write(home_dir.join(FILE_NAME), bytes).map_err(|e| e.to_string())
     }
 
-    pub fn is_chauffeur(&self, bot_id: &str) -> bool {
-        self.chauffeur_bots.iter().any(|b| b == bot_id)
+    pub fn is_pitcrew(&self, bot_id: &str) -> bool {
+        self.pitcrew_bots.iter().any(|b| b == bot_id)
     }
 
-    pub fn set_chauffeur(&mut self, bot_id: &str, enabled: bool) {
-        self.chauffeur_bots.retain(|b| b != bot_id);
+    pub fn set_pitcrew(&mut self, bot_id: &str, enabled: bool) {
+        self.pitcrew_bots.retain(|b| b != bot_id);
         if enabled && !bot_id.trim().is_empty() {
-            self.chauffeur_bots.push(bot_id.to_string());
+            self.pitcrew_bots.push(bot_id.to_string());
         }
     }
 

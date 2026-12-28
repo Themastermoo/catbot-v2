@@ -33,30 +33,32 @@ async fn endpoint_ready(addr: SocketAddr) -> bool {
         .is_ok_and(|res| res.is_ok())
 }
 
-fn find_chauffeur_binary() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("QWEN_CHAUFFER_BIN") {
+fn find_pitcrew_binary() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("CATBOT_PITCREW_BIN")
+        .or_else(|_| std::env::var("QWEN_CHAUFFER_BIN"))
+    {
         let p = PathBuf::from(path);
         if p.is_file() {
             return Some(p);
         }
     }
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let p = home.join("Projects/QwenChauffer/target/release/qwen-chauffer");
+    let p = home.join("Projects/CatbotPitCrew/target/release/catbot-pitcrew");
     p.is_file().then_some(p)
 }
 
-async fn ensure_chauffeur_ready(endpoint: &str) -> bool {
+async fn ensure_pitcrew_ready(endpoint: &str) -> bool {
     let Some(addr) = loopback_addr(endpoint) else {
         return false;
     };
     if endpoint_ready(addr).await {
         return true;
     }
-    let Some(bin) = find_chauffeur_binary() else {
+    let Some(bin) = find_pitcrew_binary() else {
         return false;
     };
     let _ = Command::new(&bin)
-        .env("QWEN_CHAUFFER_LISTEN", addr.to_string())
+        .env("CATBOT_PITCREW_LISTEN", addr.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -113,16 +115,16 @@ impl ChatEngine for EngineLink {
     async fn run(&self, engine_id: &str, turn: EngineTurn, fallbacks: &[FallbackEntry], links: TurnLinks) -> Result<EngineAnswer, EngineFailure> {
         if engine_id == "ollama" {
             let prefs = LocalModelPrefs::load(&self.home_dir);
-            if prefs.is_chauffeur(&turn.bot_id) && ensure_chauffeur_ready(&prefs.chauffeur_endpoint).await {
+            if prefs.is_pitcrew(&turn.bot_id) && ensure_pitcrew_ready(&prefs.pitcrew_endpoint).await {
                 let mut patience = prefs.to_patience();
                 // Fail fast on unreachable/dropped proxy so we fall back directly to Ollama instead
-                // of looping "Couldn't reach QwenChauffer... Trying again in 2 seconds".
+                // of looping "Couldn't reach Catbot PitCrew... Trying again in 2 seconds".
                 patience.tries = Some(0);
                 let driver = ApiDriver::new(ApiEngine {
                     id: "ollama".into(),
-                    name: "QwenChauffer".into(),
+                    name: "Catbot PitCrew".into(),
                     kind: ApiKind::Ollama,
-                    url: prefs.chauffeur_endpoint.clone(),
+                    url: prefs.pitcrew_endpoint.clone(),
                     key: None,
                     local: true,
                     patience,
@@ -131,7 +133,7 @@ impl ChatEngine for EngineLink {
                     Ok(outcome) => {
                         return Ok(EngineAnswer {
                             engine_id: "ollama".into(),
-                            engine_name: "QwenChauffer".into(),
+                            engine_name: "Catbot PitCrew".into(),
                             outcome,
                         });
                     }
