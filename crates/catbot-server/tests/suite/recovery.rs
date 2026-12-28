@@ -1,5 +1,5 @@
 //! A file-backed home, using the real HTTP snapshot route and no live accounts.
-mod stand_in;
+use crate::stand_in;
 
 use serde_json::json;
 use stand_in::Home;

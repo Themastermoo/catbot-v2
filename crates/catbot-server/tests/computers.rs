@@ -26,7 +26,9 @@ async fn a_screen_is_watched_through_the_home_door_and_secrets_show_no_value() {
     let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = door.local_addr().unwrap();
     let app = build_router(Arc::clone(&host));
-    tokio::spawn(async move { axum::serve(door, app).await });
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(door, app).await;
+    });
     let http = reqwest::Client::new();
     let call = async |method: &str, path: &str, body: Value| -> (u16, Value) {
         let resp = http.request(method.parse().unwrap(), format!("http://{addr}{path}")).json(&body).send().await.unwrap();
@@ -76,4 +78,6 @@ async fn a_screen_is_watched_through_the_home_door_and_secrets_show_no_value() {
 
     // Taken away: the stand-in's screen ends with it.
     assert_eq!(call("PUT", "/rpc/v1/computers/ada", json!({ "on": false })).await.1["computers"], json!([]));
+    server_task.abort();
+    host.shutdown().unwrap();
 }

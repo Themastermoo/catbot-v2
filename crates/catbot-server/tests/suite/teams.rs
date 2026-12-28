@@ -11,23 +11,35 @@ struct Bench {
     host: Arc<AssembledHost>,
     home: String,
     remote: String,
+    servers: Vec<tokio::task::JoinHandle<()>>,
     _tmp: tempfile::TempDir,
 }
 
-async fn serve(app: axum::Router) -> String {
+impl Drop for Bench {
+    fn drop(&mut self) {
+        for task in self.servers.drain(..) {
+            task.abort();
+        }
+        let _ = self.host.shutdown();
+    }
+}
+
+async fn serve(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    format!("http://{addr}")
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), task)
 }
 
 async fn bench() -> Bench {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
-    let home = serve(build_router(host.clone())).await;
-    let remote = serve(build_remote_router(host.clone())).await;
-    Bench { host, home, remote, _tmp: tmp }
+    let (home, home_task) = serve(build_router(host.clone())).await;
+    let (remote, remote_task) = serve(build_remote_router(host.clone())).await;
+    Bench { host, home, remote, servers: vec![home_task, remote_task], _tmp: tmp }
 }
 
 impl Bench {

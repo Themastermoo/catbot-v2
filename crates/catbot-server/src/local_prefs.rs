@@ -20,6 +20,10 @@ pub struct LocalModelPrefs {
     pub default_think_off: bool,
     pub service_flash_attention: bool,
     pub service_keep_alive: bool,
+    /// Bot IDs whose Ollama turns route through QwenChauffer (fast front-desk + Team-of-Experts).
+    pub chauffeur_bots: Vec<String>,
+    /// Loopback URL for the QwenChauffer companion module.
+    pub chauffeur_endpoint: String,
 }
 
 impl Default for LocalModelPrefs {
@@ -30,6 +34,8 @@ impl Default for LocalModelPrefs {
             default_think_off: true,
             service_flash_attention: true,
             service_keep_alive: true,
+            chauffeur_bots: Vec::new(),
+            chauffeur_endpoint: "http://127.0.0.1:8802".into(),
         }
     }
 }
@@ -47,6 +53,17 @@ impl LocalModelPrefs {
         std::fs::create_dir_all(home_dir).map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(home_dir.join(FILE_NAME), bytes).map_err(|e| e.to_string())
+    }
+
+    pub fn is_chauffeur(&self, bot_id: &str) -> bool {
+        self.chauffeur_bots.iter().any(|b| b == bot_id)
+    }
+
+    pub fn set_chauffeur(&mut self, bot_id: &str, enabled: bool) {
+        self.chauffeur_bots.retain(|b| b != bot_id);
+        if enabled && !bot_id.trim().is_empty() {
+            self.chauffeur_bots.push(bot_id.to_string());
+        }
     }
 
     pub fn keep_alive_minutes(&self) -> Option<u32> {

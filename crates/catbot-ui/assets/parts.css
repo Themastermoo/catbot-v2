@@ -427,3 +427,24 @@ progress { accent-color: var(--accent); height: 7px; }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; }
 }
+
+/* Bot-card local model handler toggle (Direct Ollama <-> QwenChauffer) */
+.bot-mode-btn {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 36, 0.72);
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.bot-mode-btn:hover { border-color: var(--accent); color: var(--text); }
+.bot-mode-btn.on {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(45, 212, 191, 0.14);
+}

@@ -60,6 +60,12 @@ fn resolve_expansion(host: &AssembledHost, id: &str) -> Option<(String, Option<S
             return Some((base.trim_end_matches('/').to_string(), key, "desk".into()));
         }
     }
+    if id == "qwenchauffer" {
+        let base = crate::local_prefs::LocalModelPrefs::load(&host.home_dir).chauffeur_endpoint;
+        if is_loopback_http(&base) {
+            return Some((base.trim_end_matches('/').to_string(), None, "desk".into()));
+        }
+    }
     host.expansion_hub
         .resolve(id)
         .map(|r| (r.endpoint, r.auth_key, r.ui_path))
@@ -87,20 +93,37 @@ async fn list_expansions(State(host): State<Arc<AssembledHost>>) -> Json<Value> 
     let studio_base = host.studio_endpoint.lock().unwrap().clone();
     let studio_key = host.studio_key.lock().unwrap().clone();
     let studio_online = probe_online(&studio_base, studio_key.as_deref()).await;
+    let chauffer_base = crate::local_prefs::LocalModelPrefs::load(&host.home_dir).chauffeur_endpoint;
+    let chauffer_online = probe_online(&chauffer_base, None).await;
 
-    let mut out = vec![json!({
-        "id": "studio",
-        "name": "Catbot Studio V2",
-        "icon": "🎨",
-        "description": "Out-of-process ComfyUI + Local VLM creative suite (AGPL-3.0).",
-        "endpoint": studio_base,
-        "ui_path": "desk",
-        "builtin": true,
-        "online": studio_online,
-        "managed_running": studio_online,
-        "has_key": studio_key.is_some(),
-        "enabled": true,
-    })];
+    let mut out = vec![
+        json!({
+            "id": "studio",
+            "name": "Catbot Studio V2",
+            "icon": "🎨",
+            "description": "Out-of-process ComfyUI + Local VLM creative suite (AGPL-3.0).",
+            "endpoint": studio_base,
+            "ui_path": "desk",
+            "builtin": true,
+            "online": studio_online,
+            "managed_running": studio_online,
+            "has_key": studio_key.is_some(),
+            "enabled": true,
+        }),
+        json!({
+            "id": "qwenchauffer",
+            "name": "QwenChauffer",
+            "icon": "🚘",
+            "description": "Dual-GPU local model router & expandable Team-of-Experts swarm.",
+            "endpoint": chauffer_base,
+            "ui_path": "desk",
+            "builtin": true,
+            "online": chauffer_online,
+            "managed_running": chauffer_online,
+            "has_key": false,
+            "enabled": true,
+        }),
+    ];
 
     for item in host.expansion_hub.list() {
         if item.id == "studio" {

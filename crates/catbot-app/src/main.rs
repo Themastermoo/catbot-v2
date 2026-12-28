@@ -270,6 +270,35 @@ fn maybe_spawn_studio(
     StudioProcessGuard { child }
 }
 
+fn maybe_spawn_chauffer() -> StudioProcessGuard {
+    if std::net::TcpStream::connect_timeout(
+        &"127.0.0.1:8802".parse().unwrap(),
+        Duration::from_millis(120),
+    )
+    .is_ok()
+    {
+        return StudioProcessGuard { child: None };
+    }
+    let home = std::env::var("HOME").ok();
+    let candidates: Vec<PathBuf> = home
+        .into_iter()
+        .flat_map(|h| {
+            let root = PathBuf::from(h).join("Projects/QwenChauffer/target");
+            [root.join("release/qwen-chauffer"), root.join("debug/qwen-chauffer")]
+        })
+        .collect();
+    let Some(bin) = candidates.into_iter().find(|p| p.is_file()) else {
+        return StudioProcessGuard { child: None };
+    };
+    let child = Command::new(bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok();
+    StudioProcessGuard { child }
+}
+
 fn open_external_url(url: &str) {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return;
@@ -335,6 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         studio_addr,
         &studio_key,
     ));
+    let mut chauffer_guard = Some(maybe_spawn_chauffer());
 
     // Omit GTK application_id so GTK3 Wayland sets xdg_toplevel app_id to the binary name
     // (`catbot-v2`), matching `~/.local/share/applications/catbot-v2.desktop` on KDE Plasma.
@@ -475,6 +505,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         webview: &mut Option<wry::WebView>,
                         window: &mut Option<tao::window::Window>,
                         studio_guard: &mut Option<StudioProcessGuard>,
+                        chauffer_guard: &mut Option<StudioProcessGuard>,
                         server_guard: &mut Option<EmbeddedServerGuard>,
                         control_flow: &mut ControlFlow| {
             if let Some(t) = tray_guard {
@@ -489,6 +520,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             drop(webview.take());
             drop(window.take());
             drop(studio_guard.take());
+            drop(chauffer_guard.take());
             drop(server_guard.take());
             *control_flow = ControlFlow::Exit;
         };
@@ -535,6 +567,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         &mut webview,
                         &mut window,
                         &mut studio_guard,
+                        &mut chauffer_guard,
                         &mut server_guard,
                         control_flow,
                     );
@@ -578,6 +611,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     &mut webview,
                     &mut window,
                     &mut studio_guard,
+                    &mut chauffer_guard,
                     &mut server_guard,
                     control_flow,
                 );
@@ -592,6 +626,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 drop(webview.take());
                 drop(window.take());
                 drop(studio_guard.take());
+                drop(chauffer_guard.take());
                 drop(server_guard.take());
             }
             _ => {}

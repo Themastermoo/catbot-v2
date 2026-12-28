@@ -1,6 +1,6 @@
 //! Chat through the home door, with a stand-in for Ollama on 127.0.0.1.
 
-mod stand_in;
+use crate::stand_in;
 
 use std::time::Duration;
 

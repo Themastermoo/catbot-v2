@@ -35,6 +35,7 @@ export const state = {
   turns: [], // turns now running or waiting
   osCapabilities: null,
   botTools: [],
+  chauffeurBots: [],
   justRepliedBot: null,
 };
 
@@ -96,6 +97,7 @@ const LOADS = {
   channels: ["/rpc/v1/channels", (r) => ({ channels: r.channels || [] })],
   handoffs: ["/rpc/v1/handoffs", (r) => ({ handoffs: r.handoffs || [] })],
   inbox: ["/rpc/v1/inbox", (r) => ({ inbox: r.items || [] })],
+  localModels: ["/rpc/v1/local-models/settings", (r) => ({ chauffeurBots: r.prefs?.chauffeur_bots || [] })],
 };
 
 export async function load(...names) {

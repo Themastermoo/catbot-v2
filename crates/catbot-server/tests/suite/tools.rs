@@ -13,26 +13,38 @@ struct Doors {
     home: String,
     remote: String,
     key: String,
+    servers: Vec<tokio::task::JoinHandle<()>>,
     tmp: tempfile::TempDir,
 }
 
-async fn serve(app: axum::Router) -> String {
+impl Drop for Doors {
+    fn drop(&mut self) {
+        for task in self.servers.drain(..) {
+            task.abort();
+        }
+        let _ = self.host.shutdown();
+    }
+}
+
+async fn serve(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", door.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(door, app).await });
-    base
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(door, app).await;
+    });
+    (base, task)
 }
 
 async fn doors() -> Doors {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
-    let home = serve(build_router(Arc::clone(&host))).await;
-    let remote = serve(build_remote_router(Arc::clone(&host))).await;
+    let (home, home_task) = serve(build_router(Arc::clone(&host))).await;
+    let (remote, remote_task) = serve(build_remote_router(Arc::clone(&host))).await;
     let code = host.remote_door.create_pairing_code().unwrap();
     let paired: Value = reqwest::Client::new().post(format!("{remote}/rpc/v1/devices/pair")).json(&json!({ "code": code.code, "name": "Phone" })).send().await.unwrap().json().await.unwrap();
     let key = paired["key"].as_str().unwrap().into();
-    Doors { host, home, remote, key, tmp }
+    Doors { host, home, remote, key, servers: vec![home_task, remote_task], tmp }
 }
 
 impl Doors {

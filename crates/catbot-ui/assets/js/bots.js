@@ -1,7 +1,9 @@
 // The "Teams & Bots" box: teams with their bots, or all bots in one list.
 import { h, fill, reconcile } from "./dom.js";
 import { state, watch, load, teamMembers, botMood } from "./store.js";
+import { post, id, hasDeviceKey } from "./api.js";
 import { on } from "./events.js";
+import { attempt, toast } from "./dialogs.js";
 import { botMark, resolveColorHex } from "./mascots.js";
 import { openTeamSettings, openTeamMenu, openBotMenu, openOldChatMenu, withMenu } from "./team_menus.js";
 import { showBotSettings } from "./panels/bot_settings.js";
@@ -16,15 +18,36 @@ export function botRow(b, leadId) {
   const active = state.chatMode === "bot" && b.bot_id === state.activeBot;
   const title = b.title?.trim();
   const asks = state.asks.filter((a) => a.bot_id === b.bot_id).length;
+  const isLocal = b.engine_id === "ollama";
+  const chauffeurOn = isLocal && (state.chauffeurBots || []).includes(b.bot_id);
+  const chauffeurBtn = isLocal && !hasDeviceKey()
+    ? h("button", {
+      type: "button",
+      class: `bot-mode-btn ${chauffeurOn ? "on" : ""}`,
+      title: chauffeurOn
+        ? "QwenChauffer active (fast front-desk + Team-of-Experts escalation). Click to switch back to Direct Ollama."
+        : "Direct Ollama mode. Click to switch this bot to QwenChauffer (fast front-desk + Team-of-Experts).",
+      "aria-pressed": String(chauffeurOn),
+      onclick: async (e) => {
+        e.stopPropagation();
+        const next = !chauffeurOn;
+        const r = await attempt(() => post(`/rpc/v1/local-models/chauffeur/${id(b.bot_id)}`, { enabled: next }), { button: e.currentTarget, failed: "Could not switch local model handler" });
+        if (r?.ok) {
+          await load("localModels");
+          toast(`${b.name || b.bot_id}: ${next ? "QwenChauffer active" : "Direct Ollama"}`);
+        }
+      },
+    }, chauffeurOn ? "🚘 Chauffeur" : "⚡ Direct")
+    : null;
   const row = h("button", { class: `bot-row ${active ? "active" : ""}`, "aria-current": active ? "true" : null, data: { selectBot: b.bot_id, catFollow: true } },
     botMark(b, 28, botMood(b.bot_id), b.bot_id === state.justRepliedBot),
     h("span", { class: "bot-info" },
       h("span", { class: "bot-name" }, b.name || b.bot_id, b.bot_id === leadId ? h("span", { class: "chief-star", title: "Team Chief" }, "★") : null),
       h("span", { class: "bot-role" }, title || `@${b.bot_id}`)),
     asks ? h("span", { class: "pill pill-warn", title: "Waits for your answer" }, `${asks} ?`) : title ? h("span", { class: "bot-handle", title: `@${b.bot_id}` }, `@${b.bot_id}`) : null);
-  return h("div", { class: "row-line" }, row, withMenu(row, `More for ${b.name || b.bot_id}`, (at) => openBotMenu(at, b.bot_id)));
+  return h("div", { class: "row-line" }, row, chauffeurBtn, withMenu(row, `More for ${b.name || b.bot_id}`, (at) => openBotMenu(at, b.bot_id)));
 }
-const rowSig = (b, leadId) => JSON.stringify([b, leadId === b.bot_id, state.chatMode === "bot" && b.bot_id === state.activeBot, botMood(b.bot_id), state.asks.filter((a) => a.bot_id === b.bot_id).length, b.bot_id === state.justRepliedBot]);
+const rowSig = (b, leadId) => JSON.stringify([b, leadId === b.bot_id, state.chatMode === "bot" && b.bot_id === state.activeBot, botMood(b.bot_id), state.asks.filter((a) => a.bot_id === b.bot_id).length, b.bot_id === state.justRepliedBot, (state.chauffeurBots || []).includes(b.bot_id)]);
 
 function toggle(teamId) {
   if (!folded.delete(teamId)) folded.add(teamId);
@@ -113,7 +136,8 @@ export const botsWidget = {
         view, h("button", { class: "btn btn-sm", onclick: () => openTeamSettings(null) }, "+ Team"), h("button", { class: "btn btn-sm", onclick: () => showBotSettings(null) }, "+ Bot")),
       list);
     on("teams.changed", () => load("teams", "bots", "channels"));
-    watch(["bots", "teams", "channels", "activeBot", "activeTeamId", "activeChannelId", "chatMode", "turns", "asks", "justRepliedBot"], draw);
+    on("local_models.changed", () => load("localModels"));
+    watch(["bots", "teams", "channels", "activeBot", "activeTeamId", "activeChannelId", "chatMode", "turns", "asks", "justRepliedBot", "chauffeurBots"], draw);
     draw();
   },
 };

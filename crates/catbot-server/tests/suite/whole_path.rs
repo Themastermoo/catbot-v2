@@ -1,6 +1,6 @@
 //! Chat, AIs, team and tools together, the way the page uses them, with stand-ins for the AIs.
 
-mod stand_in;
+use crate::stand_in;
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};

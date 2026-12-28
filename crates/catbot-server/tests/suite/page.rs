@@ -1,6 +1,6 @@
 //! The page over HTTP: both doors serve it whole, with its policy, and never an older version's files.
 
-mod stand_in;
+use crate::stand_in;
 
 use catbot_foundation::HostConfig;
 use catbot_server::{AssembledHost, build_remote_router, build_router};
@@ -99,7 +99,7 @@ async fn the_first_looks_of_the_page_are_answered_as_it_reads_them() {
     look(&format!("/rpc/v1/threads/{chat}/context"), &[("/used_tokens", "number"), ("/limit_tokens", "number"), ("/percent", "number"), ("/parts", "object")]).await;
 
     // Nothing that the page's own list names is left out above.
-    let list = include_str!("../../catbot-ui/assets/js/store.js");
+    let list = include_str!("../../../catbot-ui/assets/js/store.js");
     let named: Vec<&str> = list.split('"').filter(|w| w.starts_with("/api/") || w.starts_with("/rpc/v1/")).collect();
     assert!(named.len() > 15, "{named:?}");
     for path in named {
@@ -148,6 +148,8 @@ async fn ollamas_models_are_found_without_being_asked_for() {
     let ollama = engines["engines"].as_array().unwrap().iter().find(|e| e["id"] == "ollama").unwrap();
     assert_eq!((ollama["ready"].as_bool(), ollama["models"][0]["id"].as_str()), (Some(true), Some("seedling:4b")));
     assert_eq!(home.get("/rpc/v1/infer/slots").await["slots"][0]["slot"]["model_name"], "seedling:4b");
+    home.host.close_chat().await;
+    home.host.shutdown().unwrap();
 }
 
 #[tokio::test]

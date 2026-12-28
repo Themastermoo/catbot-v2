@@ -565,6 +565,7 @@ dependencies = [
  "desktop-pets",
  "drive-targets",
  "email-box",
+ "engine-api",
  "engine-bridge",
  "engine-hub",
  "engine-port",

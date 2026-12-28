@@ -64,18 +64,34 @@ async fn chat(State(ollama): State<Ollama>, Json(body): Json<Value>) -> Response
 }
 
 pub async fn listen(app: Router) -> SocketAddr {
+    listen_task(app).await.0
+}
+
+pub async fn listen_task(app: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    addr
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, task)
 }
 
 pub struct Home {
-    pub tmp: Arc<tempfile::TempDir>,
     pub host: Arc<AssembledHost>,
     pub ollama: Ollama,
     pub base: String,
     pub http: reqwest::Client,
+    servers: Vec<tokio::task::JoinHandle<()>>,
+    // Declared last so background server tasks and `host` drop before the temp dir is removed.
+    pub tmp: Arc<tempfile::TempDir>,
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        for task in self.servers.drain(..) {
+            task.abort();
+        }
+    }
 }
 
 pub fn write(path: &Path, text: &str) {
@@ -112,12 +128,21 @@ impl Home {
         };
         let host = AssembledHost::boot(config, in_memory, Some(vec![])).unwrap();
         let ollama = Ollama::default();
-        let ai = listen(Router::new().route("/api/chat", post(chat)).with_state(ollama.clone())).await;
+        let (ai, ai_task) = listen_task(Router::new().route("/api/chat", post(chat)).with_state(ollama.clone())).await;
         host.engine_hub.set_url_override("ollama", format!("http://{ai}"));
         host.start();
         let app = build_router(host.clone());
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        Self { tmp, host, ollama, base: format!("http://{addr}"), http: reqwest::Client::builder().no_proxy().build().unwrap() }
+        let app_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            host,
+            ollama,
+            base: format!("http://{addr}"),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            servers: vec![ai_task, app_task],
+            tmp,
+        }
     }
 
     pub async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
