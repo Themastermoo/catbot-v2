@@ -706,7 +706,9 @@ async fn m3_unsafe_codex_roots_rejected_and_other_bot_workspace_protected() {
     let mem = tmp.path().join("memory");
     let fake_user_home = tmp.path().join("fake_user");
     let ssh_dir = fake_user_home.join(".ssh");
+    let macos_keychains = fake_user_home.join("Library/Keychains");
     std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::create_dir_all(&macos_keychains).unwrap();
 
     let host = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
     let palette_ws = home.join("bots/palette");
@@ -717,6 +719,7 @@ async fn m3_unsafe_codex_roots_rejected_and_other_bot_workspace_protected() {
         PathBuf::from("/"),
         fake_user_home.clone(),
         ssh_dir.clone(),
+        macos_keychains.clone(),
         home.clone(),
         home.join("bots"),
         palette_ws.clone(),

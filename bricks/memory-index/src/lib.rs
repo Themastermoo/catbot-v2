@@ -438,7 +438,34 @@ pub(crate) fn open_hardened_regular_file_under(
             .to_string_lossy()
             .replace('\\', "/")
     };
-    #[cfg(all(unix, not(target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    let opened_rel = {
+        use std::ffi::{CStr, OsStr};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf = [0u8; libc::PATH_MAX as usize];
+        let rc = unsafe {
+            libc::fcntl(
+                f.as_raw_fd(),
+                libc::F_GETPATH,
+                buf.as_mut_ptr() as *mut libc::c_char,
+            )
+        };
+        if rc < 0 {
+            return Err(MemoryError::NoNote);
+        }
+        let cstr = CStr::from_bytes_until_nul(&buf).map_err(|_| MemoryError::NoNote)?;
+        let opened_real = PathBuf::from(OsStr::from_bytes(cstr.to_bytes()));
+        if opened_real != expected_canon {
+            return Err(MemoryError::NoNote);
+        }
+        opened_real
+            .strip_prefix(canon_root)
+            .map_err(|_| MemoryError::NoNote)?
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     let opened_rel = {
         use std::os::unix::fs::MetadataExt;
         let check_canon = expected_canon.canonicalize().map_err(|_| MemoryError::NoNote)?;

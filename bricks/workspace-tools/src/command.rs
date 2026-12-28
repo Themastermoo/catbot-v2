@@ -287,6 +287,22 @@ pub(crate) async fn run_command_for(
             cmd.env_remove(&name);
         }
     }
+    // Apps launched from Finder/Dock on macOS inherit a minimal PATH without Homebrew or /usr/local/bin.
+    #[cfg(target_os = "macos")]
+    {
+        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        for extra in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
+            let p = PathBuf::from(extra);
+            if p.is_dir() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            cmd.env("PATH", joined);
+        }
+    }
     let mut child = cmd
         .current_dir(folder)
         .stdin(std::process::Stdio::null())

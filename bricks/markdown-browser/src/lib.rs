@@ -344,8 +344,9 @@ fn open_readonly_nonblock_nofollow(path: &Path) -> Result<std::fs::File, BrowseE
 
 /// Opens `path` non-blocking with no-follow, verifies the opened handle is a regular file
 /// contained inside `pinned_root` (re-verifying `pinned_root` identity before and after open,
-/// and verifying the opened descriptor's kernel-resolved path on Linux via `/proc/self/fd/<fd>`),
-/// checks `fstat` size before reading, and performs a bounded read (`M2`, `M3`, `S6`).
+/// and verifying the opened descriptor's kernel-resolved path via `/proc/self/fd/<fd>` on Linux
+/// or `fcntl(F_GETPATH)` on macOS), checks `fstat` size before reading, and performs a bounded
+/// read (`M2`, `M3`, `S6`).
 fn read_bounded_regular_file_under(
     pinned_root: &PinnedRoot,
     path: &Path,
@@ -372,7 +373,35 @@ fn read_bounded_regular_file_under(
             )));
         }
     }
-    #[cfg(all(unix, not(target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, OsStr};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf = [0u8; libc::PATH_MAX as usize];
+        let rc = unsafe {
+            libc::fcntl(
+                f.as_raw_fd(),
+                libc::F_GETPATH,
+                buf.as_mut_ptr() as *mut libc::c_char,
+            )
+        };
+        if rc < 0 {
+            return Err(BrowseError::Refused(format!(
+                "could not verify opened handle path: '{label}'"
+            )));
+        }
+        let cstr = CStr::from_bytes_until_nul(&buf).map_err(|_| {
+            BrowseError::Refused(format!("could not verify opened handle path: '{label}'"))
+        })?;
+        let opened_real = PathBuf::from(OsStr::from_bytes(cstr.to_bytes()));
+        if !opened_real.starts_with(canon_root) {
+            return Err(BrowseError::Refused(format!(
+                "opened file escaped pinned vault root: '{label}'"
+            )));
+        }
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     {
         use std::os::unix::fs::MetadataExt;
         let check_canon = path

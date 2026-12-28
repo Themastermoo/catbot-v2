@@ -12,7 +12,8 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(name = "catbot", version, about = "Catbot V2 local-first modular bot platform")]
 struct Cli {
-    /// Override runtime data directory (defaults to $CATBOT_V2_HOME or ~/.local/share/catbot-v2).
+    /// Override runtime data directory (defaults to $CATBOT_V2_HOME, ~/.local/share/catbot-v2 on
+    /// Linux, ~/Library/Application Support/catbot-v2 on macOS, or %LOCALAPPDATA%\CatbotV2 on Windows).
     #[arg(long, global = true)]
     home: Option<PathBuf>,
 

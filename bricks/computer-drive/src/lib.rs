@@ -552,10 +552,12 @@ pub fn probe_desktop_environment() -> DesktopEnvironmentProbe {
             .status()
             .is_ok_and(|s| s.success())
     };
+    let default_session = if cfg!(target_os = "macos") { "aqua" } else { "unknown" };
+    let default_desktop = if cfg!(target_os = "macos") { "macOS" } else { "unknown" };
     DesktopEnvironmentProbe {
         os: std::env::consts::OS.into(),
-        session_type: std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into()),
-        desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "unknown".into()),
+        session_type: std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| default_session.into()),
+        desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| default_desktop.into()),
         has_pipewire: which("pw-cli") || which("pipewire"),
         has_ydotool: which("ydotool"),
         has_xdotool: which("xdotool"),

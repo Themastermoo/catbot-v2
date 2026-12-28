@@ -9,6 +9,8 @@
 //! 5. A native `tao` + `wry` desktop window pointed at the embedded Catbot V2 Fences UI.
 
 mod crash;
+#[cfg(target_os = "macos")]
+mod macos_menu;
 mod notify;
 mod single;
 mod tray;
@@ -282,7 +284,12 @@ fn open_external_url(url: &str) {
         .stderr(Stdio::null())
         .spawn();
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(url).spawn();
+    let _ = Command::new("open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
     #[cfg(target_os = "windows")]
     let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
 }
@@ -339,6 +346,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Omit GTK application_id so GTK3 Wayland sets xdg_toplevel app_id to the binary name
     // (`catbot-v2`), matching `~/.local/share/applications/catbot-v2.desktop` on KDE Plasma.
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    macos_menu::install();
     let proxy = event_loop.create_proxy();
 
     single::listen(proxy.clone());
@@ -538,6 +547,11 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         &mut server_guard,
                         control_flow,
                     );
+                }
+            }
+            Event::Reopen { .. } => {
+                if let Some(ref w) = window {
+                    bring_window_forward(w, &focused);
                 }
             }
             Event::UserEvent(AppEvent::ShowWindow) => {

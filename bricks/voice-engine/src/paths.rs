@@ -106,16 +106,26 @@ pub struct VoicePaths {
 }
 
 impl VoicePaths {
-    /// Uses `~/.local/share/catbot/voice` (respecting `XDG_DATA_HOME` if set).
+    /// Uses `~/.local/share/catbot/voice` on Linux (respecting `XDG_DATA_HOME`),
+    /// or `~/Library/Application Support/catbot-v2/voice` on macOS.
     pub fn default_user_dir() -> Self {
-        let base = std::env::var_os("XDG_DATA_HOME")
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+            return Self {
+                root: PathBuf::from(xdg).join("catbot").join("voice"),
+            };
+        }
+        let home = std::env::var_os("HOME")
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|s| !s.is_empty())
-                    .map(|h| PathBuf::from(h).join(".local").join("share"))
-            })
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|s| !s.is_empty()))
+            .map(PathBuf::from);
+        if cfg!(target_os = "macos") {
+            let root = home
+                .map(|h| h.join("Library").join("Application Support").join("catbot-v2").join("voice"))
+                .unwrap_or_else(|| PathBuf::from("catbot").join("voice"));
+            return Self { root };
+        }
+        let base = home
+            .map(|h| h.join(".local").join("share"))
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
             root: base.join("catbot").join("voice"),

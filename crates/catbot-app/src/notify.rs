@@ -116,35 +116,78 @@ fn waiting_count(host: &AssembledHost) -> usize {
     asks + unread
 }
 
+#[cfg(target_os = "macos")]
+fn send_macos_notification(title: &str, body: &str) -> Result<(), String> {
+    let out = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e",
+            "end run",
+            "--",
+            title,
+            body,
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("failed to launch osascript: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("osascript exited with {}", out.status)
+        } else {
+            stderr
+        })
+    }
+}
+
 fn show_notice(notice: DesktopNotice, proxy: EventLoopProxy<AppEvent>) {
     let _ = std::thread::Builder::new().name("catbot-v2-notify".into()).spawn(move || {
-        let mut n = notify_rust::Notification::new();
-        n.appname("Catbot V2")
-            .icon("catbot-v2")
-            .summary(&notice.title)
-            .body(&notice.body);
-        #[cfg(target_os = "linux")]
-        n.action("default", "Open");
-
-        #[cfg(target_os = "linux")]
-        if let Ok(handle) = n.show() {
-            handle.wait_for_action(|action| {
-                if action != "__closed" {
-                    let event = match (&notice.bot_id, &notice.thread_id) {
-                        (Some(bot_id), thread_id) => AppEvent::OpenChat {
-                            bot_id: bot_id.clone(),
-                            thread_id: thread_id.clone(),
-                        },
-                        _ => AppEvent::ShowWindow,
-                    };
-                    let _ = proxy.send_event(event);
-                }
-            });
-        }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
             let _ = proxy;
-            let _ = n.show();
+            if let Err(err) = send_macos_notification(&notice.title, &notice.body) {
+                eprintln!("catbot-v2: desktop notification failed: {err}");
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut n = notify_rust::Notification::new();
+            n.appname("Catbot V2")
+                .icon("catbot-v2")
+                .summary(&notice.title)
+                .body(&notice.body)
+                .action("default", "Open");
+            if let Ok(handle) = n.show() {
+                handle.wait_for_action(|action| {
+                    if action != "__closed" {
+                        let event = match (&notice.bot_id, &notice.thread_id) {
+                            (Some(bot_id), thread_id) => AppEvent::OpenChat {
+                                bot_id: bot_id.clone(),
+                                thread_id: thread_id.clone(),
+                            },
+                            _ => AppEvent::ShowWindow,
+                        };
+                        let _ = proxy.send_event(event);
+                    }
+                });
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = proxy;
+            let mut n = notify_rust::Notification::new();
+            n.appname("Catbot V2")
+                .icon("catbot-v2")
+                .summary(&notice.title)
+                .body(&notice.body);
+            if let Err(err) = n.show() {
+                eprintln!("catbot-v2: desktop notification failed: {err}");
+            }
         }
     });
 }
@@ -152,12 +195,26 @@ fn show_notice(notice: DesktopNotice, proxy: EventLoopProxy<AppEvent>) {
 /// One-time subtle notice the first time closing the window tucks Catbot V2 into the tray.
 pub fn show_tray_hint() {
     let _ = std::thread::Builder::new().name("catbot-v2-tray-hint".into()).spawn(|| {
-        let _ = notify_rust::Notification::new()
-            .appname("Catbot V2")
-            .icon("catbot-v2")
-            .summary("Catbot V2 is running in the tray")
-            .body("Bots and schedules keep working. Click the tray icon to reopen, or right-click to Quit.")
-            .show();
+        let title = "Catbot V2 is running in the tray";
+        let body = "Bots and schedules keep working. Click the tray icon to reopen, or right-click to Quit.";
+        #[cfg(target_os = "macos")]
+        {
+            if let Err(err) = send_macos_notification(title, body) {
+                eprintln!("catbot-v2: tray hint notification failed: {err}");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Err(err) = notify_rust::Notification::new()
+                .appname("Catbot V2")
+                .icon("catbot-v2")
+                .summary(title)
+                .body(body)
+                .show()
+            {
+                eprintln!("catbot-v2: tray hint notification failed: {err}");
+            }
+        }
     });
 }
 

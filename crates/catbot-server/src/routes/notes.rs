@@ -143,13 +143,19 @@ fn open_dir_in_file_manager(dir: &std::path::Path) -> Result<(), ErrResp> {
         c.arg(dir);
         c
     };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(dir);
+        c
+    };
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = Command::new("explorer");
         c.arg(dir);
         c
     };
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let mut cmd = {
         let mut c = Command::new("open");
         c.arg(dir);

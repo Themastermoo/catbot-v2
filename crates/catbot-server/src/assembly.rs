@@ -178,8 +178,23 @@ pub fn validate_codex_root_with_starter(
     #[cfg(unix)]
     {
         const SYSTEM_DIRS: &[&str] = &[
-            "/etc", "/var", "/usr", "/proc", "/sys", "/dev", "/boot", "/root", "/bin", "/sbin",
-            "/lib", "/lib64",
+            "/etc",
+            "/var",
+            "/usr",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/boot",
+            "/root",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/System",
+            "/Library",
+            "/private/etc",
+            "/private/var/db",
+            "/private/var/root",
         ];
         for sys in SYSTEM_DIRS {
             let sp = Path::new(sys);
@@ -224,6 +239,11 @@ pub fn validate_codex_root_with_starter(
             ".local/share/keyrings",
             ".mozilla",
             ".chrome",
+            "Library/Keychains",
+            "Library/Cookies",
+            "Library/Safari",
+            "Library/Mail",
+            "Library/Messages",
             "AppData/Roaming",
             "AppData/Local/Microsoft",
         ];

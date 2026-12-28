@@ -20,7 +20,9 @@ pub const EVENT_BUS_CONTRACT: &str = "event.bus/v1";
 /// Typed runtime configuration loaded by `catbot-foundation`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostConfig {
-    /// Runtime data directory (`~/.local/share/catbot-v2` or `$CATBOT_V2_HOME`).
+    /// Runtime data directory (`~/.local/share/catbot-v2` on Linux,
+    /// `~/Library/Application Support/catbot-v2` on macOS, `%LOCALAPPDATA%\CatbotV2` on Windows,
+    /// or `$CATBOT_V2_HOME`).
     pub home_dir: PathBuf,
     /// Loopback address for Home Door (`127.0.0.1` only).
     pub listen_addr: SocketAddr,
@@ -36,6 +38,25 @@ pub struct HostConfig {
 /// The desktop shell, CLI and default configuration must agree and leave V1 on 8788.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8798";
 
+impl HostConfig {
+    /// Platform default data directory under `user_home` when `$CATBOT_V2_HOME` is unset.
+    pub fn default_home_dir_for(user_home: &Path) -> PathBuf {
+        if cfg!(windows) {
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("CatbotV2"))
+                .unwrap_or_else(|| user_home.join("CatbotV2"))
+        } else if cfg!(target_os = "macos") {
+            user_home
+                .join("Library")
+                .join("Application Support")
+                .join("catbot-v2")
+        } else {
+            user_home.join(".local").join("share").join("catbot-v2")
+        }
+    }
+}
+
 impl Default for HostConfig {
     fn default() -> Self {
         let user_home = std::env::var_os("HOME")
@@ -47,15 +68,7 @@ impl Default for HostConfig {
         let home_dir = std::env::var_os("CATBOT_V2_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                if cfg!(windows) {
-                    std::env::var_os("LOCALAPPDATA")
-                        .map(|d| PathBuf::from(d).join("CatbotV2"))
-                        .unwrap_or_else(|| user_home.join("CatbotV2"))
-                } else {
-                    user_home.join(".local").join("share").join("catbot-v2")
-                }
-            });
+            .unwrap_or_else(|| Self::default_home_dir_for(&user_home));
 
         let codex = user_home.join("VaultCodex");
         let memory = user_home.join("CatbotMemory");
@@ -638,6 +651,7 @@ mod tests {
         if std::env::var("CATBOT_TEST_M6_CHILD").as_deref() == Ok("1") {
             let cfg = HostConfig::default();
             let expected_home = PathBuf::from(std::env::var("HOME").unwrap());
+            assert_eq!(cfg.home_dir, HostConfig::default_home_dir_for(&expected_home));
             assert_eq!(cfg.codex_vault, Some(expected_home.join("VaultCodex")));
             assert_eq!(cfg.memory_vault, Some(expected_home.join("CatbotMemory")));
             assert_eq!(cfg.codex_env.as_deref(), Some("/synthetic/codex"));
@@ -667,5 +681,17 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[test]
+    fn default_home_dir_matches_platform_convention() {
+        let base = Path::new("/tmp/example-user");
+        let dir = HostConfig::default_home_dir_for(base);
+        #[cfg(target_os = "macos")]
+        assert_eq!(dir, base.join("Library/Application Support/catbot-v2"));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(dir, base.join(".local/share/catbot-v2"));
+        #[cfg(windows)]
+        assert!(dir.ends_with("CatbotV2"));
     }
 }

@@ -3,7 +3,7 @@ name = "catbot-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Catbot V2 standalone native desktop application (embedded host + GTK/WebKitGTK webview + tray + notifications)"
+description = "Catbot V2 standalone native desktop application (embedded host + native webview + tray + notifications)"
 
 [[bin]]
 name = "catbot-v2"
@@ -13,12 +13,19 @@ path = "src/main.rs"
 catbot-foundation.workspace = true
 catbot-server.workspace = true
 chrono.workspace = true
-notify-rust = "4.19"
 serde_json.workspace = true
 tao.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 wry.workspace = true
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = "4.19"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.4", features = ["blocking"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }

@@ -1,0 +1,74 @@
+name: macOS Release Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - macos-release
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          rustc --version
+          cargo --version
+
+      - name: Run workspace tests
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test-output.log
+          SUMMARY="$(awk '/^test result:/{p+=$4; f+=$6; i+=$8} END{printf "%d passed, %d failed, %d ignored", p, f, i}' test-output.log)"
+          echo "macOS ${{ matrix.arch }} test summary: ${SUMMARY}"
+          echo "### macOS ${{ matrix.arch }} (\`${{ matrix.target }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tests: **${SUMMARY}**" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and package Catbot V2.app
+        run: |
+          chmod +x scripts/build-macos-app.sh
+          ./scripts/build-macos-app.sh ${{ matrix.arch }}
+          SHA_FILE="$(ls dist/catbot-v2-*-macos-${{ matrix.arch }}.zip.sha256 | head -1)"
+          ZIP_NAME="$(awk '{print $2}' "$SHA_FILE")"
+          SHA_VAL="$(awk '{print $1}' "$SHA_FILE")"
+          echo "- Artifact: \`${ZIP_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SHA-256: \`${SHA_VAL}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS artifact and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: catbot-v2-macos-${{ matrix.arch }}
+          path: |
+            dist/catbot-v2-*-macos-${{ matrix.arch }}.zip
+            dist/catbot-v2-*-macos-${{ matrix.arch }}.zip.sha256
+            dist/catbot-v2-*-macos-${{ matrix.arch }}.zip.build.json
+          if-no-files-found: error
+          retention-days: 30

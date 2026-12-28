@@ -75,11 +75,23 @@ pub struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     pub fn new() -> std::io::Result<Self> {
-        let name = format!("catbot-{}", uuid::Uuid::new_v4());
+        // Short random name keeps Unix socket paths (`<dir>/approve.sock`) well below macOS's
+        // 104-byte `sun_path` limit even under `/var/folders/.../T/`.
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..16];
+        let name = format!("cb-{suffix}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+            let mut base = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .filter(|d| d.is_dir())
+                .unwrap_or_else(std::env::temp_dir);
+            if base.as_os_str().len() > 64 {
+                let fallback = PathBuf::from("/tmp");
+                if fallback.is_dir() {
+                    base = fallback;
+                }
+            }
             let dir = base.join(name);
             std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
             Ok(Self(dir))
@@ -114,4 +126,25 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         options.mode(0o600);
     }
     options.open(path)?.write_all(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_socket_path_fits_macos_sun_path_limit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = PrivateDir::new().unwrap();
+        let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let sock = dir.path().join("approve.sock");
+        assert!(
+            sock.as_os_str().len() < 104,
+            "socket path too long for macOS sun_path: {} ({} bytes)",
+            sock.display(),
+            sock.as_os_str().len()
+        );
+    }
 }

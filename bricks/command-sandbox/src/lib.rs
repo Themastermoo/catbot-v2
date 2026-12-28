@@ -61,6 +61,10 @@ pub struct SandboxCommand {
 pub enum SandboxError {
     #[error("invalid sandbox mode '{0}' (expected inherit, on, or off)")]
     InvalidMode(String),
+    #[cfg(target_os = "macos")]
+    #[error("command sandboxing (Linux bubblewrap/bwrap) is not supported on macOS")]
+    BackendUnavailable,
+    #[cfg(not(target_os = "macos"))]
     #[error("bubblewrap (bwrap) is not installed on this machine")]
     BackendUnavailable,
     #[error("database error: {0}")]

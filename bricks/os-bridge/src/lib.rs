@@ -1,4 +1,5 @@
-//! Direct Native OS Connectors for Kubuntu (Linux/KDE/D-Bus/systemd/Wayland) and Windows
+//! Direct Native OS Connectors for Kubuntu (Linux/KDE/D-Bus/systemd/Wayland), macOS
+//! (AppKit/open/osascript/pbcopy/pbpaste/launchctl), and Windows
 //! (WinRT/COM/PowerShell/Services/Clipboard) plus approval-gated shell/script execution (`os.bridge/v1`).
 //!
 //! Lets bots act directly on the user's PC via typed OS connectors without fragile shell quoting,
@@ -126,6 +127,8 @@ impl OsBridge {
             .unwrap_or_else(|_| {
                 if cfg!(windows) {
                     "Windows".into()
+                } else if cfg!(target_os = "macos") {
+                    "macOS".into()
                 } else {
                     std::env::consts::OS.into()
                 }
@@ -143,6 +146,11 @@ impl OsBridge {
             connectors.push("kubuntu.kde_dbus".into());
             connectors.push("kubuntu.systemd_user".into());
             connectors.push("kubuntu.wayland_clipboard".into());
+        } else if cfg!(target_os = "macos") {
+            connectors.push("macos.open".into());
+            connectors.push("macos.clipboard".into());
+            connectors.push("macos.osascript_notify".into());
+            connectors.push("macos.launchctl".into());
         } else if cfg!(windows) {
             connectors.push("windows.winrt_toast".into());
             connectors.push("windows.services".into());
@@ -150,6 +158,8 @@ impl OsBridge {
         }
         let shells = if cfg!(windows) {
             vec!["powershell".into(), "pwsh".into()]
+        } else if cfg!(target_os = "macos") {
+            vec!["zsh".into(), "bash".into(), "sh".into()]
         } else {
             vec!["bash".into(), "sh".into()]
         };
@@ -301,33 +311,61 @@ fn run_capture(program: &str, args: &[&str]) -> Result<String, OsBridgeError> {
 }
 
 fn run_system_info() -> OsActionResult {
-    let hostname = std::fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| std::env::var("COMPUTERNAME").unwrap_or_else(|_| "local-pc".into()));
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| std::env::consts::OS.into());
+    let hostname = if cfg!(target_os = "macos") {
+        run_capture("scutil", &["--get", "ComputerName"])
+            .or_else(|_| run_capture("hostname", &[]))
+            .unwrap_or_else(|_| "local-mac".into())
+    } else {
+        std::fs::read_to_string("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| {
+                std::env::var("COMPUTERNAME").unwrap_or_else(|_| "local-pc".into())
+            })
+    };
+    let desktop = if cfg!(target_os = "macos") {
+        "macOS".into()
+    } else {
+        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| std::env::consts::OS.into())
+    };
     let uptime = if cfg!(target_os = "linux") {
         run_capture("uptime", &["-p"]).unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        run_capture("uptime", &[]).unwrap_or_default()
     } else {
         String::new()
     };
     let disk = if cfg!(target_os = "linux") {
         run_capture("df", &["-h", "--output=source,size,used,avail,pcent,target", "/"])
             .unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        run_capture("df", &["-h", "/"]).unwrap_or_default()
     } else {
         String::new()
     };
     let mem = if cfg!(target_os = "linux") {
         run_capture("free", &["-h"]).unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        run_capture("sysctl", &["-n", "hw.memsize"])
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|bytes| {
+                let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                format!("{gib:.1} GiB total")
+            })
+            .unwrap_or_default()
     } else {
         String::new()
     };
+    let connector = if cfg!(target_os = "linux") {
+        "kubuntu.system_info"
+    } else if cfg!(target_os = "macos") {
+        "macos.system_info"
+    } else {
+        "windows.system_info"
+    };
     OsActionResult {
         ok: true,
-        connector: if cfg!(target_os = "linux") {
-            "kubuntu.system_info".into()
-        } else {
-            "windows.system_info".into()
-        },
+        connector: connector.into(),
         platform: std::env::consts::OS.into(),
         output: json!({
             "hostname": hostname,
@@ -348,6 +386,9 @@ fn run_list_processes(filter: Option<&str>) -> OsActionResult {
             &["-NoProfile", "-Command", "Get-Process | Select-Object -First 40 Id,ProcessName,CPU | ConvertTo-Json -Compress"],
         )
         .unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        // BSD ps on macOS uses `-r` to sort by CPU usage (GNU `--sort` is unsupported).
+        run_capture("ps", &["-e", "-r", "-o", "pid,pcpu,pmem,comm"]).unwrap_or_default()
     } else {
         run_capture("ps", &["-eo", "pid,pcpu,pmem,comm", "--sort=-pcpu"]).unwrap_or_default()
     };
@@ -400,13 +441,16 @@ fn run_open_target(target: &str) -> Result<OsActionResult, OsBridgeError> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| OsBridgeError::Exec(e.to_string()))?;
+    let connector = if cfg!(target_os = "linux") {
+        "kubuntu.xdg_open"
+    } else if cfg!(target_os = "macos") {
+        "macos.open"
+    } else {
+        "windows.start_process"
+    };
     Ok(OsActionResult {
         ok: true,
-        connector: if cfg!(target_os = "linux") {
-            "kubuntu.xdg_open".into()
-        } else {
-            "windows.start_process".into()
-        },
+        connector: connector.into(),
         platform: std::env::consts::OS.into(),
         output: json!({ "opened": trimmed }),
     })
@@ -417,19 +461,67 @@ fn run_launch_app(app: &str, args: &[String]) -> Result<OsActionResult, OsBridge
     if trimmed.is_empty() || trimmed.contains(['\n', '\r', '\0']) {
         return Err(OsBridgeError::Invalid("invalid app name".into()));
     }
-    let child = Command::new(trimmed)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| OsBridgeError::Exec(format!("launch '{trimmed}' failed: {e}")))?;
-    Ok(OsActionResult {
-        ok: true,
-        connector: "os.launch_app".into(),
-        platform: std::env::consts::OS.into(),
-        output: json!({ "app": trimmed, "pid": child.id() }),
-    })
+    #[cfg(target_os = "macos")]
+    {
+        let open_via_app = |name: &str, app_args: &[String]| -> Result<OsActionResult, OsBridgeError> {
+            let mut cmd = Command::new("open");
+            cmd.arg("-a").arg(name);
+            if !app_args.is_empty() {
+                cmd.arg("--args").args(app_args);
+            }
+            let child = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| OsBridgeError::Exec(format!("launch '{name}' failed: {e}")))?;
+            Ok(OsActionResult {
+                ok: true,
+                connector: "macos.open_app".into(),
+                platform: "macos".into(),
+                output: json!({ "app": name, "pid": child.id() }),
+            })
+        };
+        if trimmed.ends_with(".app") {
+            return open_via_app(trimmed, args);
+        }
+        match Command::new(trimmed)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => {
+                return Ok(OsActionResult {
+                    ok: true,
+                    connector: "os.launch_app".into(),
+                    platform: "macos".into(),
+                    output: json!({ "app": trimmed, "pid": child.id() }),
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return open_via_app(trimmed, args);
+            }
+            Err(e) => return Err(OsBridgeError::Exec(format!("launch '{trimmed}' failed: {e}"))),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let child = Command::new(trimmed)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| OsBridgeError::Exec(format!("launch '{trimmed}' failed: {e}")))?;
+        Ok(OsActionResult {
+            ok: true,
+            connector: "os.launch_app".into(),
+            platform: std::env::consts::OS.into(),
+            output: json!({ "app": trimmed, "pid": child.id() }),
+        })
+    }
 }
 
 fn run_notify(title: &str, body: &str) -> Result<OsActionResult, OsBridgeError> {
@@ -452,6 +544,30 @@ fn run_notify(title: &str, body: &str) -> Result<OsActionResult, OsBridgeError> 
         }
         Err(OsBridgeError::Exec("notify-send unavailable".into()))
     }
+    #[cfg(target_os = "macos")]
+    {
+        // Pass title and body via argv so arbitrary text is never interpolated into AppleScript.
+        let _ = run_capture(
+            "osascript",
+            &[
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+                title,
+                body,
+            ],
+        )?;
+        Ok(OsActionResult {
+            ok: true,
+            connector: "macos.osascript_notify".into(),
+            platform: "macos".into(),
+            output: json!({ "title": title, "body": body }),
+        })
+    }
     #[cfg(target_os = "windows")]
     {
         let ps = format!(
@@ -466,7 +582,7 @@ fn run_notify(title: &str, body: &str) -> Result<OsActionResult, OsBridgeError> 
             output: json!({ "title": title, "body": body }),
         })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (title, body);
         Err(OsBridgeError::Unsupported(std::env::consts::OS))
@@ -486,6 +602,16 @@ fn run_clipboard_read() -> Result<OsActionResult, OsBridgeError> {
             output: json!({ "text": text }),
         })
     }
+    #[cfg(target_os = "macos")]
+    {
+        let text = run_capture("pbpaste", &[])?;
+        Ok(OsActionResult {
+            ok: true,
+            connector: "macos.clipboard".into(),
+            platform: "macos".into(),
+            output: json!({ "text": text }),
+        })
+    }
     #[cfg(target_os = "windows")]
     {
         let text = run_capture("powershell", &["-NoProfile", "-Command", "Get-Clipboard"])?;
@@ -496,7 +622,7 @@ fn run_clipboard_read() -> Result<OsActionResult, OsBridgeError> {
             output: json!({ "text": text }),
         })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         Err(OsBridgeError::Unsupported(std::env::consts::OS))
     }
@@ -542,6 +668,38 @@ fn run_clipboard_write(text: &str) -> Result<OsActionResult, OsBridgeError> {
             output: json!({ "written_bytes": text.len() }),
         })
     }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        let mut child = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| OsBridgeError::Exec(format!("pbcopy: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| OsBridgeError::Exec(format!("pbcopy stdin: {e}")))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| OsBridgeError::Exec(format!("pbcopy: {e}")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(OsBridgeError::Exec(if err.is_empty() {
+                format!("pbcopy exited with {}", out.status)
+            } else {
+                err
+            }));
+        }
+        Ok(OsActionResult {
+            ok: true,
+            connector: "macos.clipboard".into(),
+            platform: "macos".into(),
+            output: json!({ "written_bytes": text.len() }),
+        })
+    }
     #[cfg(target_os = "windows")]
     {
         let _ = run_capture(
@@ -555,7 +713,7 @@ fn run_clipboard_write(text: &str) -> Result<OsActionResult, OsBridgeError> {
             output: json!({ "written_bytes": text.len() }),
         })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = text;
         Err(OsBridgeError::Unsupported(std::env::consts::OS))
@@ -594,6 +752,38 @@ fn run_user_service(action: ServiceAction, service: &str) -> Result<OsActionResu
             }),
         })
     }
+    #[cfg(target_os = "macos")]
+    {
+        let uid = run_capture("id", &["-u"])?;
+        let target = format!("gui/{uid}/{clean}");
+        let (verb, args): (&str, Vec<&str>) = match action {
+            ServiceAction::Status => ("print", vec!["print", &target]),
+            ServiceAction::Start => ("kickstart", vec!["kickstart", &target]),
+            ServiceAction::Stop => ("kill", vec!["kill", "SIGTERM", &target]),
+            ServiceAction::Restart => ("kickstart -k", vec!["kickstart", "-k", &target]),
+        };
+        let out = Command::new("launchctl")
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| OsBridgeError::Exec(format!("launchctl: {e}")))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(OsActionResult {
+            ok: out.status.success(),
+            connector: "macos.launchctl".into(),
+            platform: "macos".into(),
+            output: json!({
+                "service": clean,
+                "action": verb,
+                "exit_code": out.status.code().unwrap_or(-1),
+                "output": text.chars().take(2000).collect::<String>(),
+            }),
+        })
+    }
     #[cfg(target_os = "windows")]
     {
         let cmdlet = match action {
@@ -611,7 +801,7 @@ fn run_user_service(action: ServiceAction, service: &str) -> Result<OsActionResu
             output: json!({ "service": clean, "action": cmdlet, "output": text }),
         })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (action, clean);
         Err(OsBridgeError::Unsupported(std::env::consts::OS))
@@ -705,6 +895,19 @@ mod tests {
             .execute("codemonkey", "plan", OsAction::SystemInfo)
             .unwrap();
         assert!(info.ok);
+
+        // Read-only process listing returns non-empty output on Linux, macOS, and Windows.
+        let procs = bridge
+            .execute("codemonkey", "plan", OsAction::ListProcesses { filter: None })
+            .unwrap();
+        assert!(procs.ok);
+        assert!(
+            procs.output["lines"]
+                .as_array()
+                .is_some_and(|lines| !lines.is_empty()),
+            "expected non-empty process list: {}",
+            procs.output
+        );
 
         // Mutating script is denied in default & plan mode under DenyAllGate.
         let tmp = tempfile::tempdir().unwrap();

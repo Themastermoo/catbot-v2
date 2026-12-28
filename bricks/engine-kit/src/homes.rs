@@ -69,7 +69,9 @@ impl Homes {
             dirs.extend(found.pop());
         }
         dirs.extend(self.var("APPDATA").map(|a| PathBuf::from(a).join("npm")));
-        if self.environment && !cfg!(windows) {
+        if self.environment && cfg!(target_os = "macos") {
+            dirs.extend(["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+        } else if self.environment && !cfg!(windows) {
             dirs.extend(["/usr/local/bin", "/usr/bin"].map(PathBuf::from));
         }
         dirs
