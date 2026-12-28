@@ -1,8 +1,8 @@
 // One bot's settings: who it is, its AI and the ones that stand in, its folders, and how it asks.
 import { h, fill } from "../dom.js";
 import { state, botById, engineById, load } from "../store.js";
-import { get, post, id } from "../api.js";
-import { openDialog, attempt, toast } from "../dialogs.js";
+import { get, post, del, id, hasDeviceKey } from "../api.js";
+import { openDialog, attempt, confirmDialog, toast } from "../dialogs.js";
 import { saveBot, APPROVALS } from "../bot_store.js";
 import { slug, shortWhen } from "../words.js";
 import { byHeading } from "./engines.js";
@@ -193,6 +193,21 @@ export function showBotSettings(botId) {
   part(`Folders${folders.length ? ` (${folders.length})` : ""}`, false, h("label", null, h("span", null, "Its own folder"), workspace), h("span", { class: "field-label" }, "More folders it may use"), folderBox, h("label", { class: "switch" }, codex, h("span", null, "It may use the Codex vault"))),
   botId ? part("↺ Settings history & undo", false, historyBox) : null,
   local,
-  h("div", { class: "modal-actions" }, h("button", { class: "btn", onclick: () => d.close() }, "Cancel"), h("button", { class: "btn btn-accent", type: "submit" }, botId ? "Save" : "Make this bot")));
+  h("div", { class: "modal-actions" },
+    botId && !hasDeviceKey() ? h("button", {
+      type: "button",
+      class: "btn btn-danger",
+      style: "margin-right:auto",
+      onclick: async (e) => {
+        if (!(await confirmDialog(`Delete ${bot.name}?`, `Removes ${bot.name} (@${bot.bot_id}) and its chat threads from Catbot V2. Any files on your computer stay untouched.`, "Delete bot"))) return;
+        const ok = await attempt(() => del(`/rpc/v1/bots/${id(botId)}`), { button: e.currentTarget, failed: `Could not delete ${bot.name}` });
+        if (!ok) return;
+        await load("bots", "teams", "chief", "localModels");
+        toast(`${bot.name} was deleted.`);
+        d.close();
+      },
+    }, "Delete bot…") : null,
+    h("button", { type: "button", class: "btn", onclick: () => d.close() }, "Cancel"),
+    h("button", { class: "btn btn-accent", type: "submit" }, botId ? "Save" : "Make this bot")));
   const d = openDialog({ title: botId ? `${bot.name}: settings` : "Make a bot", className: "modal-wide", body: [form] });
 }

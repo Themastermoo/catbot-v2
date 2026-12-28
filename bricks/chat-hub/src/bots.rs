@@ -280,6 +280,22 @@ impl SqliteChatHub {
             .optional()?
             .ok_or_else(|| ChatHubError::UnknownBot(bot_id.to_string()))
     }
+
+    /// Permanently deletes a bot profile, clears any team chief reference, and cascades its threads
+    /// and messages. Leaves any workspace folders on disk untouched.
+    pub fn delete_bot(&self, bot_id: &str) -> Result<bool, ChatHubError> {
+        let guard = self.ledger.lock().unwrap();
+        let conn = guard.connection();
+        let _ = conn.execute(
+            "UPDATE bot_teams SET chief_bot_id = NULL WHERE chief_bot_id = ?1",
+            params![bot_id],
+        );
+        let _ = conn.execute("DELETE FROM bot_team_members WHERE bot_id = ?1", params![bot_id]);
+        let _ = conn.execute("DELETE FROM chat_turn_queue WHERE bot_id = ?1", params![bot_id]);
+        let _ = conn.execute("DELETE FROM thread_checkpoints WHERE bot_id = ?1", params![bot_id]);
+        let n = conn.execute("DELETE FROM bot_profiles WHERE bot_id = ?1", params![bot_id])?;
+        Ok(n > 0)
+    }
 }
 
 fn map_bot_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotProfile> {

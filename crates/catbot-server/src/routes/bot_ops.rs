@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chat_hub::BotProfile;
 use chrono::Utc;
@@ -109,9 +109,46 @@ pub fn record_bot_snapshot(host: &AssembledHost, before: &BotProfile, summary: &
 
 pub fn home() -> Router<Arc<AssembledHost>> {
     Router::new()
+        .route("/rpc/v1/bots/{id}", delete(delete_bot))
         .route("/rpc/v1/bots/{id}/history", get(list_bot_history))
         .route("/rpc/v1/bots/{id}/history/{rev_id}/restore", post(restore_bot_history))
         .route("/rpc/v1/import/grok-bot", get(scan_grok_exports).post(import_grok_bot))
+}
+
+async fn delete_bot(
+    State(host): State<Arc<AssembledHost>>,
+    AxumPath(bot_id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let deleted = host
+        .chat_hub
+        .delete_bot(&bot_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    if !deleted {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "Bot not found." }))));
+    }
+
+    if host.get_chief_bot_id().as_deref() == Some(bot_id.as_str()) {
+        let _ = host.set_chief_bot_id(None);
+    }
+
+    let mut prefs = crate::local_prefs::LocalModelPrefs::load(&host.home_dir);
+    if prefs.is_pitcrew(&bot_id) {
+        prefs.set_pitcrew(&bot_id, false);
+        let _ = prefs.save(&host.home_dir);
+    }
+
+    {
+        let mut guard = host.ledger.lock().unwrap();
+        ensure_history_table(&mut guard);
+        let _ = guard.connection().execute(
+            "DELETE FROM bot_settings_history WHERE bot_id = ?1",
+            params![&bot_id],
+        );
+    }
+
+    host.publish("bots.changed", "chat-hub", json!({ "deleted": bot_id }));
+    host.publish("teams.changed", "chat-hub", json!({ "bot_deleted": bot_id }));
+    Ok(Json(json!({ "ok": true, "deleted": bot_id })))
 }
 
 async fn list_bot_history(

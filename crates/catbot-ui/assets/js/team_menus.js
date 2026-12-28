@@ -1,7 +1,7 @@
 // What a person can do with a team, a bot's place and an old team chat: the menus and their work.
 // The Teams box and the Team map both use them. Only the home computer changes teams.
 import { h, fill } from "./dom.js";
-import { state, load, botById } from "./store.js";
+import { state, set, load, botById } from "./store.js";
 import { get, post, put, del, id, hasDeviceKey } from "./api.js";
 import { shortWhen, bytes } from "./words.js";
 import { IDENTITY_COLORS } from "./mascots.js";
@@ -58,13 +58,38 @@ export const moveItems = (bot) => [
   { label: "To a new team…", run: () => openTeamSettings(null, bot) },
 ];
 
+/** Confirms and deletes a bot and its chats (workspace files on disk stay untouched). */
+export async function deleteBot(botId) {
+  const bot = botById(botId);
+  if (!bot) return false;
+  const team = teamById(bot.team_id);
+  const words = [
+    `Removes ${bot.name} (@${bot.bot_id}) and its chat threads from Catbot V2.`,
+    team?.chief_bot_id === bot.bot_id ? `${team.name} will no longer have a team chief.` : "",
+    state.chiefBotId === bot.bot_id ? "Your Chief of Staff slot will be cleared." : "",
+    "Any project or workspace files on your computer stay untouched.",
+  ];
+  if (!(await confirmDialog(`Delete ${bot.name}?`, words.filter(Boolean).join(" "), "Delete bot"))) return false;
+  const ok = await attempt(() => del(`/rpc/v1/bots/${id(botId)}`), { failed: `Could not delete ${bot.name}` });
+  if (!ok) return false;
+  await load("bots", "teams", "chief", "localModels");
+  if (state.activeBot === botId) {
+    const next = state.bots[0]?.bot_id || null;
+    set({ activeBot: next });
+    if (next) say("catbot:open-bot", next);
+  }
+  toast(`${bot.name} was deleted.`);
+  return true;
+}
+
 export function openBotMenu(at, botId) {
   const bot = botById(botId);
   if (!bot) return;
   openMenu(at, [
     { label: "Open chat", run: () => say("catbot:open-bot", botId) },
     { label: "Settings", run: () => showBotSettings(botId) }, null,
-    ...moveItems(bot),
+    ...moveItems(bot), null,
+    { label: "Delete bot…", danger: true, run: () => deleteBot(botId) },
   ]);
 }
 
