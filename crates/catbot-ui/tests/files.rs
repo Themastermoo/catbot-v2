@@ -62,6 +62,20 @@ fn every_import_leads_to_a_file() {
                 }
             }
             assert!(files.contains(&at.join("/")), "{path} imports {from}, which is not there");
+            if let (Some(open), Some(close)) = (line.find('{'), line.find('}')) {
+                let target_text = std::fs::read_to_string(folder().join(at.join("/"))).unwrap();
+                for raw in line[open + 1..close].split(',') {
+                    let sym = raw.trim().split(" as ").next().unwrap_or("").trim();
+                    if sym.is_empty() { continue; }
+                    let exported = target_text.contains(&format!("export function {sym}"))
+                        || target_text.contains(&format!("export async function {sym}"))
+                        || target_text.contains(&format!("export const {sym}"))
+                        || target_text.contains(&format!("export let {sym}"))
+                        || target_text.contains(&format!("export class {sym}"))
+                        || target_text.lines().any(|l| l.starts_with("export {") && l.contains(sym));
+                    assert!(exported, "{path} imports `{sym}` from {from}, which does not export it");
+                }
+            }
         }
     }
 }

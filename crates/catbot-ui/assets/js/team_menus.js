@@ -3,7 +3,7 @@
 import { h, fill } from "./dom.js";
 import { state, load, botById } from "./store.js";
 import { get, post, put, del, id, hasDeviceKey } from "./api.js";
-import { shortWhen, size } from "./words.js";
+import { shortWhen, bytes } from "./words.js";
 import { IDENTITY_COLORS } from "./mascots.js";
 import { openDialog, openMenu, attempt, confirmDialog, toast } from "./dialogs.js";
 import { showBotSettings } from "./panels/bot_settings.js";
@@ -126,7 +126,7 @@ async function openTeamFiles(teamId) {
       const files = r.files || [];
       fill(list, files.length
         ? files.map((f) => h("div", { class: "card-row" },
-          h("div", { class: "grow" }, h("strong", null, f.name), h("div", { class: "mono" }, `${size(f.bytes)} · ${shortWhen(f.modified_at)}`)),
+          h("div", { class: "grow" }, h("strong", null, f.name), h("div", { class: "mono" }, `${bytes(f.bytes)} · ${shortWhen(f.modified_at)}`)),
           h("a", { class: "btn btn-sm", href: `/rpc/v1/teams/${id(teamId)}/files/${id(f.name)}`, download: f.name }, "⬇"),
           !hasDeviceKey() ? h("button", {
             class: "btn btn-sm btn-danger",
