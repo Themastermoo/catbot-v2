@@ -1,44 +1,20 @@
-// The bar at the bottom: quick tools that pop up over the board, and the doors to the bigger panels.
+// The top bar's 1-to-1 card toggle strip, plus the Skydive, Local Models, and Remote Door board cards.
 import { h, fill } from "./dom.js";
 import { state, watch, load } from "./store.js";
 import { post, id } from "./api.js";
 import { attempt, toast } from "./dialogs.js";
 import { shortWhen } from "./words.js";
 import { halt } from "./stage.js";
+import { waiting } from "./inbox.js";
+import { isOpen, toggleCard, onBoardChange } from "./board.js";
 
-let open = null;
 let bar = null;
 let code = null;
 
-const pop = (title, badge, ...body) => h("div", { class: "popout-card", role: "dialog", "aria-label": title },
-  h("div", { class: "popout-head" }, h("strong", null, title), h("span", { class: "chat-banner-row" }, badge, h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => toggle(null) }, "✕"))),
-  h("div", { class: "popout-body" }, body));
-
-const POPS = {
-  skydive() {
-    const hud = state.drive.hud || {};
-    const env = state.drive.environment;
-    const blocked = state.drive.blocked_apps || [];
-    const words = h("input", { class: "filter-input grow", placeholder: "Steer mid-flight...", "aria-label": "Steer" });
-    return pop("⚡ Local Skydive (Drive)", h("span", { class: `pill ${hud.active ? "pill-ok" : "pill-muted"}` }, badge()),
-      h("strong", null, hud.active ? "Driving Active" : hud.halted ? "Halted (Kill Switch)" : "Standby (Safe)"),
-      h("div", { class: "mono" }, env ? `${env.os} · ${env.session_type} · ${env.desktop} · pipewire=${env.has_pipewire} · docker=${env.has_docker}` : "Looking at the desktop…"),
-      hud.intent ? h("div", { class: "mono" }, `Intent: ${hud.intent}`) : null,
-      h("div", { class: "card-row" },
-        h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(async () => { await post("/rpc/v1/drive/start", { bot_id: state.activeBot, target: "virtual_desktop", scope: { kind: "virtual_sandbox", container_name: "catbot-sandbox" }, intent: "Interactive Local Skydive preview" }); await load("drive"); }, { button: e.currentTarget, failed: "Did not start" }) }, "▶ Start Virtual Drive"),
-        h("button", { class: "btn btn-sm btn-danger", onclick: () => halt("UI Kill Switch") }, "■ Kill Switch (Esc×2)")),
-      hud.active ? h("form", { class: "card-row", onsubmit: (e) => { e.preventDefault(); if (words.value.trim()) attempt(() => post("/rpc/v1/drive/steer", { text: words.value.trim(), source: "ui-steer" }), { failed: "Could not steer" }).then(() => { words.value = ""; }); } }, words, h("button", { class: "btn btn-sm", type: "submit" }, "Steer")) : null,
-      h("div", { class: "mono" }, `Blocked apps (${blocked.length}): ${blocked.slice(0, 6).join(", ")}`));
-  },
-  models: () => pop(`⚙ Local Models (${state.slots.length})`, null,
-    h("button", { class: "btn btn-sm btn-accent", title: "Looks for Ollama's models. Downloads nothing.", onclick: (e) => attempt(async () => { const r = await post("/rpc/v1/infer/discover"); toast(`Found ${r.discovered} local models.`); await load("slots", "engines"); }, { button: e.currentTarget, failed: "Ollama does not answer" }) }, "↻ Discover Models"),
-    state.slots.length ? state.slots.map((s) => h("div", { class: "card" }, h("div", { class: "card-row" }, h("strong", null, s.slot.model_name), h("span", { class: `pill ${s.slot.supports_vision ? "pill-ok" : "pill-muted"}` }, s.slot.tier)), h("div", { class: "mono" }, `gpu=${s.preferred_gpu_id || "auto"} · ${s.slot.vram_mb} MiB · ctx=${s.slot.context_tokens}`))) : h("div", { class: "mono" }, "No local models yet. Press Discover Models.")),
-  remote: () => pop("📡 Remote Door & Apps", null, devicesView(),
-    h("div", { class: "card" }, h("strong", null, `Published pages (${state.pages.length}) · connected apps (${state.mcpServers.length})`), state.pages.slice(0, 5).map((p) => h("a", { class: "mono", href: `/pages/${id(p.slug)}`, target: "_blank", rel: "noopener" }, `/pages/${p.slug} — ${p.title}`)), h("button", { class: "btn btn-sm self-start", data: { openSettings: "pages" } }, "All pages"))),
-};
+const driveBadge = () => (state.drive.hud?.active ? "HUD ON" : state.drive.hud?.halted ? "HALTED" : "SAFE");
 
 /** Pairing a phone or another computer, and the devices that are paired. */
-export function devicesView(redraw = () => draw()) {
+export function devicesView(redraw = () => {}) {
   const paired = state.devices.filter((d) => d.active);
   return h("div", { class: "stack" },
     h("div", { class: "card-row" }, h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(async () => { code = (await post("/rpc/v1/devices/pairing")).pairing; redraw(); }, { button: e.currentTarget, failed: "No pairing code (only at home)" }) }, "+ Pairing Code")),
@@ -46,28 +22,119 @@ export function devicesView(redraw = () => draw()) {
     paired.length ? paired.map((d) => h("div", { class: "card" }, h("div", { class: "card-row" }, h("strong", null, d.name), h("button", { class: "btn btn-sm btn-danger", onclick: (e) => attempt(async () => { await post(`/rpc/v1/devices/${id(d.device_id)}/unpair`); await load("devices"); redraw(); }, { button: e.currentTarget, failed: "Still paired" }) }, "Unpair")), h("div", { class: "mono" }, `Paired ${shortWhen(d.paired_at)}`))) : h("div", { class: "mono" }, "No devices are paired."));
 }
 
-const badge = () => (state.drive.hud?.active ? "HUD ON" : state.drive.hud?.halted ? "HALTED" : "SAFE");
-function toggle(what) { open = open === what ? null : what; draw(); }
+export const skydiveWidget = {
+  id: "skydive", icon: "⚡", short: "Skydive",
+  title: () => "Local Skydive (Drive)",
+  badge: () => driveBadge(),
+  mount(body) {
+    const draw = () => {
+      const activeInput = body.querySelector("input");
+      if (activeInput && activeInput === document.activeElement && activeInput.value) return;
+      const hud = state.drive.hud || {};
+      const env = state.drive.environment;
+      const blocked = state.drive.blocked_apps || [];
+      const words = h("input", { class: "filter-input grow", placeholder: "Steer mid-flight...", "aria-label": "Steer" });
+      fill(body,
+        h("div", { class: "card" },
+          h("div", { class: "card-row" },
+            h("strong", null, hud.active ? "Driving Active" : hud.halted ? "Halted (Kill Switch)" : "Standby (Safe)"),
+            h("span", { class: `pill ${hud.active ? "pill-ok" : "pill-muted"}` }, driveBadge())),
+          h("div", { class: "mono" }, env ? `${env.os} · ${env.session_type} · ${env.desktop} · pipewire=${env.has_pipewire} · docker=${env.has_docker}` : "Looking at the desktop…"),
+          hud.intent ? h("div", { class: "mono" }, `Intent: ${hud.intent}`) : null,
+          h("div", { class: "card-row wrap" },
+            h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(async () => { await post("/rpc/v1/drive/start", { bot_id: state.activeBot, target: "virtual_desktop", scope: { kind: "virtual_sandbox", container_name: "catbot-sandbox" }, intent: "Interactive Local Skydive preview" }); await load("drive"); }, { button: e.currentTarget, failed: "Did not start" }) }, "▶ Start Virtual Drive"),
+            h("button", { class: "btn btn-sm btn-danger", onclick: () => halt("UI Kill Switch") }, "■ Kill Switch (Esc×2)")),
+          hud.active ? h("form", { class: "card-row", onsubmit: (e) => { e.preventDefault(); if (words.value.trim()) attempt(() => post("/rpc/v1/drive/steer", { text: words.value.trim(), source: "ui-steer" }), { failed: "Could not steer" }).then(() => { words.value = ""; }); } }, words, h("button", { class: "btn btn-sm", type: "submit" }, "Steer")) : null,
+          h("div", { class: "mono" }, `Blocked apps (${blocked.length}): ${blocked.slice(0, 6).join(", ")}`)));
+    };
+    watch("drive", draw);
+    draw();
+  },
+};
 
-function draw() {
+export const modelsWidget = {
+  id: "models", icon: "⚙", short: "Models",
+  title: () => "Local Models",
+  badge: () => String(state.slots.length),
+  mount(body) {
+    const draw = () => fill(body,
+      h("button", { class: "btn btn-sm btn-accent self-start", title: "Looks for Ollama's models. Downloads nothing.", onclick: (e) => attempt(async () => { const r = await post("/rpc/v1/infer/discover"); toast(`Found ${r.discovered} local models.`); await load("slots", "engines"); }, { button: e.currentTarget, failed: "Ollama does not answer" }) }, "↻ Discover Models"),
+      state.slots.length
+        ? state.slots.map((s) => h("div", { class: "card" },
+          h("div", { class: "card-row" }, h("strong", null, s.slot.model_name), h("span", { class: `pill ${s.slot.supports_vision ? "pill-ok" : "pill-muted"}` }, s.slot.tier)),
+          h("div", { class: "mono" }, `gpu=${s.preferred_gpu_id || "auto"} · ${s.slot.vram_mb} MiB · ctx=${s.slot.context_tokens}`)))
+        : h("div", { class: "mono" }, "No local models yet. Press Discover Models."));
+    watch("slots", draw);
+    draw();
+  },
+};
+
+export const remoteWidget = {
+  id: "remote", icon: "📡", short: "Remote",
+  title: () => "Remote Door & Apps",
+  badge: () => { const n = state.devices.filter((d) => d.active).length; return n ? String(n) : ""; },
+  mount(body) {
+    const draw = () => fill(body,
+      devicesView(draw),
+      h("div", { class: "card" },
+        h("strong", null, `Published pages (${state.pages.length}) · connected apps (${state.mcpServers.length})`),
+        state.pages.slice(0, 5).map((p) => h("a", { class: "mono", href: `/pages/${id(p.slug)}`, target: "_blank", rel: "noopener" }, `/pages/${p.slug} — ${p.title}`)),
+        h("button", { class: "btn btn-sm self-start", data: { openSettings: "pages" } }, "All pages")));
+    watch(["devices", "pages", "mcpServers"], draw);
+    draw();
+  },
+};
+
+const GROUPS = [
+  [
+    { id: "chief", icon: "★", label: () => "Chief", title: "Chief of Staff" },
+    { id: "bots", icon: "👥", label: () => "Bots", title: "Teams & Bots" },
+    { id: "chat", icon: "◈", label: () => "Chat", title: "Bot & Team Chat" },
+    { id: "projects", icon: "📁", label: () => "Projects", title: "Projects" },
+    { id: "stage", icon: "◫", label: () => "Stage", title: "Artifact & Simulator Stage" },
+  ],
+  [
+    { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck" },
+    { id: "inbox", icon: "📥", label: () => "Inbox", title: "Team Inbox & Branches", pill: () => (waiting() ? { text: String(waiting()), cls: "pill-warn" } : null) },
+    { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive (Drive)", pill: () => (state.drive.hud?.active ? { text: "ON", cls: "pill-ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "pill-warn" } : null) },
+    { id: "models", icon: "⚙", label: () => `Models (${state.slots.length})`, title: "Local Models" },
+    { id: "remote", icon: "📡", label: () => "Remote", title: "Remote Door & Apps" },
+  ],
+  [
+    { id: "team", icon: "🗺", label: () => "Team", title: "Team Hub" },
+    { id: "auto", icon: "⏰", label: () => "Auto", title: "Automation" },
+    { id: "settings", icon: "🧰", label: () => "Settings", title: "Settings" },
+  ],
+];
+
+function drawBar() {
   if (!bar) return;
-  // A refresh must not take the words out of a box someone types in.
-  if (open && bar.querySelector(".popout-card input") === document.activeElement && document.activeElement.value) return;
   const at = document.activeElement?.dataset?.dock;
-  const button = (key, words, extra) => h("button", { class: `btn btn-sm dock-btn ${open === key ? "active" : ""}`, "aria-expanded": String(open === key), data: { dock: key }, onclick: () => toggle(key) }, h("span", null, words), extra);
-  fill(bar, open ? POPS[open]() : null,
-    h("div", { class: "dockbar-left" },
-      button("skydive", "⚡ Skydive", h("span", { class: `pill ${state.drive.hud?.active ? "pill-ok" : "pill-muted"}` }, badge())),
-      button("models", `⚙ Models (${state.slots.length})`), button("remote", "📡 Remote"),
-      h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "teammap", dock: "team" } }, "👥 Team"),
-      h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "schedules", dock: "auto" } }, "⏰ Auto"),
-      h("button", { class: "btn btn-sm dock-btn", data: { openSettings: "ais", dock: "settings" } }, "🧰 Settings")));
+  const items = [];
+  GROUPS.forEach((group, gi) => {
+    if (gi > 0) items.push(h("span", { class: "dock-sep", "aria-hidden": "true" }));
+    for (const item of group) {
+      const open = isOpen(item.id);
+      const p = item.pill?.();
+      items.push(h("button", {
+        class: `btn btn-sm dock-btn ${open ? "active" : ""}`,
+        "aria-pressed": String(open),
+        title: `${open ? "Close" : "Open"} ${item.title} card`,
+        data: { dock: item.id },
+        onclick: () => toggleCard(item.id),
+      },
+        h("span", { class: `dock-dot ${open ? "on" : ""}`, "aria-hidden": "true" }),
+        h("span", null, `${item.icon} ${item.label()}`),
+        p ? h("span", { class: `pill dock-pill ${p.cls}` }, p.text) : null));
+    }
+  });
+  fill(bar, h("div", { class: "dockbar-left" }, items));
   if (at) bar.querySelector(`[data-dock="${at}"]`)?.focus();
 }
 
 export function startDock(el) {
   bar = el;
-  watch(["drive", "slots", "devices", "pages", "mcpServers"], draw);
-  bar.addEventListener("keydown", (e) => { if (e.key === "Escape" && open) { e.stopPropagation(); const was = open; toggle(null); bar.querySelector(`[data-dock="${was}"]`)?.focus(); } });
-  draw();
+  watch(["drive", "slots", "devices", "pages", "mcpServers", "asks", "inbox"], drawBar);
+  onBoardChange(drawBar);
+  drawBar();
 }

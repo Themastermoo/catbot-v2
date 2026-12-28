@@ -1,31 +1,43 @@
-// Where each box stands: columns of stacked boxes, with their widths and heights. Numbers only;
-// board.js draws it.
+// Where each box stands: columns of stacked boxes, with their widths and heights, plus closed
+// boxes waiting in the top bar. Numbers only; board.js draws it.
+
+export const ALL = [
+  "chief", "bots", "chat", "projects", "stage",
+  "gpus", "inbox", "skydive", "models", "remote",
+  "team", "auto", "settings",
+];
+
+const DEFAULT_HIDDEN = new Set(["gpus", "inbox", "skydive", "models", "remote", "team", "auto", "settings"]);
 
 export function defaultBoard() {
   return {
     columns: [
       {
-        width: 0.27,
+        width: 0.25,
         widgets: [
           { id: "chief", weight: 0.16, collapsed: false },
-          { id: "bots", weight: 0.48, collapsed: false },
-          { id: "projects", weight: 0.36, collapsed: false },
-          { id: "gpus", weight: 0.16, collapsed: true },
-          { id: "inbox", weight: 0.14, collapsed: true },
+          { id: "bots", weight: 0.84, collapsed: false },
         ],
       },
-      { width: 0.39, widgets: [{ id: "chat", weight: 1, collapsed: false }] },
-      { width: 0.34, widgets: [{ id: "stage", weight: 1, collapsed: false }] },
+      { width: 0.43, widgets: [{ id: "chat", weight: 1, collapsed: false }] },
+      {
+        width: 0.32,
+        widgets: [
+          { id: "projects", weight: 0.46, collapsed: false },
+          { id: "stage", weight: 0.54, collapsed: false },
+        ],
+      },
     ],
+    hidden: [...DEFAULT_HIDDEN],
   };
 }
-const ALL = defaultBoard().columns.flatMap((c) => c.widgets.map((w) => w.id));
 
-/** A saved board made whole: no unknown or doubled boxes, none left out, widths that add up to 1. */
+/** A saved board made whole: no unknown or doubled boxes, widths that add up to 1. */
 export function normalizeBoard(raw) {
+  if (!raw || !Array.isArray(raw.columns)) return defaultBoard();
   const seen = new Set();
   const cols = [];
-  for (const c of Array.isArray(raw?.columns) ? raw.columns : []) {
+  for (const c of raw.columns) {
     const widgets = [];
     for (const w of Array.isArray(c?.widgets) ? c.widgets : []) {
       const id = typeof w === "string" ? w : w?.id;
@@ -35,11 +47,24 @@ export function normalizeBoard(raw) {
     }
     if (widgets.length) cols.push({ width: Math.max(0.12, Number(c.width) || 0.25), widgets });
   }
-  if (!cols.length) return defaultBoard();
-  for (const id of ALL) if (!seen.has(id)) cols[0].widgets.push({ id, weight: 0.22, collapsed: id === "inbox" || id === "gpus" });
+  const hidden = [];
+  const hasExplicitHidden = Array.isArray(raw.hidden);
+  for (const id of hasExplicitHidden ? raw.hidden : []) {
+    if (!ALL.includes(id) || seen.has(id)) continue;
+    seen.add(id);
+    hidden.push(id);
+  }
+  if (!cols.length && !hidden.length) return defaultBoard();
+  for (const id of ALL) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (DEFAULT_HIDDEN.has(id) || hasExplicitHidden) hidden.push(id);
+    else if (cols.length) cols[0].widgets.push({ id, weight: 0.28, collapsed: false });
+    else cols.push({ width: 1, widgets: [{ id, weight: 1, collapsed: false }] });
+  }
   const sum = cols.reduce((n, c) => n + c.width, 0);
-  for (const c of cols) c.width /= sum;
-  return { columns: cols };
+  if (sum > 0) for (const c of cols) c.width /= sum;
+  return { columns: cols, hidden };
 }
 
 export function find(board, id) {
@@ -49,6 +74,62 @@ export function find(board, id) {
     if (widgetIdx !== -1) return { colIdx, widgetIdx, col, widget: col.widgets[widgetIdx] };
   }
   return null;
+}
+
+export const isOpen = (board, id) => Boolean(find(board, id));
+
+/** Closes a card from the board and remembers where it was so reopening brings it back. */
+export function closeCard(board, id, homes) {
+  const at = find(board, id);
+  if (!at) return board;
+  homes?.set(id, { colIdx: at.colIdx, widgetIdx: at.widgetIdx, weight: at.widget.weight });
+  at.col.widgets.splice(at.widgetIdx, 1);
+  if (!at.col.widgets.length) board.columns.splice(at.colIdx, 1);
+  if (!board.hidden.includes(id)) board.hidden.push(id);
+  return normalizeBoard(board);
+}
+
+/** Opens a closed card onto the board (in its previous spot or a sensible home column). */
+export function openCard(board, id, homes) {
+  const existing = find(board, id);
+  if (existing) {
+    existing.widget.collapsed = false;
+    return board;
+  }
+  if (!ALL.includes(id)) return board;
+  board.hidden = (board.hidden || []).filter((x) => x !== id);
+  const cols = board.columns;
+  const saved = homes?.get(id);
+  if (!cols.length) {
+    cols.push({ width: 1, widgets: [{ id, weight: 1, collapsed: false }] });
+    return normalizeBoard(board);
+  }
+  if (saved) {
+    const colIdx = Math.max(0, Math.min(cols.length - 1, saved.colIdx));
+    const list = cols[colIdx].widgets;
+    const at = Math.max(0, Math.min(list.length, saved.widgetIdx));
+    list.splice(at, 0, { id, weight: Math.max(0.14, saved.weight || 0.35), collapsed: false });
+    return normalizeBoard(board);
+  }
+  const wideTool = id === "team" || id === "auto" || id === "settings";
+  if (wideTool && cols.length <= 2) {
+    const width = 0.4;
+    for (const c of cols) c.width *= 1 - width;
+    cols.push({ width, widgets: [{ id, weight: 1, collapsed: false }] });
+    return normalizeBoard(board);
+  }
+  let colIdx = cols.length - 1;
+  let at = cols[colIdx].widgets.length;
+  let weight = 0.38;
+  if (id === "chief") { colIdx = 0; at = 0; weight = 0.16; }
+  else if (id === "bots") { colIdx = 0; at = cols[0].widgets[0]?.id === "chief" ? 1 : 0; weight = 0.72; }
+  else if (id === "gpus" || id === "inbox") { colIdx = 0; at = cols[0].widgets.length; weight = 0.22; }
+  else if (id === "chat") { colIdx = Math.min(1, cols.length - 1); at = 0; weight = 0.65; }
+  else if (id === "projects") { colIdx = cols.length - 1; at = 0; weight = 0.46; }
+  else if (id === "stage") { colIdx = cols.length - 1; at = cols[colIdx].widgets.length; weight = 0.54; }
+  else if (wideTool) { colIdx = cols.length - 1; at = 0; weight = 0.62; }
+  cols[colIdx].widgets.splice(at, 0, { id, weight, collapsed: false });
+  return normalizeBoard(board);
 }
 
 /** Puts a box at `target`: `{mode: "new-col", colIdx}` or `{mode: "above"/"below", colIdx, widgetIdx}`. Answers the new board. */

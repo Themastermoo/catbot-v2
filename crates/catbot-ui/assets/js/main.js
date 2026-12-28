@@ -14,14 +14,14 @@ import { projectsWidget, openNewProject } from "./projects.js";
 import { gpusWidget } from "./gpus.js";
 import { inboxWidget, waiting } from "./inbox.js";
 import { stageWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
-import { startDock } from "./dock.js";
+import { startDock, skydiveWidget, modelsWidget, remoteWidget } from "./dock.js";
 import { startAsks } from "./asks.js";
 import { startTurns } from "./turns.js";
 import { openAsset } from "./assets_view.js";
 import { askPairing } from "./pairing.js";
 import { createBotChat } from "./chat/bot_chat.js";
 import { createTeamChat } from "./chat/team_chat.js";
-import { registerPanels, openPanel, closePanels } from "./panels/window.js";
+import { registerPanels, openPanel, closePanels, teamWidget, autoWidget, settingsWidget } from "./panels/window.js";
 import { enginesPanel } from "./panels/engines.js";
 import { usagePanel } from "./panels/usage.js";
 import { teamMapPanel } from "./panels/teammap.js";
@@ -60,7 +60,7 @@ const chatWidget = {
   },
 };
 
-for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget]) registerWidget(w);
+for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, skydiveWidget, modelsWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 watch(["bots", "teams"], () => refreshHead("bots"));
@@ -68,7 +68,9 @@ watch(["chatMode", "activeBot", "activeTeamId", "activeChannelId", "teams", "cha
 watch("projectEntries", () => refreshHead("projects"));
 watch("gpus", () => refreshHead("gpus"));
 watch(["asks", "inbox"], () => { refreshHead("inbox"); document.title = waiting() ? `(${waiting()}) Catbot V2` : "Catbot V2"; });
-watch("drive", () => document.body.classList.toggle("drive-active", Boolean(state.drive.hud?.active)));
+watch("slots", () => refreshHead("models"));
+watch("devices", () => refreshHead("remote"));
+watch("drive", () => { refreshHead("skydive"); document.body.classList.toggle("drive-active", Boolean(state.drive.hud?.active)); });
 
 // ---- Buttons anywhere say what they open; nobody needs to know who opens it.
 const showBot = (botId, threadId) => {

@@ -8,8 +8,10 @@ import { openDialog, attempt, toast } from "./dialogs.js";
 let query = "";
 let box = null;
 let place = null;
+let animGen = 0;
 const open = new Set();
 const STANDARD = { standard_name: "VaultCodex-STE", spec_rel_path: "docs/SPEC.md", index_rel_path: "docs/INDEX.md", enforce_ste: true };
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 const save = async (name, root_path, standard_name = STANDARD.standard_name) => (await post("/rpc/v1/projects", { name, root_path, doc_standard: { ...STANDARD, standard_name } })).project;
 
@@ -20,10 +22,77 @@ function folder() {
   return svg;
 }
 
+function scrollTileIntoView(path) {
+  if (!box) return;
+  for (const el of box.children) {
+    if (el.__key === path) {
+      el.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+      break;
+    }
+  }
+}
+
+function toggleTile(path) {
+  const opening = !open.delete(path);
+  if (opening) open.add(path);
+  if (!box) return draw();
+  const before = new Map();
+  for (const el of box.children) {
+    if (el.__key !== undefined) before.set(el.__key, el.getBoundingClientRect());
+  }
+  draw();
+  if (reducedMotion()) {
+    if (opening) scrollTileIntoView(path);
+    return;
+  }
+  const gen = ++animGen;
+  const moved = [];
+  for (const el of box.children) {
+    const prev = before.get(el.__key);
+    if (!prev || !prev.width || !prev.height) continue;
+    const next = el.getBoundingClientRect();
+    if (!next.width || !next.height) continue;
+    const dx = prev.left - next.left;
+    const dy = prev.top - next.top;
+    const sx = prev.width / next.width;
+    const sy = prev.height / next.height;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) continue;
+    el.__animGen = gen;
+    el.style.transition = "none";
+    el.style.transformOrigin = "top left";
+    el.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+    if (el.__key === path && opening) el.classList.add("is-opening");
+    moved.push(el);
+  }
+  if (!moved.length) {
+    if (opening) scrollTileIntoView(path);
+    return;
+  }
+  void box.offsetHeight;
+  requestAnimationFrame(() => {
+    for (const el of moved) {
+      if (el.__animGen !== gen) continue;
+      el.style.transition = "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)";
+      el.style.transform = "";
+      const clean = () => {
+        if (el.__animGen !== gen) return;
+        el.style.transition = "";
+        el.style.transformOrigin = "";
+        el.classList.remove("is-opening");
+        el.removeEventListener("transitionend", onEnd);
+      };
+      const onEnd = (e) => { if (e.target === el && e.propertyName === "transform") clean(); };
+      el.addEventListener("transitionend", onEnd);
+      setTimeout(clean, 300);
+    }
+    if (opening) scrollTileIntoView(path);
+  });
+}
+
 function tile(entry) {
   const project = entry.project;
   const owners = new Set((project?.owners || []).map((o) => `${o.kind}:${o.id}`));
-  const flip = () => { if (!open.delete(entry.root_path)) open.add(entry.root_path); draw(); };
+  const flip = () => toggleTile(entry.root_path);
   if (!open.has(entry.root_path)) {
     return h("div", { class: `proj-tile ${entry.saved ? "saved" : ""}` },
       h("button", { class: "proj-tile-btn", title: `${entry.name} — ${entry.root_path}`, "aria-expanded": "false", onclick: flip },
@@ -38,19 +107,19 @@ function tile(entry) {
         await post(`/rpc/v1/projects/${id(pid)}/owners`, { owner: { kind, id: ownerId }, assigned });
       }, { failed: "Not changed" }).then(() => load("projects"));
     } }), label);
-  const task = h("input", { class: "filter-input grow", placeholder: "Quick task inside project...", "aria-label": `New task in ${entry.name}` });
+  const task = h("input", { class: "filter-input grow", placeholder: "Quick task…", "aria-label": `New task in ${entry.name}` });
   return h("div", { class: `proj-tile expanded ${entry.saved ? "saved" : ""}` },
-    h("button", { class: "proj-row-head", "aria-expanded": "true", onclick: flip }, h("span", { class: "proj-row-name" }, `▾ ${entry.name}`), h("span", { class: `pill ${entry.saved ? "pill-ok" : "pill-muted"}` }, entry.saved ? "open" : "folder")),
+    h("button", { class: "proj-row-head", title: entry.name, "aria-expanded": "true", onclick: flip }, h("span", { class: "proj-row-name" }, `▾ ${entry.name}`), h("span", { class: `pill ${entry.saved ? "pill-ok" : "pill-muted"}` }, entry.saved ? "open" : "folder")),
     h("div", { class: "proj-row-body" },
-      h("div", { class: "mono path" }, entry.root_path),
-      h("div", { class: "checks-grid" }, state.bots.map((b) => own("bot", b.bot_id, `@${b.bot_id}`)), state.teams.map((t) => own("team", t.team_id, `#${t.name}`))),
+      h("div", { class: "mono path proj-path", title: entry.root_path }, entry.root_path),
+      h("div", { class: "checks-grid proj-owners-scroll" }, state.bots.map((b) => own("bot", b.bot_id, `@${b.bot_id}`)), state.teams.map((t) => own("team", t.team_id, `#${t.name}`))),
       project
-        ? h("form", { class: "card-row", onsubmit: async (e) => {
+        ? h("form", { class: "proj-foot", onsubmit: async (e) => {
           e.preventDefault();
           const title = task.value.trim();
           if (title && await attempt(() => post(`/rpc/v1/projects/${id(project.project_id)}/tasks`, { title, assigned_bot: state.activeBot || null }), { button: e.submitter, failed: "Task not added", done: "Task added." })) task.value = "";
         } }, task, h("button", { class: "btn btn-sm", type: "submit" }, "+ Task"))
-        : h("div", { class: "card-row" }, h("span", { class: "mono" }, "Not a project yet."), h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(() => save(entry.name, entry.root_path), { button: e.currentTarget, failed: "Could not open it" }).then(() => load("projects")) }, "Open"))));
+        : h("div", { class: "proj-foot" }, h("span", { class: "mono" }, "Not open yet"), h("button", { class: "btn btn-sm btn-accent", onclick: (e) => attempt(() => save(entry.name, entry.root_path), { button: e.currentTarget, failed: "Could not open it" }).then(() => load("projects")) }, "Open"))));
 }
 
 function draw() {
