@@ -120,11 +120,20 @@ const GROUPS = [
   [
     { id: "team", icon: "🗺", label: () => "Team", title: "Team Hub" },
     { id: "auto", icon: "⏰", label: () => "Auto", title: "Automation" },
-    { id: "settings", icon: "🧰", label: () => "Settings", title: "Settings" },
   ],
 ];
 
+function syncSettingsTrigger() {
+  const btn = document.getElementById("btn-top-settings");
+  if (!btn) return;
+  const open = isOpen("settings");
+  btn.classList.toggle("active", open);
+  btn.setAttribute("aria-pressed", String(open));
+  btn.title = `${open ? "Close" : "Open"} Settings (Ctrl+,)`;
+}
+
 function drawBar() {
+  syncSettingsTrigger();
   if (!bar) return;
   const at = document.activeElement?.dataset?.dock;
   const items = [];
@@ -151,6 +160,8 @@ function drawBar() {
 
 export function startDock(el) {
   bar = el;
+  const settingsBtn = document.getElementById("btn-top-settings");
+  if (settingsBtn) settingsBtn.onclick = () => toggleCard("settings");
   watch(["drive", "slots", "modules", "devices", "pages", "mcpServers", "asks", "inbox", "assets"], drawBar);
   onBoardChange(drawBar);
   drawBar();

@@ -12,24 +12,28 @@
   <script type="module" src="/assets/v-{{v}}/js/main.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo-dot"></span>
-      <strong>Catbot V2</strong>
-      <div class="mode-switch" id="mode-switch" role="tablist" aria-label="Workspace mode">
-        <button type="button" class="mode-btn active" role="tab" aria-selected="true" data-mode="catbot">Catbot</button>
-        <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="studio" data-module-slot="studio" hidden disabled><span class="mode-dot" id="studio-mode-dot" aria-hidden="true"></span>Studio</button>
-        <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="pitcrew" data-module-slot="pitcrew" hidden disabled><span class="mode-dot" id="pitcrew-mode-dot" aria-hidden="true"></span>PitCrew</button>
+  <header class="chrome-top" aria-label="Workspace controls">
+    <div class="chrome-primary">
+      <div class="chrome-lead">
+        <button type="button" id="btn-top-settings" class="settings-trigger" aria-pressed="false" title="Open Settings (Ctrl+,)">
+          <span class="settings-trigger-ico" aria-hidden="true">⚙</span>
+          <span>Settings</span>
+        </button>
+        <div class="mode-switch" id="mode-switch" role="tablist" aria-label="Workspace mode">
+          <button type="button" class="mode-btn active" role="tab" aria-selected="true" data-mode="catbot">Catbot</button>
+          <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="studio" data-module-slot="studio" hidden disabled><span class="mode-dot" id="studio-mode-dot" aria-hidden="true"></span>Studio</button>
+          <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="pitcrew" data-module-slot="pitcrew" hidden disabled><span class="mode-dot" id="pitcrew-mode-dot" aria-hidden="true"></span>PitCrew</button>
+        </div>
       </div>
-      <span id="health-pill" class="pill pill-muted" hidden>connecting...</span>
-      <span id="sse-pill" class="pill pill-muted" role="status">SSE</span>
+      <div class="chrome-utils">
+        <span id="health-pill" class="pill pill-muted" hidden>connecting...</span>
+        <span id="sse-pill" class="pill pill-muted chrome-sse" role="status">SSE</span>
+        <button type="button" class="btn btn-sm chrome-util-btn" id="btn-layout-menu" aria-haspopup="menu" title="Column width presets and reset">⊞ Layout ▾</button>
+        <button type="button" class="btn btn-sm chrome-util-btn" id="btn-import-v1" title="Brings bots, teams, AI settings, colours and mascots from Catbot V1. It only reads V1.">⬇ Sync V1</button>
+        <button type="button" class="btn btn-accent btn-sm chrome-util-btn" id="btn-new-project">+ Project</button>
+      </div>
     </div>
-    <div id="app-dockbar" class="topbar-dock" aria-label="Quick tools"></div>
-    <div class="topbar-controls">
-      <button type="button" class="btn btn-sm" id="btn-layout-menu" aria-haspopup="menu" title="Column width presets and reset">⊞ Layout ▾</button>
-      <button type="button" class="btn btn-sm" id="btn-import-v1" title="Brings bots, teams, AI settings, colours and mascots from Catbot V1. It only reads V1.">⬇ Sync V1</button>
-      <button type="button" class="btn btn-accent btn-sm" id="btn-new-project">+ Project</button>
-    </div>
+    <nav id="app-dockbar" class="chrome-modules" aria-label="Workspace modules"></nav>
   </header>
 
   <!-- The boxes are drawn by js/board.js -->
