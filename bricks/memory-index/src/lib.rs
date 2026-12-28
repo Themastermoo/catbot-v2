@@ -245,27 +245,69 @@ impl BankRootIdentity {
     }
 }
 
-/// Opens `path` relative to `pinned_root` component-by-component without following any symlinks
-/// (`openat` with `O_NOFOLLOW | O_DIRECTORY` per intermediate directory and `O_NOFOLLOW | O_NONBLOCK`
-/// on the final file on Unix), verifies the opened handle is a regular file whose resolved path
-/// matches the requested relative path inside `pinned_root`, optionally re-runs `MemoryAccess::may_read`
-/// against that opened descriptor's resolved path, checks `fstat` size, and performs a bounded read.
-/// Mirrors `markdown_browser::read_bounded_regular_file_under` while also enforcing per-component
-/// no-follow and intra-bank path authorization (`Round-4`).
-fn read_bounded_regular_file_under(
-    pinned_root: &BankRootIdentity,
-    path: &Path,
-    max_bytes: u64,
-) -> Result<Vec<u8>, MemoryError> {
-    read_bounded_regular_file_under_for(pinned_root, path, max_bytes, None)
+fn file_link_count(f: &std::fs::File, meta: &std::fs::Metadata) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let _ = f;
+        use std::os::unix::fs::MetadataExt;
+        Some(meta.nlink())
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        struct FileTime {
+            dw_low_date_time: u32,
+            dw_high_date_time: u32,
+        }
+        #[repr(C)]
+        struct ByHandleFileInformation {
+            dw_file_attributes: u32,
+            ft_creation_time: FileTime,
+            ft_last_access_time: FileTime,
+            ft_last_write_time: FileTime,
+            dw_volume_serial_number: u32,
+            n_file_size_high: u32,
+            n_file_size_low: u32,
+            n_number_of_links: u32,
+            n_file_index_high: u32,
+            n_file_index_low: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(
+                h_file: *mut core::ffi::c_void,
+                lp_file_information: *mut ByHandleFileInformation,
+            ) -> i32;
+        }
+        let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), info.as_mut_ptr()) };
+        if ok == 0 {
+            return None;
+        }
+        let info = unsafe { info.assume_init() };
+        Some(u64::from(info.n_number_of_links))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (f, meta);
+        None
+    }
 }
 
-fn read_bounded_regular_file_under_for(
+/// Opens `path` relative to `pinned_root` component-by-component without following any symlinks
+/// (`openat` with `O_NOFOLLOW | O_DIRECTORY` per intermediate directory and `O_NOFOLLOW | O_NONBLOCK`
+/// on the final file on Unix), verifies the opened handle is a regular non-hard-linked file
+/// (`nlink == 1`) within `max_file_bytes` whose resolved path matches the requested relative path
+/// inside `pinned_root`, and optionally re-runs `MemoryAccess::may_read` against that opened
+/// descriptor's resolved path (`Round-4`, `Round-5` items A & B).
+pub(crate) fn open_hardened_regular_file_under(
     pinned_root: &BankRootIdentity,
     path: &Path,
-    max_bytes: u64,
+    max_file_bytes: u64,
     access_check: Option<(&MemoryAccess, &str)>,
-) -> Result<Vec<u8>, MemoryError> {
+) -> Result<(std::fs::File, u64), MemoryError> {
     let canon_root = pinned_root.verify()?;
     let rel = path
         .strip_prefix(canon_root)
@@ -358,8 +400,27 @@ fn read_bounded_regular_file_under_for(
     };
 
     let meta = f.metadata().map_err(|_| MemoryError::NoNote)?;
-    if !meta.is_file() || meta.len() > max_bytes {
+    if !meta.is_file() || meta.len() > max_file_bytes {
         return Err(MemoryError::NoNote);
+    }
+    // Refuse hard-linked files (`nlink > 1`) so a bot cannot hard-link another bot's private note
+    // into its own folder inside the same bank (Round-5 Item A).
+    match file_link_count(&f, &meta) {
+        Some(1) => {}
+        Some(n) => {
+            eprintln!(
+                "catbot: refusing hard-linked note ({n} links) at {}",
+                path.display()
+            );
+            return Err(MemoryError::NoNote);
+        }
+        None => {
+            eprintln!(
+                "catbot: refusing note with unverifiable link count at {}",
+                path.display()
+            );
+            return Err(MemoryError::NoNote);
+        }
     }
 
     let expected_canon = canon_root.join(rel);
@@ -409,7 +470,25 @@ fn read_bounded_regular_file_under_for(
     }
 
     pinned_root.verify()?;
-    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    Ok((f, meta.len()))
+}
+
+pub(crate) fn read_bounded_regular_file_under(
+    pinned_root: &BankRootIdentity,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, MemoryError> {
+    read_bounded_regular_file_under_for(pinned_root, path, max_bytes, None)
+}
+
+pub(crate) fn read_bounded_regular_file_under_for(
+    pinned_root: &BankRootIdentity,
+    path: &Path,
+    max_bytes: u64,
+    access_check: Option<(&MemoryAccess, &str)>,
+) -> Result<Vec<u8>, MemoryError> {
+    let (f, len) = open_hardened_regular_file_under(pinned_root, path, max_bytes, access_check)?;
+    let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
     f.take(max_bytes + 1)
         .read_to_end(&mut buf)
         .map_err(|e| MemoryError::Io(e.to_string()))?;
@@ -796,6 +875,16 @@ impl SqliteMemoryIndex {
 
     /// One note, from the disk as it is now. `access`: the bot that asks, or none for the person.
     pub fn read_note(&self, access: Option<&MemoryAccess>, bank_id: &str, rel_path: &str) -> Result<String, MemoryError> {
+        self.read_note_with_before_open(access, bank_id, rel_path, || {})
+    }
+
+    fn read_note_with_before_open(
+        &self,
+        access: Option<&MemoryAccess>,
+        bank_id: &str,
+        rel_path: &str,
+        before_open: impl FnOnce(),
+    ) -> Result<String, MemoryError> {
         let root_str = {
             let guard = self.ledger.lock().unwrap();
             let conn = guard.connection();
@@ -834,6 +923,7 @@ impl SqliteMemoryIndex {
         {
             return Err(MemoryError::NoNote);
         }
+        before_open();
         let bytes = read_bounded_regular_file_under_for(
             &pinned_identity,
             &cur,
@@ -1221,6 +1311,84 @@ mod tests {
             res.is_err(),
             "read_bounded_regular_file_under must refuse intermediate symlink inside the same bank, got: {:?}",
             res.as_ref().map(|b| String::from_utf8_lossy(b).into_owned())
+        );
+    }
+
+    /// Round-5 Item A regression: a hard link inside Bot A's folder pointing to Bot B's private
+    /// note must NOT be indexed, returned by search, or returned by `read_note`.
+    #[cfg(unix)]
+    #[test]
+    fn r5_a_hard_link_to_other_bot_private_note_is_refused_by_index_and_read_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        std::fs::create_dir_all(vault.join("Bots/Alpha")).unwrap();
+        std::fs::create_dir_all(vault.join("Bots/Beta")).unwrap();
+        std::fs::write(vault.join("Bots/Beta/secret.md"), "# Beta\nbeta_hardlink_secret_r5\n").unwrap();
+        std::fs::hard_link(vault.join("Bots/Beta/secret.md"), vault.join("Bots/Alpha/stolen.md")).unwrap();
+
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let idx = SqliteMemoryIndex::new(ledger).unwrap();
+        idx.register_bank(VAULT_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+        idx.refresh(VAULT_BANK, &vault).unwrap();
+
+        let alpha = MemoryAccess {
+            bot_id: "alpha".into(),
+            note_name: "Alpha".into(),
+            teams: Vec::new(),
+            team_notes: Vec::new(),
+            denied_banks: Vec::new(),
+        };
+        assert!(
+            idx.search(&alpha, "beta_hardlink_secret_r5", 10).unwrap().is_empty(),
+            "hard-linked note must not be indexed or returned by search"
+        );
+        assert!(
+            idx.read_note(Some(&alpha), VAULT_BANK, "Bots/Alpha/stolen.md").is_err(),
+            "read_note must refuse hard-linked note"
+        );
+    }
+
+    /// Round-5 Item C regression: real interleaving test where `Bots/Alpha/sub` starts as a real
+    /// directory (so BOTH the permission check AND pre-open `symlink_metadata()` pass) and is
+    /// deterministically swapped to a symlink pointing to `Bots/Beta` right before open.
+    #[cfg(unix)]
+    #[test]
+    fn r5_c_interleaving_swap_between_permission_check_and_open_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        std::fs::create_dir_all(vault.join("Bots/Alpha/sub")).unwrap();
+        std::fs::create_dir_all(vault.join("Bots/Beta")).unwrap();
+        std::fs::write(vault.join("Bots/Alpha/sub/secret.md"), "# Alpha Safe\nalpha_safe\n").unwrap();
+        std::fs::write(vault.join("Bots/Beta/secret.md"), "# Beta\nbeta_interleave_secret_r5\n").unwrap();
+
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let idx = SqliteMemoryIndex::new(ledger).unwrap();
+        idx.register_bank(VAULT_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+
+        let alpha = MemoryAccess {
+            bot_id: "alpha".into(),
+            note_name: "Alpha".into(),
+            teams: Vec::new(),
+            team_notes: Vec::new(),
+            denied_banks: Vec::new(),
+        };
+
+        let swapped = std::cell::Cell::new(false);
+        let res = idx.read_note_with_before_open(
+            Some(&alpha),
+            VAULT_BANK,
+            "Bots/Alpha/sub/secret.md",
+            || {
+                // Runs strictly AFTER permission check and pre-open symlink_metadata() walk passed!
+                std::fs::rename(vault.join("Bots/Alpha/sub"), vault.join("Bots/Alpha/sub_aside")).unwrap();
+                std::os::unix::fs::symlink(vault.join("Bots/Beta"), vault.join("Bots/Alpha/sub")).unwrap();
+                swapped.set(true);
+            },
+        );
+        assert!(swapped.get(), "interleaving swap hook must have executed after pre-open checks");
+        assert!(
+            res.is_err(),
+            "read_note must refuse directory swapped to symlink between check and open, got: {res:?}"
         );
     }
 }

@@ -72,10 +72,7 @@ struct Note {
 }
 
 fn make(root: &Path, depth: Depth, me: Option<&str>, my_teams: &[String]) -> String {
-    let mut notes = notes(root, depth == Depth::Notes);
-    if let Some(me) = me {
-        notes.retain(|n| !belongs_to_another_for(&n.path, me, my_teams));
-    }
+    let notes = notes(root, depth == Depth::Notes, me, my_teams);
     if notes.is_empty() {
         return String::new();
     }
@@ -85,10 +82,22 @@ fn make(root: &Path, depth: Depth, me: Option<&str>, my_teams: &[String]) -> Str
     }
 }
 
-/// The vault's notes, sorted by path.
-fn notes(root: &Path, summaries: bool) -> Vec<Note> {
+/// The vault's notes, sorted by path. Every file read goes through the shared hardened reader
+/// (no-follow, nlink == 1, non-blocking, and bot ACL when `me` is provided, Round-5 Item B).
+fn notes(root: &Path, summaries: bool, me: Option<&str>, my_teams: &[String]) -> Vec<Note> {
+    let Ok(pinned) = crate::BankRootIdentity::capture(root) else {
+        return Vec::new();
+    };
+    let canon_root = pinned.canonical_path.clone();
+    let access = me.map(|m| crate::MemoryAccess {
+        bot_id: String::new(),
+        note_name: m.to_string(),
+        teams: Vec::new(),
+        team_notes: my_teams.to_vec(),
+        denied_banks: Vec::new(),
+    });
     let mut found = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![canon_root.clone()];
     while let Some(here) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&here) else { continue };
         for entry in entries.flatten() {
@@ -98,13 +107,32 @@ fn notes(root: &Path, summaries: bool) -> Vec<Note> {
                 continue;
             }
             let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
             let path = entry.path();
             if kind.is_dir() {
                 stack.push(path);
             } else if kind.is_file() && name.to_lowercase().ends_with(".md") {
-                let Ok(relative) = path.strip_prefix(root) else { continue };
+                let Ok(relative) = path.strip_prefix(&canon_root) else { continue };
                 let relative = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-                found.push(Note { summary: if summaries { summary(&path) } else { None }, path: relative });
+                if let Some(m) = me
+                    && belongs_to_another_for(&relative, m, my_teams)
+                {
+                    continue;
+                }
+                let Ok((file, _)) = crate::open_hardened_regular_file_under(
+                    &pinned,
+                    &path,
+                    crate::MOST_NOTE_BYTES,
+                    access.as_ref().map(|a| (a, crate::VAULT_BANK)),
+                ) else {
+                    continue;
+                };
+                found.push(Note {
+                    summary: if summaries { summary_from_file(file) } else { None },
+                    path: relative,
+                });
                 if found.len() >= MOST_NOTES {
                     stack.clear();
                     break;
@@ -117,9 +145,9 @@ fn notes(root: &Path, summaries: bool) -> Vec<Note> {
 }
 
 /// The `summary:` (or `description:`) line of a note's frontmatter, cut to `MOST_SUMMARY`.
-fn summary(path: &Path) -> Option<String> {
+fn summary_from_file(file: std::fs::File) -> Option<String> {
     let mut head = Vec::new();
-    std::fs::File::open(path).ok()?.take(HEAD_BYTES).read_to_end(&mut head).ok()?;
+    file.take(HEAD_BYTES).read_to_end(&mut head).ok()?;
     let head = String::from_utf8_lossy(&head);
     let head = head.strip_prefix('\u{feff}').unwrap_or(&head);
     let rest = head.strip_prefix("---\n").or_else(|| head.strip_prefix("---\r\n"))?;

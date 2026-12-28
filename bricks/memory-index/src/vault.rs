@@ -497,12 +497,29 @@ pub fn ensure_team_note(dir: &Path, team_name: &str, instructions: &str) -> std:
 /// Moves a team's shared note when the team is renamed, updating its title and frontmatter.
 /// If the target already exists or the old note doesn't exist, nothing is overwritten.
 pub fn rename_team_note(dir: &Path, old_name: &str, new_name: &str) -> std::io::Result<()> {
-    let from = dir.join(team_note(old_name));
+    let old_rel = team_note(old_name);
+    let from = dir.join(&old_rel);
     let to = dir.join(team_note(new_name));
     if from == to || !from.exists() || to.exists() {
         return Ok(());
     }
-    let text = std::fs::read_to_string(&from)?;
+    let pinned = crate::BankRootIdentity::capture(dir)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+    let access = crate::MemoryAccess {
+        bot_id: String::new(),
+        note_name: String::new(),
+        teams: Vec::new(),
+        team_notes: vec![old_name.to_string()],
+        denied_banks: Vec::new(),
+    };
+    let bytes = crate::read_bounded_regular_file_under_for(
+        &pinned,
+        &pinned.canonical_path.join(&old_rel),
+        crate::MOST_NOTE_BYTES,
+        Some((&access, crate::VAULT_BANK)),
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let text = text
         .replacen(&format!("department: \"{}\"", old_name.replace('"', "'")), &format!("department: \"{}\"", new_name.replace('"', "'")), 1)
         .replacen(&format!("\n# {}\n", old_name), &format!("\n# {}\n", new_name), 1);
@@ -542,12 +559,29 @@ pub fn ensure_bot_note(dir: &Path, bot: &NoteOwner) -> std::io::Result<()> {
 /// Keeps the bot's note with the bot when it's renamed: moves the file and updates its name
 /// inside. Links to the old name in other notes stay as they were.
 pub fn rename_bot(dir: &Path, old: &NoteOwner, new: &NoteOwner) -> std::io::Result<()> {
-    let from = dir.join(bot_note(old));
+    let old_rel = bot_note(old);
+    let from = dir.join(&old_rel);
     let to = dir.join(bot_note(new));
     if from == to || !from.exists() || to.exists() {
         return Ok(());
     }
-    let text = std::fs::read_to_string(&from)?;
+    let pinned = crate::BankRootIdentity::capture(dir)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+    let access = crate::MemoryAccess {
+        bot_id: String::new(),
+        note_name: note_name(&old.name),
+        teams: Vec::new(),
+        team_notes: Vec::new(),
+        denied_banks: Vec::new(),
+    };
+    let bytes = crate::read_bounded_regular_file_under_for(
+        &pinned,
+        &pinned.canonical_path.join(&old_rel),
+        crate::MOST_NOTE_BYTES,
+        Some((&access, crate::VAULT_BANK)),
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let text = text
         .replacen(&format!("bot: \"{}\"", old.name.replace('"', "'")), &format!("bot: \"{}\"", new.name.replace('"', "'")), 1)
         .replacen(&format!("\n# {}\n", old.name), &format!("\n# {}\n", new.name), 1);
@@ -605,9 +639,26 @@ const BRIEF: usize = 500;
 
 /// The start of the bot's own note: its text after the frontmatter and title, up to `BRIEF`
 /// characters (ending at a line or a word), and where the rest is.
+/// Reads strictly through the shared hardened reader (no-follow, nlink == 1, bot ACL, Round-5 Item B).
 pub fn brief(dir: &Path, bot: &NoteOwner) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(bot_note(bot))).ok()?;
-    let mut body = text.as_str();
+    let pinned = crate::BankRootIdentity::capture(dir).ok()?;
+    let rel = bot_note(bot);
+    let access = crate::MemoryAccess {
+        bot_id: String::new(),
+        note_name: note_name(&bot.name),
+        teams: Vec::new(),
+        team_notes: Vec::new(),
+        denied_banks: Vec::new(),
+    };
+    let bytes = crate::read_bounded_regular_file_under_for(
+        &pinned,
+        &pinned.canonical_path.join(&rel),
+        crate::MOST_NOTE_BYTES,
+        Some((&access, crate::VAULT_BANK)),
+    )
+    .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut body = text.as_ref();
     if let Some(rest) = body.strip_prefix("---\n").or_else(|| body.strip_prefix("---\r\n")) {
         body = rest.split_once("\n---").map(|(_, after)| after.split_once('\n').map_or("", |(_, b)| b)).unwrap_or(rest);
     }
@@ -829,6 +880,58 @@ mod tests {
             vault.join(CODEX_LINK).canonicalize().unwrap(),
             codex_a.canonicalize().unwrap(),
             "original working Codex link must still point at codex_a"
+        );
+    }
+
+    /// Round-5 Item B regression: symlinked or hard-linked notes/folders must NEVER leak another
+    /// bot's private content into `vault::brief` / `vault::prompt` or `map::map`.
+    #[cfg(unix)]
+    #[test]
+    fn r5_b_symlink_and_hardlink_cannot_leak_other_bot_note_into_brief_or_map() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        std::fs::create_dir_all(vault.join("Bots/Alpha")).unwrap();
+        std::fs::create_dir_all(vault.join("Bots/Beta")).unwrap();
+        std::fs::write(
+            vault.join("Bots/Beta.md"),
+            "---\nsummary: beta_summary_secret_r5\n---\n\n# Beta\n\nbeta_brief_secret_r5\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("Bots/Beta/private.md"),
+            "---\nsummary: beta_folder_summary_r5\n---\n\n# Beta Private\n\nbeta_folder_secret_r5\n",
+        )
+        .unwrap();
+
+        // Symlink Alpha's own brief note `Bots/Alpha.md` -> `Bots/Beta.md`.
+        std::os::unix::fs::symlink(vault.join("Bots/Beta.md"), vault.join("Bots/Alpha.md")).unwrap();
+        // Symlink a subfolder inside Alpha's folder -> `Bots/Beta` and hard-link a private note into Alpha's folder.
+        std::os::unix::fs::symlink(vault.join("Bots/Beta"), vault.join("Bots/Alpha/sub")).unwrap();
+        std::fs::hard_link(vault.join("Bots/Beta/private.md"), vault.join("Bots/Alpha/linked.md")).unwrap();
+
+        let alpha = NoteOwner {
+            name: "Alpha".into(),
+            instructions: String::new(),
+        };
+        let b = brief(&vault, &alpha);
+        assert!(
+            b.as_deref().is_none_or(|s| !s.contains("beta_brief_secret_r5")),
+            "brief() must not follow symlink to Beta's private note: {b:?}"
+        );
+
+        clear_cache();
+        let p = prompt(&vault, &alpha, None, false, Depth::Notes);
+        assert!(
+            !p.contains("beta_brief_secret_r5"),
+            "prompt() must not leak Beta's brief content via symlink: {p}"
+        );
+        assert!(
+            !p.contains("beta_summary_secret_r5"),
+            "map in prompt() must not leak Beta's summary via symlink: {p}"
+        );
+        assert!(
+            !p.contains("beta_folder_summary_r5"),
+            "map in prompt() must not leak Beta's folder summary via symlink or hard link: {p}"
         );
     }
 }
