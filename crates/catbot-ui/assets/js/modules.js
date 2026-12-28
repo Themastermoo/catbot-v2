@@ -51,7 +51,7 @@ export const modulesWidget = {
               await post("/rpc/v1/modules/install", { path, build_if_missing: true });
               folderInput.value = "";
               addOpen = false;
-              await load("modules", "localModels");
+              await load("modules", "workspaces", "localModels");
               toast("Module installed.");
             }, { failed: "Could not install module" });
           },
@@ -129,7 +129,7 @@ export const modulesWidget = {
                       if (r?.ok) {
                         const rev = r.update?.git_rev ? ` (${r.update.git_rev})` : "";
                         toast(`${m.name} updated${rev}${r.online ? " & restarted live" : ""}.`);
-                        await load("modules", "localModels");
+                        await load("modules", "workspaces", "localModels");
                       }
                     } finally {
                       busyId = null;
@@ -142,7 +142,7 @@ export const modulesWidget = {
                   disabled: isBusy,
                   onclick: (e) => attempt(async () => {
                     await post(`/rpc/v1/modules/${id(m.id)}/toggle`, { enabled: !m.enabled });
-                    await load("modules", "localModels");
+                    await load("modules", "workspaces", "localModels");
                     toast(`${m.name} ${m.enabled ? "disabled" : "enabled"}.`);
                   }, { button: e.currentTarget, failed: "Could not toggle module" }),
                 }, m.enabled ? "Disable" : "Enable") : null,
@@ -152,7 +152,7 @@ export const modulesWidget = {
                     disabled: isBusy,
                     onclick: (e) => attempt(async () => {
                       await post(`/rpc/v1/modules/${id(m.id)}/stop`);
-                      await load("modules", "localModels");
+                      await load("modules", "workspaces", "localModels");
                       toast(`Stopped ${m.name}.`);
                     }, { button: e.currentTarget, failed: "Could not stop" }),
                   }, "■ Stop")
@@ -161,7 +161,7 @@ export const modulesWidget = {
                     disabled: isBusy,
                     onclick: (e) => attempt(async () => {
                       await post(`/rpc/v1/modules/${id(m.id)}/start`);
-                      await load("modules", "localModels");
+                      await load("modules", "workspaces", "localModels");
                       toast(`Started ${m.name}.`);
                     }, { button: e.currentTarget, failed: "Could not start" }),
                   }, "▶ Start")) : null,
@@ -172,7 +172,7 @@ export const modulesWidget = {
                     if (!await confirmDialog(`Uninstall "${m.name}" from Catbot?`, "Stops it and removes it from the Modules list (files on disk stay untouched).", "Uninstall")) return;
                     await attempt(async () => {
                       await del(`/rpc/v1/modules/${id(m.id)}`);
-                      await load("modules", "localModels");
+                      await load("modules", "workspaces", "localModels");
                       toast(`Removed ${m.name}.`);
                     }, { button: e.currentTarget, failed: "Could not uninstall" });
                   },
@@ -193,7 +193,7 @@ export const modulesWidget = {
                   class: "btn btn-sm btn-accent",
                   onclick: (e) => attempt(async () => {
                     await post("/rpc/v1/modules/install", { path: a.path, build_if_missing: true });
-                    await load("modules", "localModels");
+                    await load("modules", "workspaces", "localModels");
                     toast(`Installed ${a.name}.`);
                   }, { button: e.currentTarget, failed: `Could not install ${a.name}` }),
                 }, "+ Install")))))

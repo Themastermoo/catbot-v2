@@ -1,11 +1,12 @@
 // Mobile & Android Companion Shell controller.
 // Activates automatically on phone widths (<= 820px), with ?mobile=1, or inside the Android WebView shell.
 import { h, fill } from "./dom.js";
-import { watch } from "./store.js";
-import { show, onBoardChange } from "./board.js";
+import { state, watch } from "./store.js";
+import { show, isExpansionOpen, onBoardChange } from "./board.js";
 import { waiting } from "./inbox.js";
 import { dialogOpen, closeMenu } from "./dialogs.js";
 import { openConnectionDialog } from "./pairing.js";
+import { BUILT_IN_MODULE_SLOTS, switchMode } from "./studio_mode.js";
 
 const TABS = [
   { id: "chat", icon: "◈", label: "Chat" },
@@ -23,6 +24,7 @@ const MORE_CARDS = [
   { id: "team", icon: "🗺", label: "Team Hub" },
   { id: "auto", icon: "⏰", label: "Automation" },
   { id: "models", icon: "⚙", label: "Local Models" },
+  { id: "modules", icon: "🧩", label: "Modules" },
   { id: "gpus", icon: "⚡", label: "Dual-GPU Deck" },
   { id: "remote", icon: "📡", label: "Remote Door" },
   { id: "settings", icon: "🧰", label: "Settings" },
@@ -49,6 +51,15 @@ function syncDom() {
   }
   const board = document.getElementById("workspace-grid");
   if (!board) return;
+  if (isExpansionOpen()) {
+    const expCol = board.querySelector(".expansion-col");
+    const expPanel = expCol?.querySelector(".panel");
+    board.querySelectorAll(".panel").forEach((p) => p.classList.toggle("mobile-active-card", p === expPanel));
+    board.querySelectorAll(".board-col").forEach((c) => c.classList.toggle("mobile-has-active", c === expCol));
+    drawNav();
+    if (sheetEl) sheetEl.hidden = !moreOpen;
+    return;
+  }
   let target = board.querySelector(`.widget-box[data-widget="${activeCard}"]`);
   if (!target) {
     show(activeCard);
@@ -61,6 +72,7 @@ function syncDom() {
 }
 
 export function showMobileCard(cardId) {
+  if (isExpansionOpen()) switchMode("catbot");
   activeCard = cardId;
   moreOpen = false;
   show(cardId);
@@ -104,11 +116,63 @@ function buildMoreSheet() {
       onclick: () => { moreOpen = false; syncDom(); openConnectionDialog(); },
     }, h("span", null, "🔗"), h("span", null, "Switch Server / PC")),
   ];
+  // Built-in module slots: hidden & inert by default until reported installed+enabled by the host PC.
+  const modBtns = BUILT_IN_MODULE_SLOTS.map((slot) => h("button", {
+    type: "button",
+    class: "mobile-more-btn",
+    hidden: true,
+    disabled: true,
+    data: { mobileModuleSlot: slot.id },
+    onclick: (e) => {
+      if (e.currentTarget.hidden || e.currentTarget.disabled) return;
+      moreOpen = false;
+      syncDom();
+      switchMode(slot.id);
+    },
+  }, h("span", null, slot.icon), h("span", null, slot.label)));
+  const modSection = h("div", { class: "mobile-modules-section", hidden: true },
+    h("div", { class: "mobile-more-head" }, h("span", null, "Modules on this PC")),
+    h("div", { class: "mobile-more-grid", data: { mobileModuleGrid: "1" } }, modBtns));
+
   return h("div", { class: "mobile-more-sheet", hidden: true, role: "dialog", "aria-label": "More cards" },
     h("div", { class: "mobile-more-head" },
       h("span", null, "Catbot V2 Cards"),
       h("button", { type: "button", class: "btn btn-sm", onclick: () => { moreOpen = false; syncDom(); } }, "Close")),
+    modSection,
     h("div", { class: "mobile-more-grid" }, actions));
+}
+
+function syncMobileModules() {
+  if (!sheetEl) return;
+  const section = sheetEl.querySelector(".mobile-modules-section");
+  const grid = sheetEl.querySelector("[data-mobile-module-grid]");
+  if (!section || !grid) return;
+  const list = (state.workspaces || []).filter((w) => w && w.id && w.enabled !== false);
+  const byId = new Map(list.map((w) => [w.id, w]));
+  const staticIds = new Set();
+
+  for (const btn of grid.querySelectorAll("[data-mobile-module-slot]")) {
+    const mid = btn.dataset.mobileModuleSlot;
+    staticIds.add(mid);
+    const visible = byId.has(mid);
+    btn.hidden = !visible;
+    btn.disabled = !visible;
+  }
+  for (const btn of [...grid.querySelectorAll("[data-mobile-dynamic-module]")]) {
+    if (!byId.has(btn.dataset.mobileDynamicModule)) btn.remove();
+  }
+  for (const ws of list) {
+    if (staticIds.has(ws.id)) continue;
+    if (!grid.querySelector(`[data-mobile-dynamic-module="${ws.id}"]`)) {
+      grid.appendChild(h("button", {
+        type: "button",
+        class: "mobile-more-btn",
+        data: { mobileDynamicModule: ws.id },
+        onclick: () => { moreOpen = false; syncDom(); switchMode(ws.id); },
+      }, h("span", null, ws.icon || "🧩"), h("span", null, ws.name || ws.id)));
+    }
+  }
+  section.hidden = list.length === 0;
 }
 
 export function startMobile() {
@@ -126,6 +190,8 @@ export function startMobile() {
     syncDom();
   });
   watch(["asks", "inbox"], drawNav);
+  watch("workspaces", syncMobileModules);
+  syncMobileModules();
 
   // Hardware back button hook for the Android companion shell.
   window.__catbotBack = () => {
@@ -137,6 +203,10 @@ export function startMobile() {
     if (moreOpen) {
       moreOpen = false;
       syncDom();
+      return true;
+    }
+    if (isExpansionOpen()) {
+      switchMode("catbot");
       return true;
     }
     if (isMobileMode() && activeCard !== "chat") {

@@ -519,25 +519,51 @@ async fn restart_expansion(
 }
 
 async fn list_workspaces(State(host): State<Arc<AssembledHost>>) -> Json<serde_json::Value> {
+    ensure_known_local_modules(&host);
     let studio_base = host.studio_endpoint.lock().unwrap().clone();
     let studio_key = host.studio_key.lock().unwrap().clone();
-    let online = probe_online(&studio_base, studio_key.as_deref()).await;
+    let studio_online = probe_online(&studio_base, studio_key.as_deref()).await;
+    let studio_entry = host.expansion_hub.get("studio");
+    let studio_bin_exists = default_projects_dir()
+        .join("Catbot-StudioV2/target/release/studio-engine")
+        .is_file()
+        || default_projects_dir()
+            .join("Catbot-StudioV2/target/debug/studio-engine")
+            .is_file();
+    let studio_installed_and_enabled = match &studio_entry {
+        Some(entry) => entry.enabled,
+        None => studio_online || studio_bin_exists,
+    };
 
-    let mut workspaces = vec![json!({
-        "id": "studio",
-        "name": "Studio V2",
-        "icon": "🎨",
-        "ui_path": "/x/studio/desk",
-        "online": online,
-    })];
+    let mut workspaces = Vec::new();
+    if studio_installed_and_enabled {
+        workspaces.push(json!({
+            "id": "studio",
+            "name": "Studio",
+            "title": "Catbot Studio V2",
+            "icon": "🎨",
+            "ui_path": "/x/studio/desk",
+            "installed": true,
+            "enabled": true,
+            "online": studio_online,
+        }));
+    }
     for item in host.expansion_hub.list().into_iter().filter(|e| e.enabled && e.id != "studio") {
         let resolved = host.expansion_hub.resolve(&item.id);
         let up = probe_online(&item.endpoint, resolved.and_then(|r| r.auth_key).as_deref()).await;
+        let short = if item.id == "pitcrew" {
+            "PitCrew".to_string()
+        } else {
+            item.name.clone()
+        };
         workspaces.push(json!({
             "id": item.id,
-            "name": item.name,
+            "name": short,
+            "title": item.name,
             "icon": item.icon,
             "ui_path": format!("/x/{}/{}", item.id, item.ui_path),
+            "installed": true,
+            "enabled": true,
             "online": up,
         }));
     }

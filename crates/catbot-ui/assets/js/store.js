@@ -37,6 +37,7 @@ export const state = {
   botTools: [],
   pitcrewBots: [],
   modules: { installed: [], available: [], projects_dir: "~/Projects" },
+  workspaces: [],
   justRepliedBot: null,
 };
 
@@ -100,6 +101,7 @@ const LOADS = {
   inbox: ["/rpc/v1/inbox", (r) => ({ inbox: r.items || [] })],
   localModels: ["/rpc/v1/local-models/settings", (r) => ({ pitcrewBots: r.prefs?.pitcrew_bots || [] })],
   modules: ["/rpc/v1/modules", (r) => ({ modules: r || { installed: [], available: [] } })],
+  workspaces: ["/rpc/v1/expansions/workspaces", (r) => ({ workspaces: r.workspaces || [] })],
 };
 
 export async function load(...names) {

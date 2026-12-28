@@ -19,37 +19,34 @@ pub const CONTRACT: &str = "expansion.hub/v1";
 pub const SQL_BLOCK_ID: &str = "expansion_hub";
 
 pub fn migrations() -> Vec<SqlMigration> {
-    vec![
-        SqlMigration {
-            block_id: SQL_BLOCK_ID.into(),
-            revision: 1,
-            description: "create expansion_hub_entries table".into(),
-            sql: "CREATE TABLE IF NOT EXISTS expansion_hub_entries (
-                      id TEXT PRIMARY KEY,
-                      name TEXT NOT NULL,
-                      icon TEXT NOT NULL DEFAULT '🧩',
-                      description TEXT NOT NULL DEFAULT '',
-                      endpoint TEXT NOT NULL,
-                      ui_path TEXT NOT NULL DEFAULT 'desk',
-                      command TEXT NOT NULL DEFAULT '',
-                      args_json TEXT NOT NULL DEFAULT '[]',
-                      working_dir TEXT NOT NULL DEFAULT '',
-                      auth_key TEXT NOT NULL DEFAULT '',
-                      auto_start INTEGER NOT NULL DEFAULT 0,
-                      enabled INTEGER NOT NULL DEFAULT 1,
-                      created_at TEXT NOT NULL
-                  );"
-                .into(),
-        },
-        SqlMigration {
-            block_id: SQL_BLOCK_ID.into(),
-            revision: 2,
-            description: "add build_command and last_updated to expansion_hub_entries".into(),
-            sql: "ALTER TABLE expansion_hub_entries ADD COLUMN build_command TEXT NOT NULL DEFAULT '';
-                  ALTER TABLE expansion_hub_entries ADD COLUMN last_updated TEXT NOT NULL DEFAULT '';"
-                .into(),
-        },
-    ]
+    vec![SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 1,
+        description: "create expansion_hub_entries table".into(),
+        sql: "CREATE TABLE IF NOT EXISTS expansion_hub_entries (
+                  id TEXT PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  icon TEXT NOT NULL DEFAULT '🧩',
+                  description TEXT NOT NULL DEFAULT '',
+                  endpoint TEXT NOT NULL,
+                  ui_path TEXT NOT NULL DEFAULT 'desk',
+                  command TEXT NOT NULL DEFAULT '',
+                  args_json TEXT NOT NULL DEFAULT '[]',
+                  working_dir TEXT NOT NULL DEFAULT '',
+                  auth_key TEXT NOT NULL DEFAULT '',
+                  auto_start INTEGER NOT NULL DEFAULT 0,
+                  enabled INTEGER NOT NULL DEFAULT 1,
+                  created_at TEXT NOT NULL
+              );"
+            .into(),
+    }, SqlMigration {
+        block_id: SQL_BLOCK_ID.into(),
+        revision: 2,
+        description: "add build_command and last_updated to expansion_hub_entries".into(),
+        sql: "ALTER TABLE expansion_hub_entries ADD COLUMN build_command TEXT NOT NULL DEFAULT '';
+              ALTER TABLE expansion_hub_entries ADD COLUMN last_updated TEXT NOT NULL DEFAULT '';"
+            .into(),
+    }]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

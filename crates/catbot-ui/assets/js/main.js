@@ -159,7 +159,7 @@ on("back", async () => {
   try { if ((await get("/assets/version.json")).version !== mine) toast("Catbot was updated.", "error", { label: "Load the new page", run: () => location.reload() }); } catch { /* an older app */ }
 });
 on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.preview || ""}`));
-on("expansions.changed", () => load("modules", "localModels"));
+on("expansions.changed", () => load("modules", "workspaces", "localModels"));
 
 startAsks();
 whenSignedOut(askPairing);
