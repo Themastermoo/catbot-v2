@@ -15,27 +15,27 @@
   <header class="chrome-top" aria-label="Workspace controls">
     <div class="chrome-primary">
       <div class="chrome-lead">
-        <button type="button" id="btn-top-settings" class="settings-trigger" aria-pressed="false" title="Open Settings (Ctrl+,)">
+        <button type="button" id="btn-top-settings" class="settings-trigger" aria-pressed="false" data-tip-title="Settings" data-tip="Configure AIs, local models, usage limits, theme, and system options." data-tip-key="Ctrl+,">
           <span class="settings-trigger-ico" aria-hidden="true">⚙</span>
           <span>Settings</span>
         </button>
         <div class="mode-switch" id="mode-switch" role="tablist" aria-label="Workspace mode">
-          <button type="button" class="mode-btn active" role="tab" aria-selected="true" data-mode="catbot">Catbot</button>
-          <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="studio" data-module-slot="studio" hidden disabled><span class="mode-dot" id="studio-mode-dot" aria-hidden="true"></span>Studio</button>
-          <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="pitcrew" data-module-slot="pitcrew" hidden disabled><span class="mode-dot" id="pitcrew-mode-dot" aria-hidden="true"></span>PitCrew</button>
+          <button type="button" class="mode-btn active" role="tab" aria-selected="true" data-mode="catbot" data-tip-title="Catbot Board" data-tip="Your modular 2D Fences workspace for bots, chats, projects, and tools.">Catbot</button>
+          <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="studio" data-module-slot="studio" data-tip-title="Catbot Studio V2" data-tip="Open the dual-GPU ComfyUI Blinds Desk, Sound/Rap Battle, and Workflows suite." hidden disabled><span class="mode-dot" id="studio-mode-dot" aria-hidden="true"></span>Studio</button>
+          <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="pitcrew" data-module-slot="pitcrew" data-tip-title="Catbot PitCrew" data-tip="Open the always-warm local model router and Team-of-Experts orchestrator." hidden disabled><span class="mode-dot" id="pitcrew-mode-dot" aria-hidden="true"></span>PitCrew</button>
         </div>
       </div>
       <nav id="app-dockbar" class="chrome-modules" aria-label="Workspace modules"></nav>
       <div class="chrome-utils">
         <span id="health-pill" class="pill pill-muted" hidden>connecting...</span>
-        <span id="sse-pill" class="pill pill-muted chrome-sse" role="status">SSE</span>
-        <button type="button" class="btn btn-sm chrome-util-btn" id="btn-layout-menu" aria-haspopup="menu" title="Column width presets and reset">⊞ Layout ▾</button>
-        <button type="button" class="btn btn-sm chrome-util-btn" id="btn-import-v1" title="Brings bots, teams, AI settings, colours and mascots from Catbot V1. It only reads V1.">⬇ Sync V1</button>
-        <button type="button" class="btn btn-accent btn-sm chrome-util-btn" id="btn-new-project">+ Project</button>
+        <span id="sse-pill" class="pill pill-muted chrome-sse" role="status" data-tip-title="Live Feed" data-tip="Real-time server event stream keeping chats, GPUs, and cards in sync.">SSE</span>
+        <button type="button" class="btn btn-sm chrome-util-btn" id="btn-layout-menu" aria-haspopup="menu" data-tip-title="Board Layout" data-tip="Switch column presets or reset your Fences arrangement.">⊞ Layout ▾</button>
+        <button type="button" class="btn btn-sm chrome-util-btn" id="btn-import-v1" data-tip-title="Sync from Catbot V1" data-tip="Read-only import of bots, teams, colors, and mascots from Catbot V1.">⬇ Sync V1</button>
+        <button type="button" class="btn btn-accent btn-sm chrome-util-btn" id="btn-new-project" data-tip-title="New Project" data-tip="Create or link a project folder and assign bots or teams to it.">+ Project</button>
         <div class="win-controls" aria-label="Window controls">
-          <button type="button" class="win-btn" id="btn-win-min" title="Minimize" aria-label="Minimize">─</button>
-          <button type="button" class="win-btn" id="btn-win-max" title="Maximize / Restore" aria-label="Maximize">□</button>
-          <button type="button" class="win-btn win-btn-close" id="btn-win-close" title="Close" aria-label="Close">✕</button>
+          <button type="button" class="win-btn" id="btn-win-min" data-tip="Minimize window" aria-label="Minimize">─</button>
+          <button type="button" class="win-btn" id="btn-win-max" data-tip="Maximize or restore window" aria-label="Maximize">□</button>
+          <button type="button" class="win-btn win-btn-close" id="btn-win-close" data-tip="Close window (minimizes to tray if enabled)" aria-label="Close">✕</button>
         </div>
       </div>
     </div>

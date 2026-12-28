@@ -240,6 +240,7 @@ function buildViewer(asset) {
         ] : null,
         h("button", {
           class: `btn btn-sm ${viewMode === "text" ? "active" : ""}`,
+          data: { tip: viewMode === "text" ? "Switch back to rendered visual pages" : "Extract selectable plain text from this PDF" },
           onclick: () => {
             viewMode = viewMode === "text" ? "pages" : "text";
             textCache = null;
@@ -248,7 +249,7 @@ function buildViewer(asset) {
         }, viewMode === "text" ? "🖼 Pages" : "📝 Text"),
         openBtn,
         saveLink,
-        h("button", { class: "btn btn-sm", title: "Close preview", onclick: () => { selectedId = null; selectedInfo = null; redraw(); } }, "✕"))),
+        h("button", { class: "btn btn-sm", data: { tip: "Close PDF preview and show list" }, onclick: () => { selectedId = null; selectedInfo = null; redraw(); } }, "✕"))),
     stage);
 }
 
@@ -280,8 +281,8 @@ export const pdfsWidget = {
     });
     const toolbar = h("div", { class: "pdf-toolbar" },
       search,
-      h("button", { class: "btn btn-accent btn-sm", onclick: () => { composerOpen = !composerOpen; draw(); } }, "✨ New PDF"),
-      h("button", { class: "btn btn-sm", title: "Open a .pdf to view, or a .md/.txt file to convert into PDF", onclick: () => fileInput.click() }, "📂 Open"),
+      h("button", { class: "btn btn-accent btn-sm", data: { tipTitle: "New PDF", tip: "Compose or paste Markdown and typeset it into a styled PDF." }, onclick: () => { composerOpen = !composerOpen; draw(); } }, "✨ New PDF"),
+      h("button", { class: "btn btn-sm", data: { tipTitle: "Open Local File", tip: "Import a .pdf to read, or pick a .md/.txt file to convert into PDF." }, onclick: () => fileInput.click() }, "📂 Open"),
       fileInput);
 
     const content = h("div", { class: "pdf-fence-body" });

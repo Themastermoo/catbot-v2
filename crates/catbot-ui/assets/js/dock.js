@@ -101,29 +101,29 @@ export const remoteWidget = {
 };
 
 const ITEMS = {
-  chief: { id: "chief", icon: "★", label: () => "Chief", title: "Chief of Staff" },
-  bots: { id: "bots", icon: "👥", label: () => "Bots", title: "Teams & Bots" },
-  chat: { id: "chat", icon: "◈", label: () => "Chat", title: "Bot & Team Chat" },
-  projects: { id: "projects", icon: "📁", label: () => "Projects", title: "Projects" },
-  stage: { id: "stage", icon: "🖼", label: () => "Artifacts", title: "Artifacts" },
-  generations: { id: "generations", icon: "✨", label: () => "Generations", title: "Generations", count: () => state.assets.filter(isGeneration).length || null },
-  apps: { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", count: () => state.pages.length || null },
-  pdfs: { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", count: () => state.assets.filter(isPdfAsset).length || null },
-  skydive: { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive (Drive & Viewport)", badge: () => (state.drive.hud?.active ? { text: "ON", cls: "ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "warn" } : null) },
-  audit: { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log" },
-  gpus: { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck" },
-  inbox: { id: "inbox", icon: "📥", label: () => "Inbox", title: "Team Inbox & Branches", badge: () => (waiting() ? { text: String(waiting()), cls: "warn" } : null) },
-  models: { id: "models", icon: "⚙", label: () => "Models", title: "Local Models", count: () => state.slots.length || null },
-  modules: { id: "modules", icon: "🧩", label: () => "Modules", title: "Standalone Modules", count: () => (state.modules?.installed || []).filter((m) => m.online).length || null },
-  remote: { id: "remote", icon: "📡", label: () => "Remote", title: "Remote Door & Apps" },
-  team: { id: "team", icon: "🗺", label: () => "Team Hub", title: "Team Hub" },
-  auto: { id: "auto", icon: "⏰", label: () => "Auto", title: "Automation" },
+  chief: { id: "chief", icon: "★", label: () => "Chief", title: "Chief of Staff", desc: "Your lead coordinator bot for roster changes, briefings, and delegation." },
+  bots: { id: "bots", icon: "👥", label: () => "Bots", title: "Teams & Bots", desc: "Browse departments, open bot or team chats, and toggle PitCrew routing." },
+  chat: { id: "chat", icon: "◈", label: () => "Chat", title: "Bot & Team Chat", desc: "Active conversation pane for talking with a bot or a whole team." },
+  projects: { id: "projects", icon: "📁", label: () => "Projects", title: "Projects", desc: "Inspect project folders, assign bots or teams, and track project tasks." },
+  stage: { id: "stage", icon: "🖼", label: () => "Artifacts", title: "Artifacts", desc: "All files, documents, and outputs published by bots onto the Asset Bus." },
+  generations: { id: "generations", icon: "✨", label: () => "Generations", title: "Generations", desc: "Gallery of images and concept art rendered by Studio V2 or picture tools.", count: () => state.assets.filter(isGeneration).length || null },
+  apps: { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", desc: "Play and test interactive web apps or games built by your bots.", count: () => state.pages.length || null },
+  pdfs: { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", desc: "View PDF pages, extract text, or turn Markdown and files into styled PDFs.", count: () => state.assets.filter(isPdfAsset).length || null },
+  skydive: { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive", desc: "Watch and control live desktop driving with an instant Double-Esc Kill Switch.", badge: () => (state.drive.hud?.active ? { text: "ON", cls: "ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "warn" } : null) },
+  audit: { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log", desc: "Chronological log of approvals, tool calls, and system actions." },
+  gpus: { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck", desc: "Real-time VRAM usage and lease deck for your AMD and NVIDIA cards." },
+  inbox: { id: "inbox", icon: "📥", label: () => "Inbox", title: "Team Inbox", desc: "Pending bot approval requests, questions, and team branch updates.", badge: () => (waiting() ? { text: String(waiting()), cls: "warn" } : null) },
+  models: { id: "models", icon: "⚙", label: () => "Models", title: "Local Models", desc: "Inspect loaded Ollama model slots, memory usage, and warm status.", count: () => state.slots.length || null },
+  modules: { id: "modules", icon: "🧩", label: () => "Modules", title: "Standalone Modules", desc: "Install, enable, build, and hot-restart add-on modules independently.", count: () => (state.modules?.installed || []).filter((m) => m.online).length || null },
+  remote: { id: "remote", icon: "📡", label: () => "Remote", title: "Remote Door & Apps", desc: "Pair your Android phone or remote browser and manage published pages." },
+  team: { id: "team", icon: "🗺", label: () => "Team Hub", title: "Team Hub", desc: "Visual team map, shared task board, handoffs, bursts, and Chief rules." },
+  auto: { id: "auto", icon: "⏰", label: () => "Auto", title: "Automation", desc: "Scheduled jobs, delayed messages, and event-driven bot triggers." },
 };
 
 const CATEGORIES = [
-  { id: "media", label: "Media", ids: ["stage", "pdfs", "generations", "apps"] },
-  { id: "team", label: "Team", ids: ["chief", "bots", "chat", "team", "inbox"] },
-  { id: "system", label: "System", ids: ["projects", "gpus", "models", "modules", "skydive", "remote", "auto", "audit"] },
+  { id: "media", label: "Media", desc: "Artifacts, PDFs, generated art, and bot-built apps & games.", ids: ["stage", "pdfs", "generations", "apps"] },
+  { id: "team", label: "Team", desc: "Chief of Staff, teams & bots, chat, Team Hub, and Inbox.", ids: ["chief", "bots", "chat", "team", "inbox"] },
+  { id: "system", label: "System", desc: "Projects, GPUs, local models, modules, Skydive, remote door, and logs.", ids: ["projects", "gpus", "models", "modules", "skydive", "remote", "auto", "audit"] },
 ];
 
 const PIN_KEY = "catbot_v2_pinned_fences";
@@ -206,6 +206,7 @@ function drawPopover(anchor) {
           class: "cat-row-main",
           role: "menuitemcheckbox",
           "aria-checked": String(open),
+          data: { tipTitle: item.title, tip: item.desc },
           onclick: () => { toggleCard(itemId); drawPopover(btn); },
         },
           h("span", { class: `cat-check ${open ? "on" : ""}`, "aria-hidden": "true" }, open ? "✓" : ""),
@@ -253,8 +254,7 @@ function drawBar() {
       type: "button",
       class: `dock-chip ${open ? "active" : ""}`,
       "aria-pressed": String(open),
-      title: `${open ? "Close" : "Open"} ${item.title} (right-click to unpin)`,
-      data: { dock: itemId },
+      data: { dock: itemId, tipTitle: item.title, tip: `${item.desc} Right-click to unpin.` },
       onclick: () => toggleCard(itemId),
       oncontextmenu: (e) => { e.preventDefault(); togglePin(itemId); toast(`Unpinned ${item.label()}.`); },
     },
@@ -270,7 +270,7 @@ function drawBar() {
       class: `dock-cat ${isMenuOpen ? "open" : ""} ${openCount ? "has-open" : ""}`,
       "aria-haspopup": "menu",
       "aria-expanded": String(isMenuOpen),
-      data: { catTrigger: cat.id },
+      data: { catTrigger: cat.id, tipTitle: `${cat.label} Fences`, tip: cat.desc },
       onclick: (e) => {
         const trigger = e.currentTarget;
         if (openCatId === cat.id) return closePopover();

@@ -78,7 +78,6 @@ function syncSettingsButton(open) {
   if (!btn) return;
   btn.classList.toggle("active", open);
   btn.setAttribute("aria-pressed", String(open));
-  btn.title = `${open ? "Close" : "Open"} Settings (Ctrl+,)`;
 }
 
 function stopSettingsPanel() {

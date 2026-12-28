@@ -1,6 +1,7 @@
 // Puts the page together. The bricks do not know each other: they meet here, in the store, and
 // through the `data-open-...` marks on buttons that this file listens for.
 import { startTheme } from "./theme.js";
+import { startTooltips } from "./tooltips.js";
 import { state, set, watch, load, loadAll } from "./store.js";
 import { connect, on } from "./events.js";
 import { get, whenSignedOut } from "./api.js";
@@ -50,6 +51,7 @@ import { maybeStartFirstRunTour } from "./tour.js";
 const $ = (id) => document.getElementById(id);
 
 startTheme();
+startTooltips();
 registerPanels(enginesPanel, usagePanel, localModelsPanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
   appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, expansionsPanel, pagesPanel, notesPanel,
   voicePanel, looksPanel, sandboxPanel, recoveryPanel, devicesPanel, auditPanel, v1Panel);
