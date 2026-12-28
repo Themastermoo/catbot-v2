@@ -3,11 +3,16 @@
 
 export const ALL = [
   "chief", "bots", "chat", "projects", "stage",
+  "generations", "apps", "audit",
   "gpus", "inbox", "skydive", "models", "remote",
   "team", "auto", "settings",
 ];
 
-const DEFAULT_HIDDEN = new Set(["gpus", "inbox", "skydive", "models", "remote", "team", "auto", "settings"]);
+const DEFAULT_HIDDEN = new Set([
+  "generations", "apps", "audit",
+  "gpus", "inbox", "skydive", "models", "remote",
+  "team", "auto", "settings",
+]);
 
 export function defaultBoard() {
   return {

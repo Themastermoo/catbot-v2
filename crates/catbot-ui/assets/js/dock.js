@@ -4,7 +4,7 @@ import { state, watch, load } from "./store.js";
 import { post, id } from "./api.js";
 import { attempt, toast } from "./dialogs.js";
 import { shortWhen } from "./words.js";
-import { halt } from "./stage.js";
+import { halt, mountSkydiveViewport, isGeneration } from "./stage.js";
 import { waiting } from "./inbox.js";
 import { isOpen, toggleCard, onBoardChange } from "./board.js";
 
@@ -27,14 +27,17 @@ export const skydiveWidget = {
   title: () => "Local Skydive (Drive)",
   badge: () => driveBadge(),
   mount(body) {
+    const controls = h("div", { class: "stack" });
+    const viewport = h("div", { class: "stack" });
+    fill(body, controls, viewport);
     const draw = () => {
-      const activeInput = body.querySelector("input");
+      const activeInput = controls.querySelector("input");
       if (activeInput && activeInput === document.activeElement && activeInput.value) return;
       const hud = state.drive.hud || {};
       const env = state.drive.environment;
       const blocked = state.drive.blocked_apps || [];
       const words = h("input", { class: "filter-input grow", placeholder: "Steer mid-flight...", "aria-label": "Steer" });
-      fill(body,
+      fill(controls,
         h("div", { class: "card" },
           h("div", { class: "card-row" },
             h("strong", null, hud.active ? "Driving Active" : hud.halted ? "Halted (Kill Switch)" : "Standby (Safe)"),
@@ -49,6 +52,7 @@ export const skydiveWidget = {
     };
     watch("drive", draw);
     draw();
+    mountSkydiveViewport(viewport);
   },
 };
 
@@ -91,12 +95,15 @@ const GROUPS = [
     { id: "bots", icon: "👥", label: () => "Bots", title: "Teams & Bots" },
     { id: "chat", icon: "◈", label: () => "Chat", title: "Bot & Team Chat" },
     { id: "projects", icon: "📁", label: () => "Projects", title: "Projects" },
-    { id: "stage", icon: "◫", label: () => "Stage", title: "Artifact & Simulator Stage" },
+    { id: "stage", icon: "🖼", label: () => "Artifacts", title: "Artifacts" },
   ],
   [
+    { id: "generations", icon: "✨", label: () => "Generations", title: "Generations", pill: () => { const n = state.assets.filter(isGeneration).length; return n ? { text: String(n), cls: "pill-muted" } : null; } },
+    { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", pill: () => (state.pages.length ? { text: String(state.pages.length), cls: "pill-ok" } : null) },
+    { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive (Drive & Viewport)", pill: () => (state.drive.hud?.active ? { text: "ON", cls: "pill-ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "pill-warn" } : null) },
+    { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log" },
     { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck" },
     { id: "inbox", icon: "📥", label: () => "Inbox", title: "Team Inbox & Branches", pill: () => (waiting() ? { text: String(waiting()), cls: "pill-warn" } : null) },
-    { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive (Drive)", pill: () => (state.drive.hud?.active ? { text: "ON", cls: "pill-ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "pill-warn" } : null) },
     { id: "models", icon: "⚙", label: () => `Models (${state.slots.length})`, title: "Local Models" },
     { id: "remote", icon: "📡", label: () => "Remote", title: "Remote Door & Apps" },
   ],
@@ -134,7 +141,7 @@ function drawBar() {
 
 export function startDock(el) {
   bar = el;
-  watch(["drive", "slots", "devices", "pages", "mcpServers", "asks", "inbox"], drawBar);
+  watch(["drive", "slots", "devices", "pages", "mcpServers", "asks", "inbox", "assets"], drawBar);
   onBoardChange(drawBar);
   drawBar();
 }

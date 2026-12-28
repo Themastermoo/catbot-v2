@@ -65,7 +65,7 @@ function buildStudioShell() {
   doorWrap = makeDoors();
   studioShell = h("section", { class: "panel studio-workspace", "aria-label": "Catbot Studio V2 Workspace" }, contentWrap, doorWrap);
 
-  watch(["studio", "assets", "bots", "activeBot"], () => {
+  watch(["studioHealth", "assets", "bots", "activeBot"], () => {
     syncDot();
     if (activeMode === "studio") drawSub();
   });
@@ -73,7 +73,7 @@ function buildStudioShell() {
 }
 
 function syncDot() {
-  const online = Boolean(state.studio?.online);
+  const online = Boolean(state.studioHealth?.online);
   if (studioDot) studioDot.classList.toggle("online", online);
   if (statusPill) {
     statusPill.textContent = online ? "ONLINE" : "OFFLINE";
@@ -112,10 +112,10 @@ function drawSub() {
     return;
   }
 
-  const s = state.studio || {};
-  const checkpoints = s.health?.checkpoints || [];
-  const critic = s.health?.critic_model || "qwen3-vl:4b-instruct";
-  const renders = state.assets.filter((a) => a.source_brick === "studio-v2").slice(0, 24);
+  const s = state.studioHealth || {};
+  const checkpoints = s.studio?.checkpoints || [];
+  const critic = s.studio?.critic_model || "qwen3-vl:4b-instruct";
+  const renders = state.assets.filter((a) => String(a.producer_id || "").toLowerCase().includes("studio")).slice(0, 24);
   const briefEl = h("textarea", {
     class: "filter-input studio-brief",
     rows: "3",
@@ -136,11 +136,12 @@ function drawSub() {
     e.preventDefault();
     if (!brief.trim()) return toast("Enter a concept art brief first.", "error");
     const r = await attempt(() => post("/rpc/v1/studio/produce", {
-      prompt: brief.trim(),
-      style: style.trim(),
-      max_rounds: rounds,
+      title: brief.trim().slice(0, 48),
+      prompt_goal: brief.trim(),
+      style_notes: style.trim(),
+      max_iterations: rounds,
     }), { button: e.submitter, failed: "Studio V2 produce failed", done: "Studio V2 finished rendering." });
-    if (r) load("assets", "studio");
+    if (r) load("assets", "studioHealth");
   };
 
   fill(subBody,
@@ -156,7 +157,7 @@ function drawSub() {
       h("div", { class: "studio-gallery-pane" },
         h("div", { class: "card-row" },
           h("strong", null, `Studio V2 Renders (${renders.length})`),
-          h("button", { class: "btn btn-sm", onclick: () => load("assets", "studio") }, "↻ Refresh")),
+          h("button", { class: "btn btn-sm", onclick: () => load("assets", "studioHealth") }, "↻ Refresh")),
         renders.length
           ? h("div", { class: "studio-gallery-grid" }, renders.map((a) =>
             h("button", { class: "studio-thumb-card", title: a.filename, onclick: () => openAsset(a.asset_id, a.filename, a.mime_type) },
@@ -183,7 +184,7 @@ export function switchMode(next) {
     switching = true;
     activeMode = "studio";
     syncButtons();
-    load("studio", "assets");
+    load("studioHealth", "assets");
     drawSub();
 
     doorWrap.classList.remove("doors-open", "doors-closing");
@@ -234,6 +235,6 @@ export function startStudioMode(el) {
   }
   document.addEventListener("catbot:switch-mode", (e) => switchMode(e.detail || "studio"));
   document.addEventListener("catbot:expansion-closed", () => { activeMode = "catbot"; syncButtons(); });
-  watch("studio", syncDot);
+  watch("studioHealth", syncDot);
   syncDot();
 }

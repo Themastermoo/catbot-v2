@@ -13,7 +13,7 @@ import { chiefWidget } from "./chief.js";
 import { projectsWidget, openNewProject } from "./projects.js";
 import { gpusWidget } from "./gpus.js";
 import { inboxWidget, waiting } from "./inbox.js";
-import { stageWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
+import { stageWidget, generationsWidget, appsWidget, auditWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
 import { startDock, skydiveWidget, modelsWidget, remoteWidget } from "./dock.js";
 import { startStudioMode } from "./studio_mode.js";
 import { startAsks } from "./asks.js";
@@ -61,13 +61,16 @@ const chatWidget = {
   },
 };
 
-for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, skydiveWidget, modelsWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
+for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, auditWidget, skydiveWidget, modelsWidget, remoteWidget, teamWidget, autoWidget, settingsWidget]) registerWidget(w);
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 startStudioMode($("mode-switch"));
 watch(["bots", "teams"], () => refreshHead("bots"));
 watch(["chatMode", "activeBot", "activeTeamId", "activeChannelId", "teams", "channels"], () => refreshHead("chat"));
 watch("projectEntries", () => refreshHead("projects"));
+watch("assets", () => { refreshHead("stage"); refreshHead("generations"); });
+watch("pages", () => refreshHead("apps"));
+watch("audit", () => refreshHead("audit"));
 watch("gpus", () => refreshHead("gpus"));
 watch(["asks", "inbox"], () => { refreshHead("inbox"); document.title = waiting() ? `(${waiting()}) Catbot V2` : "Catbot V2"; });
 watch("slots", () => refreshHead("models"));
