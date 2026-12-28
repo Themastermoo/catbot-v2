@@ -50,7 +50,7 @@ export function registerWidget(meta) {
   bindDocking(head, meta.id, {
     title: (id) => `${widgets.get(id).meta.icon} ${widgets.get(id).meta.title()}`,
     name: (id) => widgets.get(id)?.meta.title() || id,
-    drop: (id, target) => change((b) => model.moveTo(b, id, target)),
+    drop: (id, target) => change((b) => model.moveTo(b, id, target), { focusId: id }),
     // A click on a folded box opens it.
     click: (id) => { if (model.find(board, id)?.widget.collapsed) toggle(id); },
   });
@@ -86,20 +86,22 @@ export function startBoard(el) {
   }).catch(() => {});
 }
 
-export function change(fn) {
+export function change(fn, { animate = true, focusId = null } = {}) {
   const prevOpen = new Set(board.columns.flatMap((c) => c.widgets.map((w) => w.id)));
+  const before = animate ? snapshotVisibleCards() : null;
   board = model.normalizeBoard(fn(board));
   draw();
   const nextOpen = new Set(board.columns.flatMap((c) => c.widgets.map((w) => w.id)));
   for (const id of prevOpen) if (!nextOpen.has(id)) widgets.get(id)?.meta.onClose?.();
   for (const id of nextOpen) if (!prevOpen.has(id)) widgets.get(id)?.meta.onOpen?.();
+  if (before) playBoardFlip(before, { focusId });
   save();
   notify();
 }
 export const presets = {
   equal: () => change(model.equalWidths),
-  chat: () => change((b) => model.widen(b, "chat")),
-  stage: () => change((b) => model.widen(b, "stage")),
+  chat: () => change((b) => model.widen(b, "chat"), { focusId: "chat" }),
+  stage: () => change((b) => model.widen(b, "stage"), { focusId: "stage" }),
   reset: () => { homes.clear(); change(model.defaultBoard); },
 };
 
@@ -161,39 +163,47 @@ function snapshotVisibleCards() {
   return rects;
 }
 
-function playBoardFlip(before, enteringId = null) {
+function playBoardFlip(before, { enteringId = null, focusId = null } = {}) {
   if (!grid || reducedMotion()) return;
   const gen = ++animGen;
   const animated = [];
   for (const [id, w] of widgets) {
     const el = w.section;
     if (!el.isConnected || el.hidden) continue;
-    if (id === enteringId) {
+    const prev = before.get(id);
+    if (id === enteringId || !prev) {
       el.__boardAnimGen = gen;
       el.style.transition = "none";
+      el.style.transformOrigin = "center center";
       el.style.opacity = "0";
-      el.style.transform = "translate3d(0, 14px, 0) scale(0.96)";
+      el.style.transform = "translate3d(0, 14px, 0) scale(0.95)";
       el.style.willChange = "transform, opacity";
-      el.style.zIndex = "28";
-      animated.push({ el, entering: true });
+      el.style.zIndex = "30";
+      animated.push({ el, entering: true, focused: true });
       continue;
     }
-    const prev = before.get(id);
-    if (!prev) continue;
     const next = el.getBoundingClientRect();
+    if (!prev.width || !prev.height || !next.width || !next.height) continue;
     const dx = prev.left - next.left;
     const dy = prev.top - next.top;
-    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    const sx = prev.width / next.width;
+    const sy = prev.height / next.height;
+    const moved = Math.abs(dx) >= 1 || Math.abs(dy) >= 1;
+    const sized = Math.abs(sx - 1) >= 0.015 || Math.abs(sy - 1) >= 0.015;
+    if (!moved && !sized) continue;
+    const focused = id === focusId;
     el.__boardAnimGen = gen;
     el.style.transition = "none";
-    el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+    el.style.transformOrigin = "top left";
+    el.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
     el.style.willChange = "transform";
-    el.style.zIndex = "25";
-    animated.push({ el, entering: false });
+    el.style.zIndex = focused ? "32" : "25";
+    if (focused) el.classList.add("card-gliding");
+    animated.push({ el, entering: false, focused });
   }
   if (!animated.length) return;
   grid.classList.add("is-transitioning");
-  // Wait two painted frames so WebKitGTK finishes reflow before starting the GPU glide.
+  // Wait two painted frames so WebKitGTK finishes reflow before starting the GPU glide/expand/contract.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (animGen !== gen) return;
     let remaining = animated.length;
@@ -205,8 +215,8 @@ function playBoardFlip(before, enteringId = null) {
       if (el.__boardAnimGen !== gen) continue;
       el.style.transition = entering
         ? "transform 340ms cubic-bezier(0.16, 1, 0.3, 1) 40ms, opacity 240ms ease-out 40ms"
-        : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)";
-      el.style.transform = "translate3d(0, 0, 0)";
+        : "transform 340ms cubic-bezier(0.22, 1, 0.36, 1)";
+      el.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
       if (entering) el.style.opacity = "1";
       let cleaned = false;
       const clean = () => {
@@ -214,15 +224,17 @@ function playBoardFlip(before, enteringId = null) {
         cleaned = true;
         el.style.transition = "";
         el.style.transform = "";
+        el.style.transformOrigin = "";
         el.style.opacity = "";
         el.style.willChange = "";
         el.style.zIndex = "";
+        el.classList.remove("card-gliding");
         el.removeEventListener("transitionend", onEnd);
         if (--remaining <= 0) finishAll();
       };
       const onEnd = (e) => { if (e.target === el && e.propertyName === "transform") clean(); };
       el.addEventListener("transitionend", onEnd);
-      setTimeout(clean, entering ? 440 : 400);
+      setTimeout(clean, entering ? 440 : 420);
     }
   }));
 }
@@ -241,7 +253,7 @@ export function openCard(id, params) {
   board = model.openCard(board, id, homes);
   draw();
   if (!wasOpen || params !== undefined) widgets.get(id)?.meta.onOpen?.(params);
-  if (before) playBoardFlip(before, id);
+  if (before) playBoardFlip(before, { enteringId: id, focusId: id });
   save();
   notify();
 }
@@ -255,7 +267,7 @@ export function closeCard(id) {
     board = model.closeCard(board, id, homes);
     widgets.get(id)?.meta.onClose?.();
     draw();
-    playBoardFlip(before, null);
+    playBoardFlip(before);
     save();
     notify();
   };
@@ -296,8 +308,10 @@ export function show(id, params) {
 function toggle(id) {
   const at = model.find(board, id);
   if (!at) return;
+  const before = snapshotVisibleCards();
   at.widget.collapsed = !at.widget.collapsed;
   draw();
+  playBoardFlip(before, { focusId: id });
   save();
 }
 
@@ -437,13 +451,13 @@ function moves(box, w, ci, wi, col) {
   const had = document.activeElement?.closest?.(".panel-moves") === box ? document.activeElement.dataset.do : null;
   const name = widgets.get(w.id).meta.title();
   const button = (what, face, words, ok, run) => h("button", { class: "icon-btn panel-move-btn", disabled: !ok, title: words, "aria-label": `${name}: ${words}`, data: { do: what }, onclick: run }, face);
-  const go = (dir) => () => change((b) => model.step(b, w.id, dir));
+  const go = (dir) => () => change((b) => model.step(b, w.id, dir), { focusId: w.id });
   fill(box,
     button("left", "←", "Move left, or into its own left column", ci > 0 || many, go("left")),
     many ? button("up", "↑", "Move up", wi > 0, go("up")) : null,
     many ? button("down", "↓", "Move down", wi < col.widgets.length - 1, go("down")) : null,
     button("right", "→", "Move right, or into its own right column", ci < board.columns.length - 1 || many, go("right")),
-    many ? button("pop", "⧉", "Its own column", true, () => change((b) => model.popOut(b, w.id))) : null,
+    many ? button("pop", "⧉", "Its own column", true, () => change((b) => model.popOut(b, w.id), { focusId: w.id })) : null,
     button("fold", w.collapsed ? "▸" : "▾", w.collapsed ? "Open box" : "Fold box", true, () => toggle(w.id)),
     button("close", "✕", "Close card", true, () => closeCard(w.id)));
   if (had) box.querySelector(`[data-do="${had}"]`)?.focus();
