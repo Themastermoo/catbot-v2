@@ -20,6 +20,7 @@ export async function openAsset(assetId, name = "File", mime = "") {
     const away = OPENS.test(type) ? h("a", { class: "btn btn-sm", href: url, target: "_blank", rel: "noopener" }, "↗ Open") : null;
     let view;
     if (PLAIN_PICTURE.test(type) || (!type && known?.kind === "image")) view = h("img", { class: "asset-big", src: url, alt: name });
+    else if (type === "application/pdf") view = h("iframe", { class: "asset-big asset-pdf", src: url, title: known?.filename || name });
     else if (type.startsWith("audio/")) view = h("audio", { controls: true, src: url });
     else if (type.startsWith("video/")) view = h("video", { controls: true, src: url, class: "asset-big" });
     else if (WORDS.test(type)) view = h("pre", { class: "ask-detail tall", tabindex: "0" }, await assetText(assetId));

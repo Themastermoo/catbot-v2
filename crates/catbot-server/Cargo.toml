@@ -57,6 +57,7 @@ uuid = { workspace = true }
 voice-engine = { workspace = true }
 voice-port = { workspace = true }
 workspace-tools = { workspace = true }
+pdf-craft = { workspace = true }
 
 # Teamwork and automation
 burst = { workspace = true }

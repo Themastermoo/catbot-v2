@@ -1,0 +1,21 @@
+[package]
+name = "pdf-craft"
+description = "Pure-Rust PDF Creator and Reader brick for Catbot V2 bots (inspired by storytold/pdfcraft's MIT/Apache-2.0 pdfcraft-create & pdfcraft-cos architecture)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+flate2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+turn-port = { workspace = true }
+uuid = { workspace = true }
+workspace-tools = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

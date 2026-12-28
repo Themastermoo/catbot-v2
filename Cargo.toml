@@ -70,6 +70,7 @@ members = [
     "bricks/expansion-hub",
     "bricks/command-sandbox",
     "bricks/update-manager",
+    "bricks/pdf-craft",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -81,12 +82,26 @@ version = "0.1.0-alpha.0"
 edition = "2024"
 license = "Apache-2.0"
 
+[profile.dev]
+# Keep file/line info in backtraces while dropping full DWARF type/variable tables
+# (~76% of each dev/test binary). External dependencies drop debug info completely.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+# Test harnesses link against workspace rlibs; skipping per-test incremental caches
+# keeps target/debug/incremental from growing by gigabytes across hash changes.
+incremental = false
+
 [workspace.dependencies]
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
+flate2 = "1.1"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "http2", "rustls-tls"] }
 rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
@@ -125,6 +140,7 @@ agent-team = { path = "bricks/agent-team" }
 approval-port = { path = "bricks/approval-port" }
 approval-gate = { path = "bricks/approval-gate" }
 workspace-tools = { path = "bricks/workspace-tools" }
+pdf-craft = { path = "bricks/pdf-craft" }
 tool-shelf = { path = "bricks/tool-shelf" }
 approval-desk = { path = "bricks/approval-desk" }
 context-fit = { path = "bricks/context-fit" }

@@ -1410,6 +1410,27 @@ impl AssembledHost {
             workspace_tools::WorkspaceToolProvider::new(bot_access.clone(), asks.clone())
                 .with_sandbox(Arc::new(SandboxAdapter(Arc::clone(&command_sandbox)))),
         ));
+        {
+            let host_assets = connector_host.clone();
+            let keep_pdf: pdf_craft::KeepPdf = Arc::new(move |filename, bytes| {
+                host_assets
+                    .store_asset_bytes(
+                        "pdf-craft".into(),
+                        asset_bus::AssetKind::Document,
+                        filename.into(),
+                        "application/pdf".into(),
+                        bytes,
+                        None,
+                    )
+                    .map(|rec| rec.asset_id)
+                    .map_err(|e| format!("couldn't store PDF asset: {e}"))
+            });
+            tool_shelf.add(Arc::new(pdf_craft::PdfToolProvider::new(
+                bot_access.clone(),
+                asks.clone(),
+                keep_pdf,
+            )));
+        }
         tool_shelf.add(Arc::new(memory_index::MemoryToolProvider::new(memory_index.clone(), bot_access.clone())));
         tool_shelf.add(Arc::new(OsTools { bridge: os_bridge.clone(), asks: asks.clone(), own_door }));
         tool_shelf.add(Arc::new(WorkTools { access: bot_access.clone() }));
@@ -1433,7 +1454,7 @@ impl AssembledHost {
             RunnerLinks {
                 engine: Arc::new(EngineLink::new(engine_hub.clone(), config.home_dir.clone(), expansion_hub.clone())),
                 tools: tool_shelf.clone(),
-                tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools"])),
+                tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools", "pdf-craft"])),
                 asks: asks.clone(),
                 host: chat_link.clone(),
             },
