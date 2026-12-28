@@ -34,6 +34,14 @@ pub trait TeamAdminPort: Send + Sync {
     /// Answers the new bot's id.
     fn create(&self, settings: &BotSettings) -> Result<String, String>;
     fn save(&self, bot_id: &str, settings: &BotSettings) -> Result<(), String>;
+    /// Permanently removes a bot and its chats (files on disk stay untouched).
+    fn delete_bot(&self, _bot_id: &str) -> Result<(), String> {
+        Err("Deleting bots is not enabled on this host.".into())
+    }
+    /// Permanently removes a team (no bots are deleted).
+    fn delete_team(&self, _team_id: &str) -> Result<(), String> {
+        Err("Deleting teams is not enabled on this host.".into())
+    }
     /// Whether there is an AI with this id.
     fn knows_engine(&self, engine_id: &str) -> bool;
     /// What a new bot gets when nothing is said about its AI.
@@ -74,7 +82,14 @@ fn level_words(mode: &str) -> &'static str {
     }
 }
 
+enum ReadyKind {
+    SaveBot,
+    DeleteBot,
+    DeleteTeam { team_id: String },
+}
+
 struct Ready {
+    kind: ReadyKind,
     title: String,
     lines: Vec<String>,
     bot_id: Option<String>,
@@ -89,6 +104,39 @@ impl Chief {
         let admin = &self.inner.admin;
         let word = |key: &str| change[key].as_str().map(str::trim).filter(|w| !w.is_empty());
         let action = word("action").unwrap_or_default();
+        if action == "delete_team" {
+            let team_q = word("team").ok_or("Say which team to delete.")?;
+            let teams = crew.teams()?;
+            let found = teams
+                .iter()
+                .find(|t| t.id == team_q || t.name.eq_ignore_ascii_case(team_q))
+                .ok_or_else(|| format!("There is no team called {team_q}."))?;
+            let lines = vec![
+                format!("Team: {}", found.name),
+                if found.members.is_empty() {
+                    "It has no bots. Its shared instructions are deleted.".into()
+                } else {
+                    format!("No bot is deleted: {} bot(s) will move to Unassigned. Its shared instructions are deleted.", found.members.len())
+                },
+            ];
+            return Ok(Ready {
+                kind: ReadyKind::DeleteTeam { team_id: found.id.clone() },
+                title: format!("Delete team {}", found.name),
+                lines,
+                bot_id: None,
+                before: None,
+                after: BotSettings {
+                    name: found.name.clone(),
+                    title: String::new(),
+                    instructions: String::new(),
+                    engine_id: admin.default_engine(),
+                    model: None,
+                    approval_mode: "default".into(),
+                    team_id: Some(found.id.clone()),
+                    archived: false,
+                },
+            });
+        }
         let (bot_id, before) = if action == "create_bot" {
             (None, None)
         } else {
@@ -176,12 +224,26 @@ impl Chief {
                 lines.push(if after.archived { "It takes no more work. Its chats and files stay." } else { "It takes work again." }.into());
                 format!("{} {}", if after.archived { "Archive" } else { "Bring back" }, after.name)
             }
-            _ => return Err("The changes are create_bot, change_bot, move_bot, archive_bot and restore_bot.".into()),
+            "delete_bot" => {
+                if own {
+                    return Err("You cannot delete yourself.".into());
+                }
+                lines.push("Permanently removes this bot and its chat threads from Catbot V2. Its files on disk stay untouched.".into());
+                return Ok(Ready {
+                    kind: ReadyKind::DeleteBot,
+                    title: format!("Delete {}", after.name),
+                    lines,
+                    bot_id,
+                    before,
+                    after,
+                });
+            }
+            _ => return Err("The changes are create_bot, change_bot, move_bot, archive_bot, restore_bot, delete_bot and delete_team.".into()),
         };
         if before.as_ref() == Some(&after) {
             return Err("That changes nothing.".into());
         }
-        Ok(Ready { title, lines, bot_id, before, after })
+        Ok(Ready { kind: ReadyKind::SaveBot, title, lines, bot_id, before, after })
     }
 
     /// Shows the person what would change and waits. Done only after a yes to exactly this.
@@ -208,6 +270,25 @@ impl Chief {
         if self.who().is_none_or(|c| c.id != me.id) {
             return Err("Not done: you are not the Chief of Staff any more.".into());
         }
+        match ready.kind {
+            ReadyKind::DeleteTeam { team_id } => {
+                self.inner.admin.delete_team(&team_id)?;
+                self.inner.links.events.publish("teams.changed", json!({ "deleted": team_id }));
+                self.inner.links.events.publish("bots.changed", json!({ "team_deleted": team_id }));
+                return Ok(format!("Done: {}.", ready.title));
+            }
+            ReadyKind::DeleteBot => {
+                let id = ready.bot_id.as_deref().ok_or("Missing bot id.")?;
+                if self.inner.admin.settings(id) != ready.before {
+                    return Err("Not done: that bot changed while the question was open. Look again and propose it anew.".into());
+                }
+                self.inner.admin.delete_bot(id)?;
+                self.inner.links.events.publish("bots.changed", json!({ "deleted": id }));
+                self.inner.links.events.publish("teams.changed", json!({ "bot_deleted": id }));
+                return Ok(format!("Done: {}.", ready.title));
+            }
+            ReadyKind::SaveBot => {}
+        }
         let bot_id = match &ready.bot_id {
             Some(id) => {
                 if self.inner.admin.settings(id) != ready.before {
@@ -218,6 +299,8 @@ impl Chief {
             }
             None => self.inner.admin.create(&ready.after)?,
         };
+        self.inner.links.events.publish("bots.changed", json!({ "bot_id": &bot_id }));
+        self.inner.links.events.publish("teams.changed", json!({ "bot_id": &bot_id }));
         // As it was kept: undo compares with this.
         let after = self.inner.admin.settings(&bot_id).unwrap_or(ready.after);
         let done = TeamChange {

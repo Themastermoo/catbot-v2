@@ -110,8 +110,10 @@ pub fn record_bot_snapshot(host: &AssembledHost, before: &BotProfile, summary: &
 pub fn home() -> Router<Arc<AssembledHost>> {
     Router::new()
         .route("/rpc/v1/bots/{id}", delete(delete_bot))
+        .route("/rpc/v1/bots/{id}/archive", post(set_bot_archived))
         .route("/rpc/v1/bots/{id}/history", get(list_bot_history))
         .route("/rpc/v1/bots/{id}/history/{rev_id}/restore", post(restore_bot_history))
+        .route("/rpc/v1/os/run-snippet", post(run_snippet_in_terminal))
         .route("/rpc/v1/import/grok-bot", get(scan_grok_exports).post(import_grok_bot))
 }
 
@@ -130,6 +132,7 @@ async fn delete_bot(
     if host.get_chief_bot_id().as_deref() == Some(bot_id.as_str()) {
         let _ = host.set_chief_bot_id(None);
     }
+    let _ = host.team.crew.set_archived(&bot_id, false);
 
     let mut prefs = crate::local_prefs::LocalModelPrefs::load(&host.home_dir);
     if prefs.is_pitcrew(&bot_id) {
@@ -149,6 +152,136 @@ async fn delete_bot(
     host.publish("bots.changed", "chat-hub", json!({ "deleted": bot_id }));
     host.publish("teams.changed", "chat-hub", json!({ "bot_deleted": bot_id }));
     Ok(Json(json!({ "ok": true, "deleted": bot_id })))
+}
+
+#[derive(Deserialize)]
+struct ArchiveBotReq {
+    archived: bool,
+}
+
+async fn set_bot_archived(
+    State(host): State<Arc<AssembledHost>>,
+    AxumPath(bot_id): AxumPath<String>,
+    Json(req): Json<ArchiveBotReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if req.archived && host.get_chief_bot_id().as_deref() == Some(bot_id.as_str()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Clear Chief of Staff before archiving that bot." })),
+        ));
+    }
+    host.team
+        .crew
+        .set_archived(&bot_id, req.archived)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
+    host.publish("bots.changed", "chat-hub", json!({ "bot_id": bot_id, "archived": req.archived }));
+    Ok(Json(json!({ "ok": true, "bot_id": bot_id, "archived": req.archived })))
+}
+
+#[derive(Deserialize)]
+struct RunSnippetReq {
+    lang: String,
+    code: String,
+}
+
+fn spawn_snippet_terminal(lang: &str, code: &str) -> Result<&'static str, String> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Err("Snippet is empty.".into());
+    }
+    let lower = lang.trim().to_ascii_lowercase();
+    let is_ps = matches!(lower.as_str(), "powershell" | "pwsh" | "ps1");
+    let is_cmd = matches!(lower.as_str(), "cmd" | "bat" | "batch");
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::{Command, Stdio};
+        if is_cmd {
+            Command::new("cmd.exe")
+                .args(["/K", trimmed])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Could not launch cmd.exe: {e}"))?;
+            return Ok("cmd.exe");
+        }
+        let ps = if Command::new("pwsh").arg("--version").output().is_ok() { "pwsh" } else { "powershell.exe" };
+        Command::new(ps)
+            .args(["-NoExit", "-Command", trimmed])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not launch {ps}: {e}"))?;
+        return Ok(ps);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::process::{Command, Stdio};
+        let _ = is_cmd;
+        let shell_args: Vec<String> = if is_ps {
+            vec!["pwsh".into(), "-NoExit".into(), "-Command".into(), trimmed.into()]
+        } else {
+            let shell = if lower == "zsh" { "zsh" } else if lower == "fish" { "fish" } else { "bash" };
+            vec![shell.into(), "-c".into(), format!("{trimmed}\nprintf '\\n--- Done (exit %d) ---\\n' \"$?\"")]
+        };
+
+        // Prefer KDE Konsole on Kubuntu with --hold so output & sudo prompts stay visible.
+        let candidates: &[(&str, Vec<String>)] = &[
+            ("konsole", {
+                let mut a = vec!["--hold".into(), "-e".into()];
+                a.extend(shell_args.clone());
+                a
+            }),
+            ("x-terminal-emulator", {
+                let mut a = vec!["-e".into()];
+                a.extend(shell_args.clone());
+                a
+            }),
+            ("gnome-terminal", {
+                let mut a = vec!["--".into()];
+                a.extend(shell_args.clone());
+                a
+            }),
+            ("kitty", {
+                let mut a = vec!["--hold".into()];
+                a.extend(shell_args.clone());
+                a
+            }),
+            ("xterm", {
+                let mut a = vec!["-hold".into(), "-e".into()];
+                a.extend(shell_args.clone());
+                a
+            }),
+        ];
+        for (term, args) in candidates {
+            if Command::new(term)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(term);
+            }
+        }
+        Err("No terminal emulator (konsole, x-terminal-emulator, gnome-terminal, kitty, xterm) was found.".into())
+    }
+}
+
+async fn run_snippet_in_terminal(
+    Json(req): Json<RunSnippetReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let lang = req.lang;
+    let code = req.code;
+    let term = tokio::task::spawn_blocking(move || spawn_snippet_terminal(&lang, &code))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "ok": true, "terminal": term })))
 }
 
 async fn list_bot_history(

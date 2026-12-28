@@ -426,7 +426,19 @@ async fn list_bots(
         .chat_hub
         .list_bots()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "bots": bots })))
+    let archived: std::collections::HashSet<String> = host.team.crew.archived().into_iter().collect();
+    let list: Vec<Value> = bots
+        .into_iter()
+        .map(|b| {
+            let is_archived = archived.contains(&b.bot_id);
+            let mut val = serde_json::to_value(b).unwrap_or(Value::Null);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("archived".into(), json!(is_archived));
+            }
+            val
+        })
+        .collect();
+    Ok(Json(json!({ "bots": list })))
 }
 
 async fn upsert_bot(

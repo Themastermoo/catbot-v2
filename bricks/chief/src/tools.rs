@@ -58,15 +58,15 @@ impl ToolProviderPort for Chief {
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["create_bot", "change_bot", "move_bot", "archive_bot", "restore_bot"] },
-                        "bot": { "type": "string", "description": "Its name now. For all but create_bot." },
+                        "action": { "type": "string", "enum": ["create_bot", "change_bot", "move_bot", "archive_bot", "restore_bot", "delete_bot", "delete_team"] },
+                        "bot": { "type": "string", "description": "Its name now. For all bot actions except create_bot." },
                         "name": { "type": "string" },
                         "title": { "type": "string" },
                         "instructions": { "type": "string" },
                         "ai": { "type": "string", "description": "An AI's id, such as claude or ollama." },
                         "model": { "type": "string" },
                         "approval": { "type": "string", "enum": ["plan", "default", "acceptEdits", "bypassPermissions"], "description": "The same as now, or lower." },
-                        "team": { "type": "string", "description": "For move_bot: a team's name, or none." },
+                        "team": { "type": "string", "description": "For move_bot: a team's name, or none. For delete_team: the team's name or id." },
                     },
                     "required": ["action"],
                 }),

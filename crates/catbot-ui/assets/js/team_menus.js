@@ -82,6 +82,14 @@ export async function deleteBot(botId) {
   return true;
 }
 
+async function toggleArchiveBot(bot) {
+  const next = !bot.archived;
+  const ok = await attempt(() => post(`/rpc/v1/bots/${id(bot.bot_id)}/archive`, { archived: next }), { failed: `Could not ${next ? "archive" : "restore"} ${bot.name}` });
+  if (!ok) return;
+  await load("bots", "teams", "chief");
+  toast(next ? `${bot.name} archived.` : `${bot.name} restored.`);
+}
+
 export function openBotMenu(at, botId) {
   const bot = botById(botId);
   if (!bot) return;
@@ -89,6 +97,7 @@ export function openBotMenu(at, botId) {
     { label: "Open chat", run: () => say("catbot:open-bot", botId) },
     { label: "Settings", run: () => showBotSettings(botId) }, null,
     ...moveItems(bot), null,
+    { label: bot.archived ? "Restore bot" : "Archive bot", run: () => toggleArchiveBot(bot) },
     { label: "Delete bot…", danger: true, run: () => deleteBot(botId) },
   ]);
 }

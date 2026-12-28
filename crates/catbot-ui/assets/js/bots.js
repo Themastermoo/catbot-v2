@@ -11,8 +11,11 @@ import { showBotSettings } from "./panels/bot_settings.js";
 let query = "";
 let grouped = localStorage.getItem("catbot_v2_bots_view") !== "all";
 const FOLDED = "catbot_v2_folded_teams";
-let folded = new Set();
-try { folded = new Set(JSON.parse(localStorage.getItem(FOLDED))); } catch { /* none */ }
+let folded = new Set(["__archived"]);
+try {
+  const saved = JSON.parse(localStorage.getItem(FOLDED));
+  if (Array.isArray(saved)) folded = new Set(saved);
+} catch { /* default */ }
 
 export function botRow(b, leadId) {
   const active = state.chatMode === "bot" && b.bot_id === state.activeBot;
@@ -61,28 +64,35 @@ function draw() {
   const q = query.trim().toLowerCase();
   const match = (b) => !q || [b.name, b.bot_id, b.title, b.team_id].some((s) => (s || "").toLowerCase().includes(q));
   const bots = state.bots.filter(match);
+  const activeBots = bots.filter((b) => !b.archived);
+  const archivedBots = bots.filter((b) => b.archived);
   const placed = new Set();
   const items = [];
   if (grouped && state.teams.length) {
     for (const team of state.teams) {
-      const members = teamMembers(team).filter((b) => match(b) && !placed.has(b.bot_id));
+      const members = teamMembers(team).filter((b) => !b.archived && match(b) && !placed.has(b.bot_id));
       members.forEach((b) => placed.add(b.bot_id));
       if (q && !members.length && !team.name.toLowerCase().includes(q)) continue;
       items.push({ team, members, shut: !q && folded.has(team.team_id) });
     }
-    const rest = bots.filter((b) => !placed.has(b.bot_id));
+    const rest = activeBots.filter((b) => !placed.has(b.bot_id));
     if (rest.length) items.push({ team: null, members: rest, shut: !q && folded.has("__unassigned") });
+    if (archivedBots.length) items.push({ archived: true, members: archivedBots, shut: !q && folded.has("__archived") });
     // The chats of teams that are gone.
     const old = state.channels.filter((c) => !c.team_id && (!q || c.name.toLowerCase().includes(q)));
     if (old.length) items.push({ old, shut: !q && folded.has("__old") });
-  } else items.push(...bots.map((bot) => ({ bot })));
+  } else {
+    items.push(...activeBots.map((bot) => ({ bot })));
+    if (archivedBots.length) items.push({ archived: true, members: archivedBots, shut: !q && folded.has("__archived") });
+  }
 
   if (!items.length) return fill(list, h("div", { class: "mono" }, q ? `No bots match "${query}".` : "No bots yet. Press + Bot to make one."));
-  reconcile(list, items, (i) => (i.bot ? `b-${i.bot.bot_id}` : i.old ? "old" : `t-${i.team?.team_id || ""}`),
-    (i) => (i.bot ? rowSig(i.bot) : i.old ? JSON.stringify([i.shut, i.old.map((c) => [c.id, c.name]), state.chatMode === "team" && state.activeChannelId]) : JSON.stringify([i.team?.name, i.team?.color, i.team?.chief_bot_id, i.shut, i.members.length, state.chatMode === "team" && state.activeTeamId === i.team?.team_id])),
-    (i) => (i.bot ? botRow(i.bot) : i.old ? oldChats(i) : teamGroup(i)));
+  const itemKey = (i) => (i.bot ? `b-${i.bot.bot_id}` : i.archived ? "archived" : i.old ? "old" : `t-${i.team?.team_id || ""}`);
+  reconcile(list, items, itemKey,
+    (i) => (i.bot ? rowSig(i.bot) : i.archived ? JSON.stringify([i.shut, i.members.length]) : i.old ? JSON.stringify([i.shut, i.old.map((c) => [c.id, c.name]), state.chatMode === "team" && state.activeChannelId]) : JSON.stringify([i.team?.name, i.team?.color, i.team?.chief_bot_id, i.shut, i.members.length, state.chatMode === "team" && state.activeTeamId === i.team?.team_id])),
+    (i) => (i.bot ? botRow(i.bot) : i.archived ? archivedGroup(i) : i.old ? oldChats(i) : teamGroup(i)));
   for (const el of list.children) {
-    const item = items.find((i) => i.members && `t-${i.team?.team_id || ""}` === el.__key);
+    const item = items.find((i) => i.members && itemKey(i) === el.__key);
     if (!item) continue;
     const box = el.querySelector(".team-members");
     if (item.members.length) reconcile(box, item.members, (b) => b.bot_id, (b) => rowSig(b, item.team?.chief_bot_id), (b) => botRow(b, item.team?.chief_bot_id));
@@ -109,6 +119,17 @@ function teamGroup({ team, members, shut }) {
   return group;
 }
 
+function archivedGroup({ members, shut }) {
+  return h("div", { class: `team-group ${shut ? "collapsed" : ""}` },
+    h("div", { class: "team-head" },
+      h("button", { class: "team-open-btn", "aria-expanded": String(!shut), title: "Archived bots (click to expand; restore or delete from their menu)", onclick: () => toggle("__archived") },
+        h("span", { class: "team-chevron-btn", "aria-hidden": "true" }, shut ? "▸" : "▾"),
+        h("span", { class: "team-badge", "aria-hidden": "true", style: "background:#334155" }, "📦"),
+        h("span", { class: "team-name" }, "Archived")),
+      h("span", { class: "pill pill-muted" }, String(members.length))),
+    h("div", { class: "team-members" }));
+}
+
 function oldChats({ old, shut }) {
   return h("div", { class: `team-group ${shut ? "collapsed" : ""}` },
     h("div", { class: "team-head" },
@@ -124,7 +145,10 @@ function oldChats({ old, shut }) {
 export const botsWidget = {
   id: "bots", icon: "🐾", short: "Bots",
   title: () => "Teams & Bots",
-  badge: () => (state.teams.length ? `${state.teams.length} · ${state.bots.length}` : `${state.bots.length}`),
+  badge: () => {
+    const active = state.bots.filter((b) => !b.archived).length;
+    return state.teams.length ? `${state.teams.length} · ${active}` : `${active}`;
+  },
   mount(body) {
     const view = h("button", { class: "btn btn-sm", title: "By team, or all bots in one list", onclick: () => { grouped = !grouped; localStorage.setItem("catbot_v2_bots_view", grouped ? "teams" : "all"); face(); draw(); } });
     const face = () => { view.textContent = grouped ? "Teams" : "All"; view.classList.toggle("btn-accent", grouped); };
@@ -136,6 +160,7 @@ export const botsWidget = {
         view, h("button", { class: "btn btn-sm", onclick: () => openTeamSettings(null) }, "+ Team"), h("button", { class: "btn btn-sm", onclick: () => showBotSettings(null) }, "+ Bot")),
       list);
     on("teams.changed", () => load("teams", "bots", "channels"));
+    on("bots.changed", () => load("bots", "teams", "chief"));
     on("local_models.changed", () => load("localModels"));
     watch(["bots", "teams", "channels", "activeBot", "activeTeamId", "activeChannelId", "chatMode", "turns", "asks", "justRepliedBot", "pitcrewBots"], draw);
     draw();

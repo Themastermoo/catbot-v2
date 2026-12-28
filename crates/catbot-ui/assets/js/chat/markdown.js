@@ -2,7 +2,13 @@
 // nodes only: raw HTML shows as the text it is, links open web pages and mail only, and pictures
 // come from the Asset Bus only. Every search is bounded, so no reply can stall the page.
 import { h, icon, reconcile } from "../dom.js";
-import { assetUrl } from "../api.js";
+import { assetUrl, post, hasDeviceKey } from "../api.js";
+import { confirmDialog, attempt, toast } from "../dialogs.js";
+
+const RUNNABLE_SHELLS = new Set([
+  "bash", "sh", "zsh", "shell", "fish", "console",
+  "powershell", "pwsh", "ps1", "cmd", "bat", "batch",
+]);
 
 const DEEPEST = 12;
 
@@ -175,8 +181,28 @@ function draw(b, depth, ctx) {
 }
 
 function codeBlock(lang, text) {
-  const copy = h("button", { class: "md-copy", "aria-label": "Copy this code", onclick: async () => { copy.textContent = (await copyText(text)) ? "Copied" : "Could not copy"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); } }, "Copy");
-  return h("div", { class: "md-code", dir: "ltr" }, h("div", { class: "md-code-head" }, h("span", null, lang || "text"), copy), h("pre", { tabindex: "0" }, h("code", null, text)));
+  const norm = String(lang || "").trim().toLowerCase();
+  const canRun = !hasDeviceKey() && RUNNABLE_SHELLS.has(norm) && Boolean(text.trim());
+  const runBtn = canRun
+    ? h("button", {
+      type: "button",
+      class: "md-run",
+      title: `Run this ${norm} snippet in your terminal`,
+      "aria-label": `Run this ${norm} command`,
+      onclick: async () => {
+        const preview = text.length > 420 ? `${text.slice(0, 420)}…` : text;
+        if (!(await confirmDialog(`Run ${norm} command in terminal?`, preview, "▶ Run", false))) return;
+        const r = await attempt(() => post("/rpc/v1/os/run-snippet", { lang: norm, code: text }), { button: runBtn, failed: "Could not launch terminal" });
+        if (r?.ok) toast(`Launched in ${r.terminal || "terminal"}.`);
+      },
+    }, "▶ Run")
+    : null;
+  const copy = h("button", { type: "button", class: "md-copy", "aria-label": "Copy this code", onclick: async () => { copy.textContent = (await copyText(text)) ? "Copied" : "Could not copy"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); } }, "Copy");
+  return h("div", { class: "md-code", dir: "ltr" },
+    h("div", { class: "md-code-head" },
+      h("span", null, lang || "text"),
+      h("span", { class: "md-code-actions" }, runBtn, copy)),
+    h("pre", { tabindex: "0" }, h("code", null, text)));
 }
 
 /** Copies words, also where the newer way is closed to the page. */

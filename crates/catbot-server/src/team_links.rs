@@ -108,6 +108,25 @@ impl TeamAdminPort for HostCrew {
         self.write(now, s)
     }
 
+    fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
+        let deleted = self.hub.delete_bot(bot_id).map_err(|e| e.to_string())?;
+        if !deleted {
+            return Err("Bot not found.".into());
+        }
+        let _ = self.set_archived(bot_id, false);
+        let mut chief = self.chief_bot_id.lock().unwrap();
+        if chief.as_deref() == Some(bot_id) {
+            *chief = None;
+            let _ = self.ledger.lock().unwrap().set_setting("chief_bot_id", "");
+        }
+        Ok(())
+    }
+
+    fn delete_team(&self, team_id: &str) -> Result<(), String> {
+        self.hub.delete_team(team_id).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     fn knows_engine(&self, engine_id: &str) -> bool {
         self.engines.describe_engine(engine_id, &[]).is_ok()
     }
