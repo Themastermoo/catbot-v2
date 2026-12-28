@@ -245,67 +245,169 @@ impl BankRootIdentity {
     }
 }
 
-/// Opens `path` non-blocking with no-follow, verifies the opened handle is a regular file
-/// contained inside `pinned_root`, checks `fstat` size before reading, and performs a bounded read.
-/// Mirrors `markdown_browser::read_bounded_regular_file_under` (kept local to avoid coupling
-/// sibling bricks `memory-index` and `markdown-browser`, Round-3 Items 1 & 3).
+/// Opens `path` relative to `pinned_root` component-by-component without following any symlinks
+/// (`openat` with `O_NOFOLLOW | O_DIRECTORY` per intermediate directory and `O_NOFOLLOW | O_NONBLOCK`
+/// on the final file on Unix), verifies the opened handle is a regular file whose resolved path
+/// matches the requested relative path inside `pinned_root`, optionally re-runs `MemoryAccess::may_read`
+/// against that opened descriptor's resolved path, checks `fstat` size, and performs a bounded read.
+/// Mirrors `markdown_browser::read_bounded_regular_file_under` while also enforcing per-component
+/// no-follow and intra-bank path authorization (`Round-4`).
 fn read_bounded_regular_file_under(
     pinned_root: &BankRootIdentity,
     path: &Path,
     max_bytes: u64,
 ) -> Result<Vec<u8>, MemoryError> {
+    read_bounded_regular_file_under_for(pinned_root, path, max_bytes, None)
+}
+
+fn read_bounded_regular_file_under_for(
+    pinned_root: &BankRootIdentity,
+    path: &Path,
+    max_bytes: u64,
+    access_check: Option<(&MemoryAccess, &str)>,
+) -> Result<Vec<u8>, MemoryError> {
     let canon_root = pinned_root.verify()?;
+    let rel = path
+        .strip_prefix(canon_root)
+        .or_else(|_| path.strip_prefix(&pinned_root.original_path))
+        .map_err(|_| MemoryError::NoNote)?;
+    let mut segments: Vec<&std::ffi::OsStr> = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => segments.push(part),
+            _ => return Err(MemoryError::NoNote),
+        }
+    }
+    let (file_name, dir_segments) = segments.split_last().ok_or(MemoryError::NoNote)?;
+    let expected_rel = rel.to_string_lossy().replace('\\', "/");
+
     let f = {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(path)
-                .map_err(|_| MemoryError::NoNote)?
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::MetadataExt;
+
+            let c_root = CString::new(canon_root.as_os_str().as_bytes())
+                .map_err(|_| MemoryError::NoNote)?;
+            let root_fd = unsafe {
+                libc::open(
+                    c_root.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if root_fd < 0 {
+                return Err(MemoryError::NoNote);
+            }
+            let root_file = unsafe { std::fs::File::from_raw_fd(root_fd) };
+            let root_meta = root_file.metadata().map_err(|_| MemoryError::NoNote)?;
+            if !root_meta.is_dir()
+                || root_meta.dev() != pinned_root.dev
+                || root_meta.ino() != pinned_root.ino
+            {
+                return Err(MemoryError::NoNote);
+            }
+            let mut cur_fd: OwnedFd = root_file.into();
+            for dir_seg in dir_segments {
+                let c_seg =
+                    CString::new(dir_seg.as_bytes()).map_err(|_| MemoryError::NoNote)?;
+                let next_fd = unsafe {
+                    libc::openat(
+                        cur_fd.as_raw_fd(),
+                        c_seg.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if next_fd < 0 {
+                    return Err(MemoryError::NoNote);
+                }
+                cur_fd = unsafe { OwnedFd::from_raw_fd(next_fd) };
+            }
+            let c_file =
+                CString::new(file_name.as_bytes()).map_err(|_| MemoryError::NoNote)?;
+            let file_fd = unsafe {
+                libc::openat(
+                    cur_fd.as_raw_fd(),
+                    c_file.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            };
+            if file_fd < 0 {
+                return Err(MemoryError::NoNote);
+            }
+            unsafe { std::fs::File::from_raw_fd(file_fd) }
         }
         #[cfg(not(unix))]
         {
-            let smeta = path.symlink_metadata().map_err(|_| MemoryError::NoNote)?;
+            let mut cur = canon_root.to_path_buf();
+            for dir_seg in dir_segments {
+                cur.push(dir_seg);
+                let smeta = cur.symlink_metadata().map_err(|_| MemoryError::NoNote)?;
+                if is_symlink_or_reparse(&smeta) || !smeta.is_dir() {
+                    return Err(MemoryError::NoNote);
+                }
+            }
+            cur.push(file_name);
+            let smeta = cur.symlink_metadata().map_err(|_| MemoryError::NoNote)?;
             if is_symlink_or_reparse(&smeta) {
                 return Err(MemoryError::NoNote);
             }
-            std::fs::File::open(path).map_err(|_| MemoryError::NoNote)?
+            std::fs::File::open(&cur).map_err(|_| MemoryError::NoNote)?
         }
     };
+
     let meta = f.metadata().map_err(|_| MemoryError::NoNote)?;
     if !meta.is_file() || meta.len() > max_bytes {
         return Err(MemoryError::NoNote);
     }
+
+    let expected_canon = canon_root.join(rel);
     #[cfg(target_os = "linux")]
-    {
+    let opened_rel = {
         use std::os::fd::AsRawFd;
         let fd_link = format!("/proc/self/fd/{}", f.as_raw_fd());
         let opened_real = std::fs::read_link(&fd_link).map_err(|_| MemoryError::NoNote)?;
-        if !opened_real.starts_with(canon_root) {
+        if opened_real != expected_canon {
             return Err(MemoryError::NoNote);
         }
-    }
+        opened_real
+            .strip_prefix(canon_root)
+            .map_err(|_| MemoryError::NoNote)?
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
     #[cfg(all(unix, not(target_os = "linux")))]
-    {
+    let opened_rel = {
         use std::os::unix::fs::MetadataExt;
-        let check_canon = path.canonicalize().map_err(|_| MemoryError::NoNote)?;
-        if !check_canon.starts_with(canon_root) {
+        let check_canon = expected_canon.canonicalize().map_err(|_| MemoryError::NoNote)?;
+        if check_canon != expected_canon {
             return Err(MemoryError::NoNote);
         }
         let path_meta = std::fs::metadata(&check_canon).map_err(|_| MemoryError::NoNote)?;
         if path_meta.dev() != meta.dev() || path_meta.ino() != meta.ino() {
             return Err(MemoryError::NoNote);
         }
-    }
+        expected_rel.clone()
+    };
     #[cfg(not(unix))]
-    {
-        let check_canon = path.canonicalize().map_err(|_| MemoryError::NoNote)?;
-        if !check_canon.starts_with(canon_root) {
+    let opened_rel = {
+        let check_canon = expected_canon.canonicalize().map_err(|_| MemoryError::NoNote)?;
+        if check_canon != expected_canon {
             return Err(MemoryError::NoNote);
         }
+        expected_rel.clone()
+    };
+
+    if opened_rel != expected_rel {
+        return Err(MemoryError::NoNote);
     }
+    if let Some((access, bank_id)) = access_check
+        && !access.may_read(bank_id, &opened_rel)
+    {
+        return Err(MemoryError::NoNote);
+    }
+
     pinned_root.verify()?;
     let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
     f.take(max_bytes + 1)
@@ -732,7 +834,12 @@ impl SqliteMemoryIndex {
         {
             return Err(MemoryError::NoNote);
         }
-        let bytes = read_bounded_regular_file_under(&pinned_identity, &cur, MOST_NOTE_BYTES)?;
+        let bytes = read_bounded_regular_file_under_for(
+            &pinned_identity,
+            &cur,
+            MOST_NOTE_BYTES,
+            access.map(|a| (a, bank_id)),
+        )?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -1056,5 +1163,64 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("memory_index::read_note hung on FIFO (missing O_NONBLOCK)");
         assert!(got.is_err());
+    }
+
+    /// Round-4 regression: an intermediate directory inside Bot A's allowed folder that is
+    /// (a) a symlink to Bot B's private folder inside the SAME bank, or (b) swapped to such a
+    /// symlink between the permission/scan check and the open, must NEVER let `refresh`, `search`,
+    /// or `read_note` / `read_bounded_regular_file_under` read Bot B's private note.
+    #[cfg(unix)]
+    #[test]
+    fn r4_intermediate_symlink_to_other_bot_private_folder_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("memory");
+        std::fs::create_dir_all(vault.join("Bots/Alpha")).unwrap();
+        std::fs::create_dir_all(vault.join("Bots/Beta")).unwrap();
+        std::fs::write(vault.join("Bots/Alpha/own.md"), "# Alpha\nalpha_own_token\n").unwrap();
+        std::fs::write(vault.join("Bots/Beta/secret.md"), "# Beta\nbeta_private_secret_r4\n").unwrap();
+
+        // (a) Intermediate folder inside Alpha's allowed path is a symlink to Beta's private folder
+        // inside the SAME bank (`VAULT_BANK`).
+        std::os::unix::fs::symlink(vault.join("Bots/Beta"), vault.join("Bots/Alpha/sub")).unwrap();
+
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let idx = SqliteMemoryIndex::new(ledger).unwrap();
+        idx.register_bank(VAULT_BANK, &BankScope::GlobalReadOnly, &vault).unwrap();
+        idx.refresh(VAULT_BANK, &vault).unwrap();
+
+        let alpha = MemoryAccess {
+            bot_id: "alpha".into(),
+            note_name: "Alpha".into(),
+            teams: Vec::new(),
+            team_notes: Vec::new(),
+            denied_banks: Vec::new(),
+        };
+        assert!(alpha.may_read(VAULT_BANK, "Bots/Alpha/sub/secret.md"));
+        assert!(!alpha.may_read(VAULT_BANK, "Bots/Beta/secret.md"));
+
+        // Neither search nor read_note may expose Beta's private content under Alpha's path.
+        assert!(
+            idx.search(&alpha, "beta_private_secret_r4", 10).unwrap().is_empty(),
+            "index/search must not expose Beta's note via intermediate symlink under Alpha"
+        );
+        assert!(
+            idx.read_note(Some(&alpha), VAULT_BANK, "Bots/Alpha/sub/secret.md").is_err(),
+            "read_note must refuse intermediate symlink to Beta's private folder"
+        );
+        // Alpha's own real note remains readable and searchable.
+        assert!(idx.read_note(Some(&alpha), VAULT_BANK, "Bots/Alpha/own.md").unwrap().contains("alpha_own_token"));
+
+        // (b) Deterministic swap between permission/scan check and open:
+        // `read_bounded_regular_file_under` is the exact open+read step invoked by both `refresh`
+        // and `read_note` after path/permission checks; even if `Bots/Alpha/sub` was swapped to
+        // a symlink to `Bots/Beta` right before open, opening must refuse and never return Beta's note.
+        let pinned = BankRootIdentity::capture(&vault).unwrap();
+        let swapped_path = pinned.canonical_path.join("Bots/Alpha/sub/secret.md");
+        let res = read_bounded_regular_file_under(&pinned, &swapped_path, MOST_NOTE_BYTES);
+        assert!(
+            res.is_err(),
+            "read_bounded_regular_file_under must refuse intermediate symlink inside the same bank, got: {:?}",
+            res.as_ref().map(|b| String::from_utf8_lossy(b).into_owned())
+        );
     }
 }
