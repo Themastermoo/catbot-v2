@@ -29,7 +29,7 @@ async fn serve(app: axum::Router) -> String {
 
 async fn bench(connected: bool) -> Bench {
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+    let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
     let crew = FakeCrew::new(&["Codemonkey", "Palette", "Gamewright", "Moxie"]);
     if connected {
@@ -205,7 +205,7 @@ async fn schedules_tasks_and_the_chief_answer_over_http() {
 #[tokio::test]
 async fn an_older_database_keeps_its_jobs_and_closes_what_never_ran() {
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+    let cfg = HostConfig::isolated_for_test(tmp.path());
     std::fs::create_dir_all(cfg.db_path().parent().unwrap()).unwrap();
     {
         // As the version before this one left it.

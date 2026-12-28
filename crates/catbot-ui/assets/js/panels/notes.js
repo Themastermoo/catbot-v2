@@ -2,10 +2,12 @@
 // inspect frontmatter properties and backlinks, search across vaults, and manage Codex settings.
 import { h, fill } from "../dom.js";
 import { state } from "../store.js";
-import { get, post, id, hasDeviceKey } from "../api.js";
+import { get, post, id, hasDeviceKey, notesFileUrl } from "../api.js";
 import { attempt, showLoaded, notReady, openDialog, toast } from "../dialogs.js";
 import { showMarkdown } from "../chat/markdown.js";
 import { botSelect, card, lead, pill, row, small } from "./parts.js";
+
+const BROWSER_BANKS = new Set(["codex", "catbot-memory"]);
 
 /** Builds a nested folder/note tree structure from flat sorted `Entry[]`. */
 function buildTree(entries) {
@@ -41,9 +43,12 @@ export const notesPanel = {
   mount(body, { bank: startBank, path: startPath } = {}) {
     let vaults = [];
     let activeBank = startBank || "";
-    let activePath = "";
+    /** Single state object `{ bank, path } | null` for the currently open note (`S4`). */
+    let openNoteRef = null;
     let backStack = [];
     let forwardStack = [];
+    /** Remembered expanded folder paths for the active vault (`S8`). */
+    const expandedFolders = new Set();
     let botId = state.activeBot;
     let currentView = startPath ? "note" : "tree";
     let searchActive = false;
@@ -97,17 +102,25 @@ export const notesPanel = {
       for (const folder of node.folders.values()) {
         const inner = h("div", { class: "notes-folder-body" });
         renderTreeNode(folder, inner);
-        container.append(
-          h("details", { class: "notes-folder", data: { folder: folder.path } },
-            h("summary", { class: "notes-folder-name" }, `📁 ${folder.name}`),
-            inner),
-        );
+        const details = h("details", {
+          class: "notes-folder",
+          open: expandedFolders.has(folder.path),
+          data: { folder: folder.path },
+          ontoggle: (e) => {
+            if (e.currentTarget.open) expandedFolders.add(folder.path);
+            else expandedFolders.delete(folder.path);
+          },
+        },
+        h("summary", { class: "notes-folder-name" }, `📁 ${folder.name}`),
+        inner);
+        container.append(details);
       }
       for (const item of node.notes) {
         const label = item.name.replace(/\.md$/i, "");
+        const isActive = openNoteRef && openNoteRef.bank === activeBank && openNoteRef.path === item.path;
         container.append(
           h("button", {
-            class: `notes-item${item.path === activePath ? " active" : ""}`,
+            class: `notes-item${isActive ? " active" : ""}`,
             data: { notePath: item.path },
             onclick: () => attempt(() => openNote(activeBank, item.path, "push"), { failed: "The note did not open" }),
           }, label),
@@ -117,7 +130,8 @@ export const notesPanel = {
 
     const markActiveInTree = () => {
       for (const btn of treePane.querySelectorAll(".notes-item")) {
-        btn.classList.toggle("active", btn.dataset.notePath === activePath);
+        const isActive = openNoteRef && openNoteRef.bank === activeBank && btn.dataset.notePath === openNoteRef.path;
+        btn.classList.toggle("active", Boolean(isActive));
       }
     };
 
@@ -137,23 +151,29 @@ export const notesPanel = {
       markActiveInTree();
     };
 
+    const showEmptyReader = () => {
+      fill(notePane, small("Select a note from the tree to read it."));
+    };
+
     const selectVault = async (bank) => {
+      const changed = bank !== activeBank;
       activeBank = bank;
       searchActive = false;
       searchResults.hidden = true;
       browser.hidden = false;
+      if (changed) {
+        expandedFolders.clear();
+        openNoteRef = null;
+        showEmptyReader();
+      }
       drawVaultTabs();
       setView("tree");
       await loadTree(bank);
     };
 
-    const showEmptyReader = () => {
-      fill(notePane, small("Select a note from the tree to read it."));
-    };
-
     /** Opens a note. `mode` is `"push"`, `"back"`, `"forward"`, or `"replace"`. */
     async function openNote(inBank, notePath, mode = "push") {
-      const prev = activeBank && activePath ? { bank: activeBank, path: activePath } : null;
+      const prev = openNoteRef ? { ...openNoteRef } : null;
       const n = await get(`/rpc/v1/notes/note?bank=${id(inBank)}&path=${id(notePath)}`);
       const next = { bank: n.bank || inBank, path: n.path || notePath };
 
@@ -168,13 +188,17 @@ export const notesPanel = {
 
       const bankChanged = next.bank !== activeBank;
       activeBank = next.bank;
-      activePath = next.path;
+      openNoteRef = next;
       searchActive = false;
       searchResults.hidden = true;
       browser.hidden = false;
       drawVaultTabs();
-      if (bankChanged) await loadTree(activeBank);
-      else markActiveInTree();
+      if (bankChanged) {
+        expandedFolders.clear();
+        await loadTree(activeBank);
+      } else {
+        markActiveInTree();
+      }
 
       // Build lookup maps for links and vault-internal images.
       const linkMap = new Map();
@@ -197,21 +221,21 @@ export const notesPanel = {
 
       const follow = async (target) => {
         const resolved = resolveLink(target);
-        if (!resolved) return;
-        if (activeBank === "catbot-memory" && resolved.startsWith("Codex/")) {
+        if (!resolved || !openNoteRef) return;
+        if (openNoteRef.bank === "catbot-memory" && resolved.startsWith("Codex/")) {
           const inner = resolved.slice("Codex/".length);
           const hasCodex = vaults.some((v) => v.bank === "codex");
-          return await openNote(hasCodex ? "codex" : activeBank, hasCodex ? inner : resolved, "push");
+          return await openNote(hasCodex ? "codex" : openNoteRef.bank, hasCodex ? inner : resolved, "push");
         }
-        return await openNote(activeBank, resolved, "push");
+        return await openNote(openNoteRef.bank, resolved, "push");
       };
 
       const vaultImage = (target) => {
         const trimmed = String(target || "").trim();
-        if (!trimmed || /^[a-z]+:\/\//i.test(trimmed) || trimmed.startsWith("data:")) return null;
+        if (!trimmed || /^[a-z]+:\/\//i.test(trimmed) || trimmed.startsWith("data:") || !openNoteRef) return null;
         const resolved = imageMap.has(trimmed) ? imageMap.get(trimmed) : imageMap.get(normLinkKey(trimmed));
         if (!resolved) return null;
-        return `/rpc/v1/notes/file?bank=${id(activeBank)}&path=${id(resolved)}`;
+        return notesFileUrl(openNoteRef.bank, resolved);
       };
 
       const props = n.properties || [];
@@ -228,6 +252,7 @@ export const notesPanel = {
         notes: (t) => attempt(() => follow(t), { failed: "The note did not open" }),
         linkState: (t) => Boolean(resolveLink(t)),
         vaultImage,
+        vaultOnlyPictures: true,
       });
 
       const backlinks = n.backlinks || [];
@@ -237,7 +262,7 @@ export const notesPanel = {
           h("div", { class: "card-row wrap" },
             ...backlinks.map((b) => h("button", {
               class: "md-note notes-backlink",
-              onclick: () => attempt(() => openNote(activeBank, b, "push"), { failed: "The note did not open" }),
+              onclick: () => attempt(() => openNote(openNoteRef.bank, b, "push"), { failed: "The note did not open" }),
             }, b.replace(/\.md$/i, "")))))
         : null;
 
@@ -245,7 +270,11 @@ export const notesPanel = {
         h("button", {
           class: "btn btn-sm notes-to-tree",
           "aria-label": "Back to folders",
-          onclick: () => setView("tree"),
+          onclick: () => {
+            setView("tree");
+            // Refresh tree when returning on phone width while keeping expanded folders (`S8`).
+            loadTree(activeBank);
+          },
         }, "← Folders"),
         h("button", {
           class: "btn btn-sm",
@@ -263,7 +292,7 @@ export const notesPanel = {
             if (to) attempt(() => openNote(to.bank, to.path, "forward"), { failed: "The note did not open" });
           },
         }, "Forward →"),
-        small(`${activeBank} / ${activePath}`),
+        small(`${openNoteRef.bank} / ${openNoteRef.path}`),
       );
 
       fill(notePane, navBar, propsTable, words, backlinksBox);
@@ -283,7 +312,9 @@ export const notesPanel = {
       browser.hidden = true;
       searchResults.hidden = false;
       showLoaded(searchResults, "Memory search", async () => {
-        const { hits = [] } = await get(`/rpc/v1/memory/search?bot_id=${id(botId)}&q=${id(q)}&limit=40`);
+        const { hits: rawHits = [] } = await get(`/rpc/v1/memory/search?bot_id=${id(botId)}&q=${id(q)}&limit=40`);
+        // Filter search results to the two vaults the Markdown Browser serves (`S5`).
+        const hits = rawHits.filter((x) => BROWSER_BANKS.has(x.bank_id));
         if (!hits.length) return small(`Nothing about "${q}".`);
         return hits.map((x) => h("button", {
           class: "thread-hit",
@@ -307,14 +338,14 @@ export const notesPanel = {
             placeholder: "/path/to/VaultCodex",
             "aria-label": "Codex folder path",
           });
-          const close = openDialog({
+          const dlg = openDialog({
             title: "Choose another Codex folder",
             body: [
               h("p", { class: "dialog-words" }, "Catbot saves this folder and uses it from the next turn. The old folder is not moved or deleted."),
               h("label", null, h("span", null, "Folder path"), input),
             ],
             actions: [
-              h("button", { class: "btn", onclick: () => close() }, "Cancel"),
+              h("button", { class: "btn", onclick: () => dlg.close() }, "Cancel"),
               h("button", {
                 class: "btn btn-accent",
                 onclick: async (e) => {
@@ -323,7 +354,14 @@ export const notesPanel = {
                     failed: "Could not change Codex folder",
                   });
                   if (!res) return;
-                  close();
+                  dlg.close();
+                  // Drop history and open note when Codex root changes (`S4`).
+                  backStack = [];
+                  forwardStack = [];
+                  openNoteRef = null;
+                  expandedFolders.clear();
+                  showEmptyReader();
+                  setView("tree");
                   toast("Codex folder saved. Bots will use it from the next turn.");
                   await loadCodexSettings();
                   await loadVaults();
@@ -368,7 +406,7 @@ export const notesPanel = {
         }
         drawVaultTabs();
         await loadTree(activeBank);
-        if (!activePath) showEmptyReader();
+        if (!openNoteRef) showEmptyReader();
       } catch (e) {
         if (e.missing) fill(treePane, notReady("Notes"));
         else fill(treePane, small("Could not load vaults."));

@@ -111,6 +111,15 @@ export async function assetUrl(assetId) {
   return blobs.get(assetId);
 }
 
+/** An address that shows a vault picture. A paired device fetches with its bearer header first. */
+export async function notesFileUrl(bank, path) {
+  const url = `/rpc/v1/notes/file?bank=${id(bank)}&path=${id(path)}`;
+  if (!deviceKey) return url;
+  const res = await fetch(url, { headers: auth() });
+  if (!res.ok) throw await errorOf(res);
+  return URL.createObjectURL(await res.blob());
+}
+
 export async function assetText(assetId, limit = 200000) {
   const res = await fetch(`/rpc/v1/assets/${id(assetId)}/blob`, { headers: auth() });
   if (!res.ok) throw await errorOf(res);

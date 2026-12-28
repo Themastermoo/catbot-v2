@@ -1,7 +1,8 @@
 //! Codex settings and Markdown Browser HTTP routes (`/rpc/v1/settings/codex`, `/rpc/v1/notes/*`).
 //!
 //! All Home Door routes sit behind `home_door::guard`. Read-only Markdown Browser routes are also
-//! mounted on the paired-device Remote Door (behind bearer token verification).
+//! mounted on the paired-device Remote Door (behind bearer token verification), omitting local
+//! absolute filesystem paths (`S3`).
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -25,18 +26,18 @@ const FILE_CSP: &str = "sandbox; default-src 'none'; img-src data:; style-src 'u
 
 pub fn home() -> Router<Arc<AssembledHost>> {
     shared()
+        .route("/rpc/v1/notes/vaults", get(list_vaults_home))
         .route("/rpc/v1/settings/codex", get(get_codex_settings).post(post_codex_settings))
         .route("/rpc/v1/settings/codex/open", post(open_codex_folder))
         .route("/rpc/v1/notes/open-folder", post(open_vault_folder))
 }
 
 pub fn remote() -> Router<Arc<AssembledHost>> {
-    shared()
+    shared().route("/rpc/v1/notes/vaults", get(list_vaults_remote))
 }
 
 fn shared() -> Router<Arc<AssembledHost>> {
     Router::new()
-        .route("/rpc/v1/notes/vaults", get(list_vaults))
         .route("/rpc/v1/notes/tree", get(notes_tree))
         .route("/rpc/v1/notes/note", get(notes_note))
         .route("/rpc/v1/notes/file", get(notes_file))
@@ -77,6 +78,53 @@ fn allowed_vault_root(host: &AssembledHost, bank: &str) -> Result<PathBuf, ErrRe
         .filter(|p| p.is_dir())
         .ok_or_else(|| ErrResp(StatusCode::NOT_FOUND, "That vault is not set up.".into()))?;
     Ok(root)
+}
+
+fn registered_codex_root(host: &AssembledHost) -> Option<PathBuf> {
+    host.memory_index
+        .bank_root(CODEX_BANK)
+        .ok()
+        .flatten()
+        .filter(|p| p.is_dir())
+}
+
+/// Bank-aware target resolution shared by `notes_note` and `notes_file` (`M2`, `REQ-MDB-010`, `019`).
+/// Only `catbot-memory` + `Codex/...` may cross into the registered Codex bank, and ONLY when
+/// `<memory_root>/Codex` actually resolves to the registered Codex directory.
+fn resolve_bank_target(
+    host: &AssembledHost,
+    bank: &str,
+    path: &str,
+) -> Result<(String, PathBuf, String, Option<PathBuf>), ErrResp> {
+    let root = allowed_vault_root(host, bank)?;
+    let reg_codex = registered_codex_root(host);
+
+    if bank == VAULT_BANK && path.starts_with("Codex/") {
+        let Some(codex_root) = reg_codex else {
+            return Err(ErrResp(StatusCode::FORBIDDEN, "No Codex vault is active.".into()));
+        };
+        if let Some((_, inner)) =
+            markdown_browser::safe_memory_codex_path(&root, Some(&codex_root), path)
+        {
+            return Ok((CODEX_BANK.to_string(), codex_root, inner, None));
+        }
+        // Check if the memory vault's Codex link itself is valid (then inner may just be missing vs escaped).
+        if let Some(canon_codex) = markdown_browser::verified_codex_link_target(&root, &codex_root)
+            && let Some(inner) = path.strip_prefix("Codex/")
+        {
+            if !markdown_browser::is_safe_rel_syntax(inner) {
+                return Err(ErrResp(StatusCode::FORBIDDEN, "Invalid path.".into()));
+            }
+            return Ok((CODEX_BANK.to_string(), canon_codex, inner.to_string(), None));
+        }
+        return Err(ErrResp(
+            StatusCode::FORBIDDEN,
+            "Memory vault Codex link does not point to the active Codex.".into(),
+        ));
+    }
+
+    let linked_codex = if bank == VAULT_BANK { reg_codex } else { None };
+    Ok((bank.to_string(), root, path.to_string(), linked_codex))
 }
 
 fn open_dir_in_file_manager(dir: &std::path::Path) -> Result<(), ErrResp> {
@@ -152,7 +200,7 @@ async fn open_codex_folder(State(host): Host) -> Result<Json<Value>, ErrResp> {
 
 // ---- Markdown Browser (`REQ-MDB-002`..`021`) ----
 
-async fn list_vaults(State(host): Host) -> Result<Json<Value>, ErrResp> {
+async fn list_vaults_home(State(host): Host) -> Result<Json<Value>, ErrResp> {
     let vaults = off_thread(move || {
         let mut out = Vec::new();
         for (bank, label) in [(CODEX_BANK, "Codex"), (VAULT_BANK, "Memory")] {
@@ -163,6 +211,26 @@ async fn list_vaults(State(host): Host) -> Result<Json<Value>, ErrResp> {
                     "bank": bank,
                     "name": label,
                     "path": root.to_string_lossy(),
+                }));
+            }
+        }
+        out
+    })
+    .await?;
+    Ok(Json(json!({ "vaults": vaults })))
+}
+
+/// Remote Door omits absolute local filesystem paths (`S3`).
+async fn list_vaults_remote(State(host): Host) -> Result<Json<Value>, ErrResp> {
+    let vaults = off_thread(move || {
+        let mut out = Vec::new();
+        for (bank, label) in [(CODEX_BANK, "Codex"), (VAULT_BANK, "Memory")] {
+            if let Ok(Some(root)) = host.memory_index.bank_root(bank)
+                && root.is_dir()
+            {
+                out.push(json!({
+                    "bank": bank,
+                    "name": label,
                 }));
             }
         }
@@ -191,19 +259,13 @@ struct NoteQuery {
 }
 
 async fn notes_note(State(host): Host, Query(q): Query<NoteQuery>) -> Result<Json<Value>, ErrResp> {
-    // REQ-MDB-010: a `Codex/...` link inside the memory vault opens that note in the Codex bank.
-    let (effective_bank, effective_path) = if q.bank == VAULT_BANK
-        && let Some(inner) = q.path.strip_prefix("Codex/")
-        && host.memory_index.bank_root(CODEX_BANK).ok().flatten().is_some_and(|p| p.is_dir())
-    {
-        (CODEX_BANK.to_string(), inner.to_string())
-    } else {
-        (q.bank, q.path)
-    };
-
-    let root = allowed_vault_root(&host, &effective_bank)?;
+    let (effective_bank, root, effective_path, linked_codex) =
+        resolve_bank_target(&host, &q.bank, &q.path)?;
     let path_for_read = effective_path.clone();
-    let note = off_thread(move || markdown_browser::note(&root, &path_for_read)).await??;
+    let note = off_thread(move || {
+        markdown_browser::note_with_codex(&root, &path_for_read, linked_codex.as_deref())
+    })
+    .await??;
     Ok(Json(json!({
         "bank": effective_bank,
         "path": effective_path,
@@ -216,9 +278,10 @@ async fn notes_note(State(host): Host, Query(q): Query<NoteQuery>) -> Result<Jso
 }
 
 async fn notes_file(State(host): Host, Query(q): Query<NoteQuery>) -> Result<Response, ErrResp> {
-    let root = allowed_vault_root(&host, &q.bank)?;
-    let path = q.path;
-    let (bytes, media_type) = off_thread(move || markdown_browser::file(&root, &path)).await??;
+    let (_effective_bank, root, effective_path, _linked_codex) =
+        resolve_bank_target(&host, &q.bank, &q.path)?;
+    let (bytes, media_type) =
+        off_thread(move || markdown_browser::file(&root, &effective_path)).await??;
     Ok((
         [
             (header::CONTENT_TYPE, media_type),

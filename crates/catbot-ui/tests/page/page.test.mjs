@@ -506,7 +506,18 @@ test("notes browser: open panel, folder, note, link, Back, backlink at desktop a
   await missing.waitFor();
   await missing.click();
   await t.page.locator(".notes-reader", { hasText: "codex / 00 Home.md" }).waitFor();
-  // Search still works
+  // Settings dialog Cancel and Save work cleanly without throwing (`M7`)
+  await t.page.getByRole("button", { name: "Choose another folder" }).click();
+  await t.page.locator(".modal-card").waitFor();
+  await t.page.locator(".modal-card").getByRole("button", { name: "Cancel" }).click();
+  await t.page.locator(".modal-card").waitFor({ state: "detached" });
+  await t.page.getByRole("button", { name: "Choose another folder" }).click();
+  await t.page.getByLabel("Codex folder path").fill("/tmp/catbot-test/AltCodex");
+  await t.page.locator(".modal-card").getByRole("button", { name: "Save" }).click();
+  await t.page.locator(".modal-card").waitFor({ state: "detached" });
+  await t.page.locator(".panel-page", { hasText: "/tmp/catbot-test/AltCodex" }).waitFor();
+  await t.page.locator(".panel-page", { hasText: "Chosen in Settings" }).waitFor();
+  // Search still works (and filters out project banks, `S5`)
   await t.page.getByLabel("Search your notes").fill("catbot");
   await t.page.getByLabel("Search your notes").press("Enter");
   await t.page.locator(".thread-hit").click();

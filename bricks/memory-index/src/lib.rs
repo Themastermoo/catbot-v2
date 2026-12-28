@@ -142,12 +142,29 @@ pub enum MemoryError {
 /// Pure-Rust SQLite FTS5 Markdown indexer with bank-level ACL filtering.
 pub struct SqliteMemoryIndex {
     ledger: Arc<Mutex<SqlLedger>>,
+    /// Per-bank generation bumped on every root change or unregistration so stale refreshes
+    /// cannot commit old notes after a Codex switch (`M4`).
+    generations: Mutex<HashMap<String, u64>>,
 }
 
 impl SqliteMemoryIndex {
     pub fn new(ledger: Arc<Mutex<SqlLedger>>) -> Result<Self, MemoryError> {
         ledger.lock().unwrap().apply_migrations(&migrations())?;
-        Ok(Self { ledger })
+        Ok(Self {
+            ledger,
+            generations: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn generation(&self, bank_id: &str) -> u64 {
+        *self.generations.lock().unwrap().get(bank_id).unwrap_or(&0)
+    }
+
+    fn bump_generation(&self, bank_id: &str) -> u64 {
+        let mut map = self.generations.lock().unwrap();
+        let entry = map.entry(bank_id.to_string()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
     }
 
     pub fn register_bank(
@@ -171,6 +188,7 @@ impl SqliteMemoryIndex {
                 |r| r.get(0),
             )
             .ok();
+        let root_changed = existing_root.as_deref() != Some(root_str.as_str());
         let tx = guard.connection_mut().transaction()?;
         if existing_root.as_deref().is_some_and(|old| old != root_str) {
             tx.execute("DELETE FROM memory_files WHERE bank_id = ?1", params![bank_id])?;
@@ -191,6 +209,10 @@ impl SqliteMemoryIndex {
             ],
         )?;
         tx.commit()?;
+        drop(guard);
+        if root_changed {
+            self.bump_generation(bank_id);
+        }
         Ok(())
     }
 
@@ -202,6 +224,8 @@ impl SqliteMemoryIndex {
         tx.execute("DELETE FROM memory_fts WHERE bank_id = ?1", params![bank_id])?;
         tx.execute("DELETE FROM memory_banks WHERE bank_id = ?1", params![bank_id])?;
         tx.commit()?;
+        drop(guard);
+        self.bump_generation(bank_id);
         Ok(())
     }
 
@@ -234,10 +258,40 @@ impl SqliteMemoryIndex {
 
     /// Reads the notes that are new or changed since the last look, and drops the ones that are
     /// gone. A folder that can't be read (a disk not mounted) keeps what was known of it.
+    /// If the bank's root changes or is unregistered mid-refresh, stale writes are aborted (`M4`).
     pub fn refresh(&self, bank_id: &str, root_path: &Path) -> Result<Refreshed, MemoryError> {
+        let expected_gen = self.generation(bank_id);
+        let expected_root = root_path.to_string_lossy().to_string();
+        self.refresh_with_guard(bank_id, root_path, expected_gen, &expected_root)
+    }
+
+    fn bank_matches(&self, conn: &rusqlite::Connection, bank_id: &str, expected_gen: u64, expected_root: &str) -> bool {
+        if self.generation(bank_id) != expected_gen {
+            return false;
+        }
+        let current_root: Option<String> = conn
+            .query_row(
+                "SELECT root_path FROM memory_banks WHERE bank_id = ?1",
+                params![bank_id],
+                |r| r.get(0),
+            )
+            .ok();
+        current_root.as_deref() == Some(expected_root)
+    }
+
+    fn refresh_with_guard(
+        &self,
+        bank_id: &str,
+        root_path: &Path,
+        expected_gen: u64,
+        expected_root: &str,
+    ) -> Result<Refreshed, MemoryError> {
         std::fs::read_dir(root_path).map_err(|e| MemoryError::Io(e.to_string()))?;
         let mut known: HashMap<String, (i64, i64)> = {
             let guard = self.ledger.lock().unwrap();
+            if !self.bank_matches(guard.connection(), bank_id, expected_gen, expected_root) {
+                return Ok(Refreshed::default());
+            }
             let mut stmt = guard.connection().prepare("SELECT rel_path, modified_ns, bytes FROM memory_files WHERE bank_id = ?1")?;
             let rows = stmt.query_map(params![bank_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
             rows.collect::<Result<_, _>>()?
@@ -273,7 +327,9 @@ impl SqliteMemoryIndex {
         found.changed = changed.len();
         found.removed = known.len();
         for rel in known.keys() {
-            self.forget(bank_id, rel)?;
+            if !self.forget_checked(bank_id, rel, expected_gen, expected_root)? {
+                return Ok(Refreshed::default());
+            }
         }
         // In small lots, so a first look at a big vault never holds the database for long.
         for lot in changed.chunks(50) {
@@ -286,6 +342,9 @@ impl SqliteMemoryIndex {
                 .collect();
             let now = Utc::now().to_rfc3339();
             let mut guard = self.ledger.lock().unwrap();
+            if !self.bank_matches(guard.connection(), bank_id, expected_gen, expected_root) {
+                return Ok(Refreshed::default());
+            }
             let tx = guard.connection_mut().transaction()?;
             for (rel, title, summary, body, (modified, bytes), known) in read {
                 if *known {
@@ -306,13 +365,16 @@ impl SqliteMemoryIndex {
         Ok(found)
     }
 
-    fn forget(&self, bank_id: &str, rel: &str) -> Result<(), MemoryError> {
+    fn forget_checked(&self, bank_id: &str, rel: &str, expected_gen: u64, expected_root: &str) -> Result<bool, MemoryError> {
         let mut guard = self.ledger.lock().unwrap();
+        if !self.bank_matches(guard.connection(), bank_id, expected_gen, expected_root) {
+            return Ok(false);
+        }
         let tx = guard.connection_mut().transaction()?;
         tx.execute("DELETE FROM memory_files WHERE bank_id = ?1 AND rel_path = ?2", params![bank_id, rel])?;
         tx.execute("DELETE FROM memory_fts WHERE bank_id = ?1 AND rel_path = ?2", params![bank_id, rel])?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Looks at every bank, answering what each one gave.
@@ -635,5 +697,33 @@ mod tests {
         assert!(idx.search(&solo_bot, "sapphire", 10).unwrap().is_empty());
         assert!(idx.read_note(Some(&solo_bot), VAULT_BANK, "Departments/Art Team.md").is_err());
         assert!(idx.read_note(None, VAULT_BANK, "Departments/Ops.md").is_ok(), "the person reads any team note");
+    }
+
+    /// M4 regression: a stale refresh captured before a bank root switch cannot commit old rows.
+    #[test]
+    fn m4_stale_refresh_does_not_commit_after_bank_root_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old_root = tmp.path().join("old_codex");
+        let new_root = tmp.path().join("new_codex");
+        std::fs::create_dir_all(&old_root).unwrap();
+        std::fs::create_dir_all(&new_root).unwrap();
+        std::fs::write(old_root.join("Old.md"), "# Old\nstale-token-alpha\n").unwrap();
+        std::fs::write(new_root.join("New.md"), "# New\nfresh-token-beta\n").unwrap();
+
+        let idx = SqliteMemoryIndex::new(Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()))).unwrap();
+        idx.register_bank(CODEX_BANK, &BankScope::GlobalReadOnly, &old_root).unwrap();
+        let old_gen = idx.generation(CODEX_BANK);
+
+        // Bank switches to new_root before the old refresh commits.
+        idx.register_bank(CODEX_BANK, &BankScope::GlobalReadOnly, &new_root).unwrap();
+        idx.refresh(CODEX_BANK, &new_root).unwrap();
+
+        // Stale refresh with old_gen / old_root must abort and write nothing.
+        let res = idx
+            .refresh_with_guard(CODEX_BANK, &old_root, old_gen, &old_root.to_string_lossy())
+            .unwrap();
+        assert_eq!(res, Refreshed::default());
+        assert!(idx.query_for_bot("b", &[], "stale-token-alpha", 10).unwrap().is_empty());
+        assert_eq!(idx.query_for_bot("b", &[], "fresh-token-beta", 10).unwrap().len(), 1);
     }
 }

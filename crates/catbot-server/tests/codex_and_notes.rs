@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use catbot_foundation::HostConfig;
-use catbot_server::{AssembledHost, build_router};
+use catbot_server::assembly::validate_codex_root;
+use catbot_server::{AssembledHost, build_remote_router, build_router};
 use codex_starter::{
     CodexChoice, CodexSource, CodexStarterPort, Report, ResolveInputs, STARTER_FILES,
     STARTER_FOLDERS,
@@ -97,7 +98,8 @@ async fn second_start_changes_no_starter_files() {
     host1.shutdown().unwrap();
 
     let before = collect_mtimes(&codex);
-    assert_eq!(before.len(), STARTER_FILES.len());
+    // STARTER_FILES + OWNER_MARKER (`.catbot-codex-starter`)
+    assert_eq!(before.len(), STARTER_FILES.len() + 1);
     std::thread::sleep(Duration::from_millis(25));
 
     let host2 = AssembledHost::boot(isolated_config(home, mem), false, Some(vec![])).unwrap();
@@ -613,5 +615,300 @@ async fn notes_routes_refuse_website_origin_with_403() {
         );
     }
 
+    host.shutdown().unwrap();
+}
+
+/// M1 regression at server boot: linked root, linked subfolder, pre-existing unowned folder, and
+/// saved Own with mismatched path are never seeded.
+#[cfg(unix)]
+#[tokio::test]
+async fn m1_boot_never_seeds_symlinked_or_unowned_starter_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Linked root <data>/VaultCodex -> victim vault: 0 files written to victim, 1 Inbox notice.
+    let victim = tmp.path().join("victim_vault");
+    std::fs::create_dir_all(&victim).unwrap();
+    let home1 = tmp.path().join("home1");
+    std::fs::create_dir_all(&home1).unwrap();
+    std::os::unix::fs::symlink(&victim, home1.join("VaultCodex")).unwrap();
+    let h1 = AssembledHost::boot(isolated_config(home1, tmp.path().join("mem1")), false, Some(vec![])).unwrap();
+    assert_eq!(h1.codex_status().path, None);
+    assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0, "must write nothing into symlinked victim");
+    assert_eq!(h1.team.inbox.as_ref().unwrap().list(50).len(), 1);
+    h1.shutdown().unwrap();
+
+    // 2. Ordinary pre-existing <data>/VaultCodex without ownership marker is never seeded.
+    let home2 = tmp.path().join("home2");
+    let unowned = home2.join("VaultCodex");
+    std::fs::create_dir_all(&unowned).unwrap();
+    std::fs::write(unowned.join("Existing.md"), "# User file\n").unwrap();
+    let h2 = AssembledHost::boot(isolated_config(home2, tmp.path().join("mem2")), false, Some(vec![])).unwrap();
+    assert!(!unowned.join("00 Home.md").exists(), "pre-existing unowned folder must not be seeded");
+    h2.shutdown().unwrap();
+
+    // 3. Saved `Own` in DB pointing to another folder does not seed that folder.
+    let home3 = tmp.path().join("home3");
+    let other = tmp.path().join("other_vault");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("Keep.md"), "# Keep\n").unwrap();
+    let h3_init = AssembledHost::boot(isolated_config(home3.clone(), tmp.path().join("mem3")), false, Some(vec![])).unwrap();
+    {
+        let mut ledger = h3_init.ledger.lock().unwrap();
+        ledger.set_setting("codex.path", &other.to_string_lossy()).unwrap();
+        ledger.set_setting("codex.source", "own").unwrap();
+    }
+    h3_init.shutdown().unwrap();
+    let h3 = AssembledHost::boot(isolated_config(home3, tmp.path().join("mem3")), false, Some(vec![])).unwrap();
+    assert_eq!(h3.codex_status().source, CodexSource::Saved);
+    assert!(!other.join("00 Home.md").exists(), "mismatched saved Own must never seed target");
+    h3.shutdown().unwrap();
+}
+
+/// M2 regression over HTTP: rogue `Codex` symlink inside starter vault and `.png` symlink to `.db` both get 403.
+#[cfg(unix)]
+#[tokio::test]
+async fn m2_rogue_codex_symlink_and_disguised_png_refused_over_http() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let host = AssembledHost::boot(isolated_config(home.clone(), tmp.path().join("memory")), false, Some(vec![])).unwrap();
+    let codex = home.join("VaultCodex");
+
+    let outside = tmp.path().join("outside_dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("Secret.md"), "# Secret\n").unwrap();
+    std::os::unix::fs::symlink(&outside, codex.join("Codex")).unwrap();
+
+    std::fs::write(codex.join("private.db"), b"SQLite format 3\0").unwrap();
+    std::os::unix::fs::symlink(codex.join("private.db"), codex.join("fake.png")).unwrap();
+
+    let (base, _) = serve(host.clone()).await;
+    let client = http();
+
+    assert_eq!(
+        client.get(format!("{base}/rpc/v1/notes/note?bank=codex&path=Codex/Secret.md")).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN,
+        "rogue Codex symlink inside codex bank must be refused"
+    );
+    assert_eq!(
+        client.get(format!("{base}/rpc/v1/notes/file?bank=codex&path=fake.png")).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN,
+        ".png symlink to .db must be refused"
+    );
+    host.shutdown().unwrap();
+}
+
+/// M3 regression: Settings, saved choice, and CATBOT_CODEX reject unsafe roots (data dir, bot
+/// workspaces, /, home dir, credential dirs), preventing cross-bot workspace reads.
+#[tokio::test]
+async fn m3_unsafe_codex_roots_rejected_and_other_bot_workspace_protected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let mem = tmp.path().join("memory");
+    let fake_user_home = tmp.path().join("fake_user");
+    let ssh_dir = fake_user_home.join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+
+    let host = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    let palette_ws = home.join("bots/palette");
+    std::fs::create_dir_all(&palette_ws).unwrap();
+    std::fs::write(palette_ws.join("secret.md"), "palette private note").unwrap();
+
+    for bad in [
+        PathBuf::from("/"),
+        fake_user_home.clone(),
+        ssh_dir.clone(),
+        home.clone(),
+        home.join("bots"),
+        palette_ws.clone(),
+        mem.clone(),
+        tmp.path().join("does-not-exist"),
+    ] {
+        assert!(
+            validate_codex_root(&bad, &home, Some(&mem), Some(&fake_user_home), true).is_err(),
+            "validate_codex_root must reject {}",
+            bad.display()
+        );
+    }
+
+    let (base, _) = serve(host.clone()).await;
+    let client = http();
+    for bad in [&home, &home.join("bots"), &palette_ws] {
+        let resp = client
+            .post(format!("{base}/rpc/v1/settings/codex"))
+            .json(&json!({ "path": bad.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "must reject {}", bad.display());
+    }
+
+    let mut moxie = host.chat_hub.get_bot("moxie").unwrap();
+    moxie.codex_access = true;
+    moxie.approval_mode = "bypassPermissions".into();
+    host.chat_hub.upsert_bot(moxie).unwrap();
+    let ws_moxie = home.join("bots/moxie");
+    std::fs::create_dir_all(&ws_moxie).unwrap();
+    let ctx = ToolContext {
+        bot_id: "moxie".into(),
+        thread_id: None,
+        turn_id: Uuid::new_v4(),
+        approval_mode: "bypassPermissions".into(),
+        workspace_dir: ws_moxie,
+    };
+    let read = host
+        .tool_shelf
+        .call(&ctx, "read_file", &json!({ "path": palette_ws.join("secret.md") }))
+        .await;
+    assert!(!read.ok, "moxie must not read palette's workspace note: {read:?}");
+    host.shutdown().unwrap();
+
+    // CATBOT_CODEX pointing at data dir is also rejected at boot.
+    let home_env = tmp.path().join("data_env");
+    std::fs::create_dir_all(&home_env).unwrap();
+    let mut cfg_env = isolated_config(home_env.clone(), tmp.path().join("mem_env"));
+    cfg_env.codex_env = Some(home_env.to_string_lossy().into_owned());
+    let h_env = AssembledHost::boot(cfg_env, false, Some(vec![])).unwrap();
+    assert_eq!(h_env.codex_status().path, None);
+    assert_eq!(h_env.team.inbox.as_ref().unwrap().list(50).len(), 1);
+    h_env.shutdown().unwrap();
+}
+
+/// M4 regression: `CATBOT_CODEX=off` clears stale managed link; real `Codex` dir blocks switch without
+/// mutating state; a running turn keeps its Folders snapshot while the next turn uses the new Codex.
+#[cfg(unix)]
+#[tokio::test]
+async fn m4_off_clears_link_failed_relink_rolls_back_and_running_vs_next_turn_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("data");
+    let mem = tmp.path().join("memory");
+
+    let h1 = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    assert!(mem.join("Codex").symlink_metadata().unwrap().file_type().is_symlink());
+
+    // Capture a running turn's Folders snapshot BEFORE switching Codex.
+    let mut moxie = h1.chat_hub.get_bot("moxie").unwrap();
+    moxie.codex_access = true;
+    let ctx = ToolContext {
+        bot_id: "moxie".into(),
+        thread_id: None,
+        turn_id: Uuid::new_v4(),
+        approval_mode: "default".into(),
+        workspace_dir: home.join("bots/moxie"),
+    };
+    let running_turn_folders = h1.bot_access.folders_of(&moxie, &ctx);
+
+    let alt = tmp.path().join("alt_codex");
+    std::fs::create_dir_all(&alt).unwrap();
+    std::fs::write(alt.join("Switched.md"), "# Switched\n").unwrap();
+    h1.set_codex_folder(alt.clone()).unwrap();
+
+    // Running turn keeps old Codex root; next turn gets new Codex root.
+    assert!(running_turn_folders.roots.contains(&home.join("VaultCodex")));
+    assert!(!running_turn_folders.roots.contains(&alt.canonicalize().unwrap()));
+    let next_turn_folders = h1.bot_access.folders_of(&moxie, &ctx);
+    assert!(next_turn_folders.roots.contains(&alt.canonicalize().unwrap()));
+    assert!(!next_turn_folders.roots.contains(&home.join("VaultCodex")));
+    h1.shutdown().unwrap();
+
+    // Boot with CATBOT_CODEX=off removes the managed symlink.
+    let mut cfg_off = isolated_config(home.clone(), mem.clone());
+    cfg_off.codex_env = Some("off".into());
+    let h_off = AssembledHost::boot(cfg_off, false, Some(vec![])).unwrap();
+    assert!(mem.join("Codex").symlink_metadata().is_err(), "managed Codex symlink must be cleared when off");
+    h_off.shutdown().unwrap();
+
+    // Replace mem/Codex with a real directory -> switch fails and leaves previous state intact.
+    let h_real = AssembledHost::boot(isolated_config(home.clone(), mem.clone()), false, Some(vec![])).unwrap();
+    let prev = h_real.codex_status();
+    let _ = std::fs::remove_file(mem.join("Codex"));
+    std::fs::create_dir_all(mem.join("Codex")).unwrap();
+    std::fs::write(mem.join("Codex/UserReal.md"), "keep").unwrap();
+    let alt2 = tmp.path().join("alt_codex_2");
+    std::fs::create_dir_all(&alt2).unwrap();
+    assert!(h_real.set_codex_folder(alt2).is_err(), "real Codex dir must block relink");
+    assert_eq!(h_real.codex_status().path, prev.path, "previous state must stay intact on failure");
+    assert!(mem.join("Codex/UserReal.md").is_file(), "real Codex dir must never be deleted");
+    h_real.shutdown().unwrap();
+}
+
+/// M6 regression: `HostConfig::isolated_for_test` never discovers real `$HOME/VaultCodex` or `$HOME/CatbotMemory`.
+#[tokio::test]
+async fn m6_isolated_test_config_never_uses_real_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = HostConfig::isolated_for_test(tmp.path());
+    assert_eq!(cfg.codex_vault, None);
+    assert_eq!(cfg.codex_env, None);
+    assert!(cfg.home_dir.starts_with(tmp.path()));
+    assert!(cfg.memory_vault.as_ref().unwrap().starts_with(tmp.path()));
+    let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
+    assert!(host.codex_status().path.unwrap().starts_with(tmp.path()));
+    host.shutdown().unwrap();
+}
+
+/// S3 regression: Remote Door `/rpc/v1/notes/vaults` omits absolute local filesystem paths.
+#[tokio::test]
+async fn s3_remote_door_notes_vaults_omits_absolute_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = AssembledHost::boot(HostConfig::isolated_for_test(tmp.path()), true, Some(vec![])).unwrap();
+    let remote_app = build_remote_router(host.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, remote_app).await });
+
+    let code = host.remote_door.create_pairing_code().unwrap();
+    let client = http();
+    let paired: Value = client
+        .post(format!("{base}/rpc/v1/devices/pair"))
+        .json(&json!({ "code": code.code, "name": "Phone" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = paired["key"].as_str().unwrap();
+
+    let vaults: Value = client
+        .get(format!("{base}/rpc/v1/notes/vaults"))
+        .bearer_auth(key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let list = vaults["vaults"].as_array().unwrap();
+    assert!(!list.is_empty());
+    for v in list {
+        assert!(v.get("path").is_none(), "Remote Door must not expose local path: {v}");
+        assert!(v["bank"].is_string() && v["name"].is_string());
+    }
+    host.shutdown().unwrap();
+}
+
+/// S2 regression: initial Codex choice is persisted only after successful boot,
+/// and aborted boot writes no premature Codex settings to the ledger.
+#[tokio::test]
+async fn s2_codex_choice_persisted_after_boot_and_aborted_boot_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut bad = HostConfig::isolated_for_test(tmp.path());
+    bad.listen_addr = "0.0.0.0:8798".parse().unwrap();
+    assert!(AssembledHost::boot(bad.clone(), false, Some(vec![])).is_err());
+    assert!(
+        !bad.db_path().exists(),
+        "aborted boot must not create or persist premature codex settings"
+    );
+
+    let ok_cfg = HostConfig::isolated_for_test(tmp.path());
+    let host = AssembledHost::boot(ok_cfg.clone(), false, Some(vec![])).unwrap();
+    let (saved_path, saved_src) = {
+        let ledger = host.ledger.lock().unwrap();
+        (
+            ledger.get_setting("codex.path").unwrap(),
+            ledger.get_setting("codex.source").unwrap(),
+        )
+    };
+    assert_eq!(saved_path, Some(ok_cfg.home_dir.join("VaultCodex").to_string_lossy().to_string()));
+    assert_eq!(saved_src.as_deref(), Some("own"));
     host.shutdown().unwrap();
 }

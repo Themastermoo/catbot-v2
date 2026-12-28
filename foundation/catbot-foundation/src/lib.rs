@@ -71,6 +71,19 @@ impl Default for HostConfig {
 }
 
 impl HostConfig {
+    /// Fully isolated configuration under `root` for tests (`M6`): temp data folder,
+    /// temp memory vault, no `~/VaultCodex` discovery, and `codex_env = None`.
+    /// Never reads `$HOME`, `$USERPROFILE`, `$LOCALAPPDATA`, or `$CATBOT_CODEX`.
+    pub fn isolated_for_test(root: &Path) -> Self {
+        Self {
+            home_dir: root.join("home"),
+            listen_addr: DEFAULT_LISTEN.parse().expect("valid loopback addr"),
+            codex_vault: None,
+            memory_vault: Some(root.join("memory")),
+            codex_env: None,
+        }
+    }
+
     pub fn db_path(&self) -> PathBuf {
         self.home_dir.join("catbot_v2.db")
     }
@@ -589,9 +602,10 @@ mod tests {
         let err = reg.start_all().unwrap_err();
         assert_eq!(err, FoundationError::DependencyCycle(vec!["a".into(), "b".into()]));
 
+        let tmp = tempfile::tempdir().unwrap();
         let bad_cfg = HostConfig {
             listen_addr: "0.0.0.0:8788".parse().unwrap(),
-            ..HostConfig::default()
+            ..HostConfig::isolated_for_test(tmp.path())
         };
         assert!(matches!(
             Foundation::new(bad_cfg),
@@ -602,9 +616,9 @@ mod tests {
     #[test]
     fn foundation_boots_headlessly_and_persists_config() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let mut cfg = HostConfig::isolated_for_test(tmp.path());
         cfg.save().unwrap();
-        cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        cfg = HostConfig::load_or_default(cfg.home_dir.clone()).unwrap();
 
         let mut f = Foundation::new(cfg).unwrap();
         f.services.insert(Arc::new("hello-service".to_string()));
@@ -614,5 +628,44 @@ mod tests {
         );
         f.boot().unwrap();
         f.shutdown().unwrap();
+    }
+
+    /// M6 regression: environment discovery (`HOME`, `CATBOT_CODEX`) is tested only
+    /// inside a dedicated child process with a synthetic temp `HOME`, never reading the
+    /// developer's real `~/VaultCodex` or `~/CatbotMemory`.
+    #[test]
+    fn m6_env_discovery_in_dedicated_child_process() {
+        if std::env::var("CATBOT_TEST_M6_CHILD").as_deref() == Ok("1") {
+            let cfg = HostConfig::default();
+            let expected_home = PathBuf::from(std::env::var("HOME").unwrap());
+            assert_eq!(cfg.codex_vault, Some(expected_home.join("VaultCodex")));
+            assert_eq!(cfg.memory_vault, Some(expected_home.join("CatbotMemory")));
+            assert_eq!(cfg.codex_env.as_deref(), Some("/synthetic/codex"));
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("VaultCodex")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("CatbotMemory")).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tests::m6_env_discovery_in_dedicated_child_process",
+                "--nocapture",
+            ])
+            .env("CATBOT_TEST_M6_CHILD", "1")
+            .env("HOME", tmp.path())
+            .env("USERPROFILE", tmp.path())
+            .env("CATBOT_CODEX", "/synthetic/codex")
+            .env_remove("CATBOT_V2_HOME")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "child process env discovery failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

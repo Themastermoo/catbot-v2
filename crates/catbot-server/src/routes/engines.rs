@@ -167,7 +167,7 @@ mod tests {
     #[tokio::test]
     async fn the_routes_answer_and_changes_are_for_the_home_page_only() {
         let dir = tempfile::tempdir().unwrap();
-        let host = AssembledHost::boot(HostConfig::load_or_default(dir.path().to_path_buf()).unwrap(), true, Some(vec![])).unwrap();
+        let host = AssembledHost::boot(HostConfig::isolated_for_test(dir.path()), true, Some(vec![])).unwrap();
         let usage = host.engine_usage.clone().unwrap();
         engine_port::UsageSink::used(&*usage, "ann", "openai", "gpt-5", engine_port::EngineUsage { prompt_tokens: 40, ..Default::default() });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1528,7 +1528,7 @@ mod tests {
     #[test]
     fn full_foundation_assembles_persists_projects_and_layout_and_stops_cleanly() {
         let tmp = tempfile::tempdir().unwrap();
-        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let cfg = HostConfig::isolated_for_test(tmp.path());
         let mock_gpus = vec![GpuDevice {
             id: "amd-0".into(),
             vendor: GpuVendor::Amd,
@@ -1632,7 +1632,7 @@ mod tests {
     #[tokio::test]
     async fn remote_door_requires_paired_bearer_deduplicates_writes_and_revokes_immediately() {
         let tmp = tempfile::tempdir().unwrap();
-        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let cfg = HostConfig::isolated_for_test(tmp.path());
         let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
 
         let remote_app = build_remote_router(Arc::clone(&host));
@@ -1731,7 +1731,7 @@ mod tests {
         }
 
         let tmp = tempfile::tempdir().unwrap();
-        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let cfg = HostConfig::isolated_for_test(tmp.path());
         let host = AssembledHost::boot(cfg, true, Some(Vec::new())).unwrap();
         let app = build_router(Arc::clone(&host));
 
@@ -1813,7 +1813,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let mut cfg = HostConfig::isolated_for_test(tmp.path());
         cfg.listen_addr = SocketAddr::from(([127, 0, 0, 1], 0));
 
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -1849,7 +1849,7 @@ mod tests {
     #[tokio::test]
     async fn chief_of_staff_slot_persists_updates_and_clears() {
         let tmp = tempfile::tempdir().unwrap();
-        let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+        let cfg = HostConfig::isolated_for_test(tmp.path());
         let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
 
         // Assign codemonkey as Chief of Staff

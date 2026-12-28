@@ -23,9 +23,7 @@ async fn serve(app: axum::Router) -> String {
 
 async fn bench() -> Bench {
     let tmp = tempfile::tempdir().unwrap();
-    let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
-    cfg.memory_vault = Some(tmp.path().join("memory"));
-    cfg.codex_vault = None;
+    let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
     let home = serve(build_router(host.clone())).await;
     let remote = serve(build_remote_router(host.clone())).await;

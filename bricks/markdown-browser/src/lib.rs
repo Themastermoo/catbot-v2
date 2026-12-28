@@ -1,11 +1,11 @@
 //! Read-only Markdown vault browser (`markdown.browse/v1`).
 //!
 //! Every operation reads current files from disk and validates paths through [`safe_path`],
-//! enforcing `REQ-MDB-019`: only files inside the vault root (plus the single `Codex` link
-//! inside the memory vault) may be accessed.
+//! enforcing `REQ-MDB-019`: only files inside the vault root may be accessed. Memory-vault to
+//! Codex cross-navigation is an explicit, bank-aware step that checks the registered Codex root.
 
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -72,37 +72,45 @@ pub fn is_safe_rel_syntax(rel: &str) -> bool {
     count > 0
 }
 
-/// The single path-safety check used by every function in this brick (`REQ-MDB-019`).
+/// The single path-safety check used by every function in this brick (`REQ-MDB-019`, `M2`).
 ///
-/// Refuses `..`, absolute paths, backslashes, and any symlink leading outside `root`, with the
-/// one allowed exception of the `Codex` directory link at the top of the memory vault (while
-/// still refusing any escape outside that linked Codex root).
+/// Strictly requires the canonicalized target to stay inside `root`. Refuses `..`, absolute paths,
+/// backslashes, and ANY symlink/junction leading outside `root`.
 pub fn safe_path(root: &Path, rel: &str) -> Option<PathBuf> {
     if !is_safe_rel_syntax(rel) {
         return None;
     }
     let canon_root = root.canonicalize().ok()?;
-    let candidate = canon_root.join(rel);
-    let canon_target = candidate.canonicalize().ok()?;
+    let canon_target = canon_root.join(rel).canonicalize().ok()?;
+    canon_target.starts_with(&canon_root).then_some(canon_target)
+}
 
-    if canon_target.starts_with(&canon_root) {
-        return Some(canon_target);
+/// Verifies that `<memory_root>/Codex` resolves to the exact registered `codex_root` directory,
+/// returning `codex_root`'s canonical path (`M2`).
+pub fn verified_codex_link_target(memory_root: &Path, registered_codex: &Path) -> Option<PathBuf> {
+    let canon_mem = memory_root.canonicalize().ok()?;
+    let canon_codex = registered_codex.canonicalize().ok()?;
+    if !canon_codex.is_dir() {
+        return None;
     }
+    let link = canon_mem.join(CODEX_LINK);
+    let canon_link = link.canonicalize().ok()?;
+    (canon_link == canon_codex).then_some(canon_codex)
+}
 
-    // One allowed exception: `<root>/Codex/...` following the memory vault's `Codex` link.
-    let first = Path::new(rel).components().next()?;
-    if matches!(first, Component::Normal(name) if name == CODEX_LINK) {
-        let codex_link = canon_root.join(CODEX_LINK);
-        if codex_link.symlink_metadata().is_ok()
-            && let Ok(canon_codex) = codex_link.canonicalize()
-            && canon_codex.is_dir()
-            && canon_target.starts_with(&canon_codex)
-        {
-            return Some(canon_target);
-        }
-    }
-
-    None
+/// Explicit, bank-aware resolution for `Codex/<inner>` from the memory vault (`M2`, `REQ-MDB-010`).
+/// Succeeds ONLY when `registered_codex` is provided, `<memory_root>/Codex` resolves to that exact
+/// registered Codex root, and `<inner>` passes `safe_path(registered_codex, inner)`.
+pub fn safe_memory_codex_path(
+    memory_root: &Path,
+    registered_codex: Option<&Path>,
+    rel: &str,
+) -> Option<(PathBuf, String)> {
+    let reg = registered_codex?;
+    let inner = rel.strip_prefix("Codex/")?;
+    let canon_codex = verified_codex_link_target(memory_root, reg)?;
+    let target = safe_path(&canon_codex, inner)?;
+    Some((target, inner.to_string()))
 }
 
 fn safe_path_checked(root: &Path, rel: &str) -> Result<PathBuf, BrowseError> {
@@ -112,7 +120,7 @@ fn safe_path_checked(root: &Path, rel: &str) -> Result<PathBuf, BrowseError> {
     if let Some(p) = safe_path(root, rel) {
         return Ok(p);
     }
-    // Distinguish an existing symlink/entry that escaped the vault from a missing file.
+    // Distinguish an existing symlink/entry escaping the vault from a missing file.
     if let Ok(canon_root) = root.canonicalize() {
         let raw = canon_root.join(rel);
         if raw.symlink_metadata().is_ok() {
@@ -120,13 +128,11 @@ fn safe_path_checked(root: &Path, rel: &str) -> Result<PathBuf, BrowseError> {
                 "path '{rel}' leads outside the vault"
             )));
         }
-        // Also check if any ancestor component along `rel` is a symlink escaping `root`.
-        let mut cur = canon_root.clone();
+        let mut cur = canon_root;
         for comp in Path::new(rel).components() {
             cur.push(comp);
             if let Ok(meta) = cur.symlink_metadata()
                 && meta.file_type().is_symlink()
-                && cur.file_name().is_none_or(|n| n != CODEX_LINK)
             {
                 return Err(BrowseError::Refused(format!(
                     "path '{rel}' crosses a disallowed link"
@@ -152,6 +158,25 @@ pub fn image_media_type(path: &str) -> Option<&'static str> {
         "svg" => Some("image/svg+xml"),
         _ => None,
     }
+}
+
+/// Opens `path`, verifies it is a regular file within `max_bytes` using the opened descriptor's
+/// metadata (closing the check-then-open race), and performs a bounded read (`M2`, `S6`).
+fn read_bounded_regular_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, BrowseError> {
+    let f = std::fs::File::open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(BrowseError::Refused(format!("not a regular file: '{label}'")));
+    }
+    if meta.len() > max_bytes {
+        return Err(BrowseError::Refused(format!("file exceeds size limit: '{label}'")));
+    }
+    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    f.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(BrowseError::Refused(format!("file exceeds size limit: '{label}'")));
+    }
+    Ok(buf)
 }
 
 /// Lists every non-hidden folder and `.md` note in `root`.
@@ -190,7 +215,6 @@ fn walk_tree(
         let Ok(ft) = entry.file_type() else {
             continue;
         };
-        // Do not follow symlinks while listing the tree (keeps vault listing strictly inside root).
         if ft.is_symlink() {
             continue;
         }
@@ -243,23 +267,32 @@ fn walk_tree(
 /// Pre-scanned index of one vault built in a single filesystem walk.
 struct VaultFiles {
     notes: Vec<String>,
-    /// Lowercase normalized relative path (with `.md`) -> exact relative path.
-    note_by_path: HashMap<String, String>,
-    /// Lowercase file stem (without `.md`) -> list of relative paths.
-    note_by_stem: HashMap<String, Vec<String>>,
-    /// Lowercase relative path -> exact relative path for image files.
-    image_by_path: HashMap<String, String>,
-    /// Lowercase file name -> list of relative paths for image files.
-    image_by_name: HashMap<String, Vec<String>>,
+    /// Exact relative paths for O(1) exact-case matching (`S7`).
+    note_exact: HashSet<String>,
+    /// Lowercase normalized relative path (with `.md`) -> list of exact relative paths (`S7`).
+    note_by_path_ci: HashMap<String, Vec<String>>,
+    /// Exact file stem -> list of exact relative paths (`S7`).
+    note_by_stem_exact: HashMap<String, Vec<String>>,
+    /// Lowercase file stem (without `.md`) -> list of exact relative paths (`S7`).
+    note_by_stem_ci: HashMap<String, Vec<String>>,
+    /// Exact image relative paths.
+    image_exact: HashSet<String>,
+    /// Lowercase relative path -> list of exact relative paths for image files.
+    image_by_path_ci: HashMap<String, Vec<String>>,
+    /// Lowercase file name -> list of exact relative paths for image files.
+    image_by_name_ci: HashMap<String, Vec<String>>,
 }
 
 impl VaultFiles {
     fn scan(root: &Path) -> io::Result<Self> {
         let mut notes = Vec::new();
-        let mut note_by_path = HashMap::new();
-        let mut note_by_stem: HashMap<String, Vec<String>> = HashMap::new();
-        let mut image_by_path = HashMap::new();
-        let mut image_by_name: HashMap<String, Vec<String>> = HashMap::new();
+        let mut note_exact = HashSet::new();
+        let mut note_by_path_ci: HashMap<String, Vec<String>> = HashMap::new();
+        let mut note_by_stem_exact: HashMap<String, Vec<String>> = HashMap::new();
+        let mut note_by_stem_ci: HashMap<String, Vec<String>> = HashMap::new();
+        let mut image_exact = HashSet::new();
+        let mut image_by_path_ci: HashMap<String, Vec<String>> = HashMap::new();
+        let mut image_by_name_ci: HashMap<String, Vec<String>> = HashMap::new();
 
         let mut stack = vec![(root.to_path_buf(), String::new())];
         while let Some((dir, prefix)) = stack.pop() {
@@ -285,19 +318,28 @@ impl VaultFiles {
                     stack.push((entry.path(), rel));
                 } else if ft.is_file() {
                     if is_markdown_name(name) {
-                        let lower_path = rel.to_ascii_lowercase();
-                        let stem = name
-                            .strip_suffix(".md")
-                            .or_else(|| name.strip_suffix(".MD"))
-                            .or_else(|| name.rsplit_once('.').map(|(s, _)| s))
-                            .unwrap_or(name)
-                            .to_ascii_lowercase();
-                        note_by_path.insert(lower_path, rel.clone());
-                        note_by_stem.entry(stem).or_default().push(rel.clone());
+                        let stem = strip_md_ext(name);
+                        note_exact.insert(rel.clone());
+                        note_by_path_ci
+                            .entry(rel.to_ascii_lowercase())
+                            .or_default()
+                            .push(rel.clone());
+                        note_by_stem_exact
+                            .entry(stem.to_string())
+                            .or_default()
+                            .push(rel.clone());
+                        note_by_stem_ci
+                            .entry(stem.to_ascii_lowercase())
+                            .or_default()
+                            .push(rel.clone());
                         notes.push(rel);
                     } else if image_media_type(name).is_some() {
-                        image_by_path.insert(rel.to_ascii_lowercase(), rel.clone());
-                        image_by_name
+                        image_exact.insert(rel.clone());
+                        image_by_path_ci
+                            .entry(rel.to_ascii_lowercase())
+                            .or_default()
+                            .push(rel.clone());
+                        image_by_name_ci
                             .entry(name.to_ascii_lowercase())
                             .or_default()
                             .push(rel);
@@ -309,58 +351,87 @@ impl VaultFiles {
         notes.sort();
         Ok(Self {
             notes,
-            note_by_path,
-            note_by_stem,
-            image_by_path,
-            image_by_name,
+            note_exact,
+            note_by_path_ci,
+            note_by_stem_exact,
+            note_by_stem_ci,
+            image_exact,
+            image_by_path_ci,
+            image_by_name_ci,
         })
+    }
+
+    /// Exact-case match first, then unique case-insensitive match; ambiguous stays `None` (`S7`).
+    fn lookup_path(&self, candidate: &str) -> Option<String> {
+        if self.note_exact.contains(candidate) {
+            return Some(candidate.to_string());
+        }
+        let ci = self.note_by_path_ci.get(&candidate.to_ascii_lowercase())?;
+        if ci.len() == 1 {
+            Some(ci[0].clone())
+        } else {
+            None
+        }
     }
 
     fn resolve_note_in_vault(&self, from: &str, raw_target: &str) -> Option<String> {
         let clean = strip_wikilink_target(raw_target)?;
         let with_ext = ensure_md_ext(&clean);
+        let parent = from.rsplit_once('/').map(|(p, _)| p);
 
-        // 1. Exact path from vault root.
-        if let Some(hit) = self.note_by_path.get(&with_ext.to_ascii_lowercase()) {
-            return Some(hit.clone());
+        // Exact-case matches always take precedence over case-insensitive fallbacks (`S7`):
+        // 1. Exact path from vault root (exact-case).
+        if self.note_exact.contains(&with_ext) {
+            return Some(with_ext);
         }
-
-        // 2. Relative to `from`'s parent folder.
-        if let Some((parent, _)) = from.rsplit_once('/') {
-            let rel_cand = format!("{parent}/{with_ext}");
-            if let Some(hit) = self.note_by_path.get(&rel_cand.to_ascii_lowercase()) {
-                return Some(hit.clone());
+        // 2. Relative to `from`'s parent folder (exact-case).
+        if let Some(p) = parent {
+            let rel_cand = format!("{p}/{with_ext}");
+            if self.note_exact.contains(&rel_cand) {
+                return Some(rel_cand);
+            }
+        }
+        // 3. Unique exact-case note name (stem) when target has no `/`.
+        if !clean.contains('/') {
+            let stem = strip_md_ext(&clean);
+            if let Some(exact) = self.note_by_stem_exact.get(stem) {
+                return (exact.len() == 1).then(|| exact[0].clone());
             }
         }
 
-        // 3. Unique note name in the same vault (only when target has no `/`).
+        // Case-insensitive fallbacks (unique match only; ambiguous stays `None`):
+        // 4. Path from vault root (unique case-insensitive).
+        if clean.contains('/')
+            && let Some(ci) = self.note_by_path_ci.get(&with_ext.to_ascii_lowercase())
+        {
+            return (ci.len() == 1).then(|| ci[0].clone());
+        }
+        // 5. Relative to `from`'s parent folder (unique case-insensitive, explicit relative path).
+        if clean.contains('/')
+            && let Some(p) = parent
+        {
+            let rel_cand = format!("{p}/{with_ext}");
+            if let Some(ci) = self.note_by_path_ci.get(&rel_cand.to_ascii_lowercase()) {
+                return (ci.len() == 1).then(|| ci[0].clone());
+            }
+        }
+        // 6. Unique case-insensitive note name (stem) across the vault when target has no `/`.
         if !clean.contains('/') {
-            let stem = clean
-                .strip_suffix(".md")
-                .or_else(|| clean.strip_suffix(".MD"))
-                .unwrap_or(&clean);
-            let stem_lower = stem.to_ascii_lowercase();
-            if let Some(candidates) = self.note_by_stem.get(&stem_lower) {
-                if candidates.len() == 1 {
-                    return Some(candidates[0].clone());
-                }
-                // If multiple match case-insensitively, check for a unique exact-case stem match.
-                let exact: Vec<&String> = candidates
-                    .iter()
-                    .filter(|p| {
-                        let base = p.rsplit('/').next().unwrap_or(p);
-                        base.strip_suffix(".md")
-                            .or_else(|| base.strip_suffix(".MD"))
-                            .is_some_and(|s| s == stem)
-                    })
-                    .collect();
-                if exact.len() == 1 {
-                    return Some(exact[0].clone());
-                }
+            let stem = strip_md_ext(&clean);
+            if let Some(ci) = self.note_by_stem_ci.get(&stem.to_ascii_lowercase()) {
+                return (ci.len() == 1).then(|| ci[0].clone());
             }
         }
 
         None
+    }
+
+    fn lookup_image(&self, candidate: &str) -> Option<String> {
+        if self.image_exact.contains(candidate) {
+            return Some(candidate.to_string());
+        }
+        let ci = self.image_by_path_ci.get(&candidate.to_ascii_lowercase())?;
+        (ci.len() == 1).then(|| ci[0].clone())
     }
 
     fn resolve_image_in_vault(&self, from: &str, raw_target: &str) -> Option<String> {
@@ -375,22 +446,30 @@ impl VaultFiles {
             return None;
         }
 
-        if let Some(hit) = self.image_by_path.get(&trimmed.to_ascii_lowercase()) {
-            return Some(hit.clone());
+        if let Some(hit) = self.lookup_image(&trimmed) {
+            return Some(hit);
         }
         if let Some((parent, _)) = from.rsplit_once('/') {
             let rel_cand = format!("{parent}/{trimmed}");
-            if let Some(hit) = self.image_by_path.get(&rel_cand.to_ascii_lowercase()) {
-                return Some(hit.clone());
+            if let Some(hit) = self.lookup_image(&rel_cand) {
+                return Some(hit);
             }
         }
         if !trimmed.contains('/')
-            && let Some(candidates) = self.image_by_name.get(&trimmed.to_ascii_lowercase())
+            && let Some(candidates) = self.image_by_name_ci.get(&trimmed.to_ascii_lowercase())
             && candidates.len() == 1
         {
             return Some(candidates[0].clone());
         }
         None
+    }
+}
+
+fn strip_md_ext(name: &str) -> &str {
+    if name.len() >= 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md") {
+        &name[..name.len() - 3]
+    } else {
+        name
     }
 }
 
@@ -413,23 +492,27 @@ fn ensure_md_ext(path: &str) -> String {
 }
 
 /// Resolves a `[[wikilink]]` target inside `root` (path first, then unique note name).
-/// Supports `Codex/...` links crossing the memory vault's `Codex` link (`REQ-MDB-010`).
 pub fn resolve(root: &Path, from: &str, target: &str) -> Option<String> {
+    resolve_with_codex(root, from, target, None)
+}
+
+/// Bank-aware wikilink resolution: when `registered_codex` is `Some(codex_root)` (the memory
+/// vault), `Codex/...` targets resolve inside `codex_root` ONLY when `<root>/Codex` resolves to
+/// that exact registered Codex root (`M2`, `REQ-MDB-010`).
+pub fn resolve_with_codex(
+    root: &Path,
+    from: &str,
+    target: &str,
+    registered_codex: Option<&Path>,
+) -> Option<String> {
     let clean = strip_wikilink_target(target)?;
 
-    if let Some(rest) = clean.strip_prefix("Codex/") {
-        return resolve_codex_link(root, rest);
-    }
-
-    let with_ext = ensure_md_ext(&clean);
-    if safe_path(root, &with_ext).is_some_and(|p| p.is_file()) {
-        return Some(with_ext);
-    }
-    if let Some((parent, _)) = from.rsplit_once('/') {
-        let rel_cand = format!("{parent}/{with_ext}");
-        if safe_path(root, &rel_cand).is_some_and(|p| p.is_file()) {
-            return Some(rel_cand);
-        }
+    if let Some(rest) = clean.strip_prefix("Codex/")
+        && let Some(reg) = registered_codex
+        && let Some(canon_codex) = verified_codex_link_target(root, reg)
+    {
+        let inner = resolve(&canon_codex, "", rest)?;
+        return Some(format!("{CODEX_LINK}/{inner}"));
     }
 
     let index = VaultFiles::scan(root).ok()?;
@@ -437,38 +520,40 @@ pub fn resolve(root: &Path, from: &str, target: &str) -> Option<String> {
     safe_path(root, &hit).filter(|p| p.is_file()).map(|_| hit)
 }
 
-fn resolve_codex_link(root: &Path, rest: &str) -> Option<String> {
-    let codex_dir = safe_path(root, CODEX_LINK)?;
-    if !codex_dir.is_dir() {
-        return None;
-    }
-    let inner = resolve(&codex_dir, "", rest)?;
-    let full = format!("{CODEX_LINK}/{inner}");
-    safe_path(root, &full).filter(|p| p.is_file()).map(|_| full)
+/// Reads a note from `root` with parsed frontmatter properties, resolved links, resolved images,
+/// and backlinks from the same vault.
+pub fn note(root: &Path, rel: &str) -> Result<Note, BrowseError> {
+    note_with_codex(root, rel, None)
 }
 
-/// Reads a note from `root` with parsed frontmatter properties, resolved links, resolved images,
-/// and backlinks from the same vault (reading each vault file at most once).
-pub fn note(root: &Path, rel: &str) -> Result<Note, BrowseError> {
+/// Bank-aware note reader: pass `registered_codex = Some(codex_root)` ONLY when reading from the
+/// memory vault so `[[Codex/...]]` links resolve to the registered Codex (`M2`).
+pub fn note_with_codex(
+    root: &Path,
+    rel: &str,
+    registered_codex: Option<&Path>,
+) -> Result<Note, BrowseError> {
     if !is_safe_rel_syntax(rel) || !is_markdown_name(rel) {
         return Err(BrowseError::Refused(format!("invalid note path '{rel}'")));
     }
     let canon_file = safe_path_checked(root, rel)?;
-    let meta = std::fs::metadata(&canon_file)?;
-    if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
-        return Err(BrowseError::Refused(format!("not a readable note: '{rel}'")));
+    if !canon_file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_markdown_name)
+    {
+        return Err(BrowseError::Refused(format!(
+            "resolved target is not a markdown note: '{rel}'"
+        )));
     }
-
-    let raw = String::from_utf8_lossy(&std::fs::read(&canon_file)?).into_owned();
+    let bytes = read_bounded_regular_file(&canon_file, MAX_NOTE_BYTES, rel)?;
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
     let (properties, text) = split_frontmatter(&raw);
 
     let index = VaultFiles::scan(root)?;
-    let canon_rel = index
-        .note_by_path
-        .get(&rel.to_ascii_lowercase())
-        .cloned()
-        .unwrap_or_else(|| rel.to_string());
-    let canon_rel_lower = canon_rel.to_ascii_lowercase();
+    let canon_rel = index.lookup_path(rel).unwrap_or_else(|| rel.to_string());
+
+    let verified_codex = registered_codex.and_then(|reg| verified_codex_link_target(root, reg));
 
     // Extract outgoing links and embedded images from the note body.
     let extracted = extract_links_and_images(&text);
@@ -480,7 +565,7 @@ pub fn note(root: &Path, rel: &str) -> Result<Note, BrowseError> {
         if target.is_empty() || !seen_links.insert(target.clone()) {
             continue;
         }
-        let resolved = resolve_with_index(root, &index, &canon_rel, &target);
+        let resolved = resolve_with_index(root, &index, &canon_rel, &target, verified_codex.as_deref());
         links.push(Link { target, resolved });
     }
 
@@ -493,26 +578,31 @@ pub fn note(root: &Path, rel: &str) -> Result<Note, BrowseError> {
         }
         let resolved = index
             .resolve_image_in_vault(&canon_rel, &target)
-            .filter(|p| safe_path(root, p).is_some_and(|f| f.is_file()));
+            .filter(|p| {
+                safe_path(root, p).is_some_and(|f| {
+                    f.is_file()
+                        && f.file_name()
+                            .and_then(|n| n.to_str())
+                            .and_then(image_media_type)
+                            .is_some()
+                })
+            });
         images.push(Link { target, resolved });
     }
 
-    // Single pass over the vault to compute backlinks.
+    // Single pass over the vault to compute backlinks, checking metadata size before bounded read (`S6`).
     let mut backlinks = Vec::new();
     for other_rel in &index.notes {
-        if other_rel.to_ascii_lowercase() == canon_rel_lower {
+        if other_rel == &canon_rel {
             continue;
         }
         let Some(other_path) = safe_path(root, other_rel) else {
             continue;
         };
-        let Ok(bytes) = std::fs::read(&other_path) else {
+        let Ok(other_bytes) = read_bounded_regular_file(&other_path, MAX_NOTE_BYTES, other_rel) else {
             continue;
         };
-        if bytes.len() as u64 > MAX_NOTE_BYTES {
-            continue;
-        }
-        let content = String::from_utf8_lossy(&bytes);
+        let content = String::from_utf8_lossy(&other_bytes);
         if !content.contains("[[") {
             continue;
         }
@@ -521,7 +611,7 @@ pub fn note(root: &Path, rel: &str) -> Result<Note, BrowseError> {
         let points_here = other_links.iter().any(|l| {
             index
                 .resolve_note_in_vault(other_rel, l)
-                .is_some_and(|r| r.to_ascii_lowercase() == canon_rel_lower)
+                .is_some_and(|r| r == canon_rel)
         });
         if points_here {
             backlinks.push(other_rel.clone());
@@ -543,10 +633,14 @@ fn resolve_with_index(
     index: &VaultFiles,
     from: &str,
     target: &str,
+    verified_codex: Option<&Path>,
 ) -> Option<String> {
     let clean = strip_wikilink_target(target)?;
-    if let Some(rest) = clean.strip_prefix("Codex/") {
-        return resolve_codex_link(root, rest);
+    if let Some(rest) = clean.strip_prefix("Codex/")
+        && let Some(codex_dir) = verified_codex
+    {
+        let inner = resolve(codex_dir, "", rest)?;
+        return Some(format!("{CODEX_LINK}/{inner}"));
     }
     index
         .resolve_note_in_vault(from, &clean)
@@ -554,19 +648,22 @@ fn resolve_with_index(
 }
 
 /// Reads an in-vault picture file (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg` only).
-/// Refuses non-picture files (e.g. `.db`, `.md`) and any path outside the vault (`REQ-MDB-011`, `019`).
+/// Enforces the picture allowlist on BOTH the requested path and the resolved canonical target,
+/// and opens + validates metadata before performing a bounded read (`M2`, `S6`, `REQ-MDB-011`, `019`).
 pub fn file(root: &Path, rel: &str) -> Result<(Vec<u8>, &'static str), BrowseError> {
     if !is_safe_rel_syntax(rel) {
         return Err(BrowseError::Refused(format!("invalid file path '{rel}'")));
     }
-    let media_type = image_media_type(rel)
+    let _req_mime = image_media_type(rel)
         .ok_or_else(|| BrowseError::Refused(format!("file type not allowed: '{rel}'")))?;
     let canon = safe_path_checked(root, rel)?;
-    let meta = std::fs::metadata(&canon)?;
-    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
-        return Err(BrowseError::Refused(format!("file unavailable: '{rel}'")));
-    }
-    let bytes = std::fs::read(&canon)?;
+    let target_name = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| BrowseError::Refused(format!("invalid file target: '{rel}'")))?;
+    let media_type = image_media_type(target_name)
+        .ok_or_else(|| BrowseError::Refused(format!("resolved file type not allowed: '{rel}'")))?;
+    let bytes = read_bounded_regular_file(&canon, MAX_IMAGE_BYTES, rel)?;
     Ok((bytes, media_type))
 }
 
@@ -792,9 +889,8 @@ mod tests {
         std::fs::write(root.join(".trash/old.md"), "hidden").unwrap();
 
         let entries = tree(&root).unwrap();
-        assert!(!entries.iter().any(|e| e.path.contains(".obsidian") || e.path.contains(".git") || e.path.contains(".trash")));
+        assert!(!entries.iter().any(|e| e.path.contains(".obsidian") || e.path.contains(".git") || e.path.contains(".trash") || e.path.contains(".catbot-codex-starter")));
 
-        // Top-level entries: all folders come before all top-level notes (`00 Home.md`, `AGENTS.md`).
         let top: Vec<&Entry> = entries.iter().filter(|e| !e.path.contains('/')).collect();
         let first_note_pos = top.iter().position(|e| !e.is_folder).unwrap();
         assert!(top[..first_note_pos].iter().all(|e| e.is_folder));
@@ -802,7 +898,6 @@ mod tests {
         let top_notes: Vec<&str> = top[first_note_pos..].iter().map(|e| e.path.as_str()).collect();
         assert_eq!(top_notes, vec!["00 Home.md", "AGENTS.md"]);
 
-        // Inside `90 Meta`, subfolder `90 Meta/Templates` comes before note `90 Meta/Meta.md`.
         let meta_children: Vec<&Entry> = entries
             .iter()
             .filter(|e| e.path.starts_with("90 Meta/") && e.path["90 Meta/".len()..].chars().all(|c| c != '/'))
@@ -855,6 +950,30 @@ mod tests {
         assert_eq!(resolve(&root, "00 Home.md", "Nothing"), None);
     }
 
+    /// S7 regression: exact-case match wins, unique case-insensitive match resolves, ambiguous stays None.
+    #[test]
+    fn s7_resolution_prefers_exact_case_and_keeps_ambiguous_unresolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("a/Plan.md"), "# Upper\n").unwrap();
+        std::fs::write(root.join("b/plan.md"), "# Lower\n").unwrap();
+        std::fs::write(root.join("a/Unique.md"), "# Unique\n").unwrap();
+
+        // Exact-case stem matches uniquely.
+        assert_eq!(resolve(root, "a/Unique.md", "Plan"), Some("a/Plan.md".into()));
+        assert_eq!(resolve(root, "a/Unique.md", "plan"), Some("b/plan.md".into()));
+        // Case-insensitive lookup with two matches (`PLAN`) is ambiguous -> None.
+        assert_eq!(resolve(root, "a/Unique.md", "PLAN"), None);
+        // Case-insensitive lookup with one match (`unique`) resolves.
+        assert_eq!(resolve(root, "a/Plan.md", "unique"), Some("a/Unique.md".into()));
+
+        // Two notes with identical exact stem in different folders are ambiguous from outside -> None.
+        std::fs::write(root.join("b/Unique.md"), "# Duplicate\n").unwrap();
+        assert_eq!(resolve(root, "Top.md", "Unique"), None);
+    }
+
     /// Spec section 7 row 19 (`REQ-MDB-012`): backlinks list notes that link to target.
     #[test]
     fn backlinks_list_notes_linking_to_target() {
@@ -868,27 +987,48 @@ mod tests {
         assert_eq!(a.backlinks, vec!["B.md".to_string()]);
     }
 
-    /// Spec section 7 row 18 (`REQ-MDB-010`) at brick level: `[[Codex/00 Home]]` in memory vault.
+    /// Spec section 7 row 18 (`REQ-MDB-010`) + M2 regression: `Codex/` links work ONLY via explicit
+    /// registered Codex check; a rogue `Codex` symlink inside any vault is refused by `safe_path`.
     #[cfg(unix)]
     #[test]
-    fn memory_vault_codex_link_resolves_and_opens_codex_note() {
+    fn m2_safe_path_refuses_rogue_codex_link_and_allows_verified_memory_codex_link() {
         let tmp = tempfile::tempdir().unwrap();
         let codex = tmp.path().join("VaultCodex");
         let memory = tmp.path().join("memory");
+        let rogue_outside = tmp.path().join("outside_secret");
         codex_starter::prepare(&codex).unwrap();
         std::fs::create_dir_all(&memory).unwrap();
+        std::fs::create_dir_all(&rogue_outside).unwrap();
+        std::fs::write(rogue_outside.join("Leak.md"), "# Leak\n").unwrap();
+
+        // A rogue `Codex` dir link inside the Codex vault itself pointing elsewhere must be refused!
+        std::os::unix::fs::symlink(&rogue_outside, codex.join("Codex")).unwrap();
+        assert!(safe_path(&codex, "Codex/Leak.md").is_none());
+        assert!(matches!(note(&codex, "Codex/Leak.md"), Err(BrowseError::Refused(_))));
+
+        // In memory vault, a `Codex` link pointing to the WRONG place (not registered_codex) is refused!
+        std::os::unix::fs::symlink(&rogue_outside, memory.join("Codex")).unwrap();
+        assert!(safe_memory_codex_path(&memory, Some(&codex), "Codex/Leak.md").is_none());
+        assert_eq!(resolve_with_codex(&memory, "Home.md", "Codex/Leak", Some(&codex)), None);
+
+        // Replacing with the real registered Codex link allows explicit cross-navigation.
+        std::fs::remove_file(memory.join("Codex")).unwrap();
         std::os::unix::fs::symlink(&codex, memory.join("Codex")).unwrap();
         std::fs::write(memory.join("Home.md"), "See [[Codex/00 Home|Home]].\n").unwrap();
 
+        assert!(safe_memory_codex_path(&memory, Some(&codex), "Codex/00 Home.md").is_some());
         assert_eq!(
-            resolve(&memory, "Home.md", "Codex/00 Home"),
+            resolve_with_codex(&memory, "Home.md", "Codex/00 Home", Some(&codex)),
             Some("Codex/00 Home.md".into())
         );
-        let n = note(&memory, "Codex/00 Home.md").unwrap();
-        assert!(n.text.contains("# Codex Home"));
+        let mem_note = note_with_codex(&memory, "Home.md", Some(&codex)).unwrap();
+        assert_eq!(mem_note.links[0].resolved.as_deref(), Some("Codex/00 Home.md"));
+        // Without a registered Codex (e.g. CATBOT_CODEX=off), Codex links do NOT resolve.
+        assert!(safe_memory_codex_path(&memory, None, "Codex/00 Home.md").is_none());
     }
 
-    /// Spec section 7 row 20 (`REQ-MDB-011`, `019`): refuses escapes and non-images, serves `.png`.
+    /// Spec section 7 row 20 (`REQ-MDB-011`, `019`) + M2 regression: refuses escapes, non-images,
+    /// AND a `.png` symlink pointing to an in-vault `.db` file!
     #[test]
     fn safe_path_and_file_refuse_escapes_and_non_images() {
         let tmp = tempfile::tempdir().unwrap();
@@ -901,9 +1041,12 @@ mod tests {
         std::fs::write(vault.join("pic.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         std::fs::write(vault.join("catbot_v2.db"), b"SQLite format 3\0").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(outside.join("secret.md"), vault.join("escape.md")).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(outside.join("secret.png"), vault.join("escape.png")).unwrap();
+        {
+            std::os::unix::fs::symlink(outside.join("secret.md"), vault.join("escape.md")).unwrap();
+            std::os::unix::fs::symlink(outside.join("secret.png"), vault.join("escape.png")).unwrap();
+            // M2: in-vault `.png` symlink pointing to an in-vault `.db` must be refused!
+            std::os::unix::fs::symlink(vault.join("catbot_v2.db"), vault.join("disguised.png")).unwrap();
+        }
 
         assert!(safe_path(&vault, "../outside/secret.md").is_none());
         assert!(safe_path(&vault, "/etc/passwd").is_none());
@@ -913,6 +1056,10 @@ mod tests {
             assert!(safe_path(&vault, "escape.png").is_none());
             assert!(matches!(note(&vault, "escape.md"), Err(BrowseError::Refused(_))));
             assert!(matches!(file(&vault, "escape.png"), Err(BrowseError::Refused(_))));
+            assert!(
+                matches!(file(&vault, "disguised.png"), Err(BrowseError::Refused(_))),
+                "a .png symlink to an in-vault .db must be refused"
+            );
         }
 
         assert!(matches!(note(&vault, "../outside/secret.md"), Err(BrowseError::Refused(_))));
@@ -922,6 +1069,21 @@ mod tests {
         let (bytes, mime) = file(&vault, "pic.png").unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!(bytes, b"\x89PNG\r\n\x1a\n");
+    }
+
+    /// S6 regression: oversized notes in the vault are skipped without unbounded reads and rejected if opened directly.
+    #[test]
+    fn s6_bounded_read_rejects_oversized_note_and_skips_in_backlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Target.md"), "# Target\n").unwrap();
+        let big = root.join("Huge.md");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_NOTE_BYTES + 1024).unwrap();
+
+        assert!(matches!(note(root, "Huge.md"), Err(BrowseError::Refused(_))));
+        let target = note(root, "Target.md").unwrap();
+        assert!(target.backlinks.is_empty());
     }
 
     /// Spec section 7 row 22 (`REQ-MDB-021`): tree < 1s and note with backlinks < 500ms on 1,000 notes.

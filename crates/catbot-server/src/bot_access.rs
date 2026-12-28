@@ -77,6 +77,8 @@ impl BotAccess {
         self.home.join("assets").join(asset_id.to_string())
     }
 
+    /// Builds the `Folders` snapshot for a bot turn. A running turn keeps the snapshot it started
+    /// with; the next turn calls `folders_of` again and sees any updated Codex folder (`REQ-CXS-042`, `M4`).
     pub fn folders_of(&self, bot: &BotProfile, ctx: &ToolContext) -> Folders {
         let mut roots = vec![ctx.workspace_dir.clone()];
         roots.extend(self.vault().map(Path::to_path_buf));

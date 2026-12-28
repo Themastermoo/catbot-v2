@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[tokio::test]
 async fn both_doors_serve_the_page_and_all_its_files() {
     let tmp = tempfile::tempdir().unwrap();
-    let host = AssembledHost::boot(HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap(), true, Some(vec![])).unwrap();
+    let host = AssembledHost::boot(HostConfig::isolated_for_test(tmp.path()), true, Some(vec![])).unwrap();
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     for router in [build_router(host.clone()), build_remote_router(host.clone())] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -76,7 +76,7 @@ fn kind(v: &Value) -> &'static str {
 #[tokio::test]
 async fn the_first_looks_of_the_page_are_answered_as_it_reads_them() {
     let tmp = tempfile::tempdir().unwrap();
-    let host = AssembledHost::boot(HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap(), true, Some(vec![])).unwrap();
+    let host = AssembledHost::boot(HostConfig::isolated_for_test(tmp.path()), true, Some(vec![])).unwrap();
     let chat = host.chat_hub.ensure_default_thread("moxie").unwrap().thread_id;
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -111,7 +111,7 @@ async fn the_first_looks_of_the_page_are_answered_as_it_reads_them() {
 #[tokio::test]
 async fn a_bots_own_picture_is_kept_and_a_paired_device_can_hush_the_voice() {
     let tmp = tempfile::tempdir().unwrap();
-    let host = AssembledHost::boot(HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap(), true, Some(vec![])).unwrap();
+    let host = AssembledHost::boot(HostConfig::isolated_for_test(tmp.path()), true, Some(vec![])).unwrap();
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut bases = Vec::new();
     for router in [build_router(host.clone()), build_remote_router(host.clone())] {
@@ -153,9 +153,7 @@ async fn ollamas_models_are_found_without_being_asked_for() {
 #[tokio::test]
 async fn desktop_prefs_round_trip_on_home_door_and_are_absent_on_remote() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
-    cfg.memory_vault = Some(tmp.path().join("memory"));
-    cfg.codex_vault = None;
+    let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut bases = Vec::new();
@@ -197,9 +195,7 @@ async fn desktop_prefs_round_trip_on_home_door_and_are_absent_on_remote() {
 #[tokio::test]
 async fn expansion_proxy_forwards_with_server_side_key_and_rejects_traversal() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
-    cfg.memory_vault = Some(tmp.path().join("memory"));
-    cfg.codex_vault = None;
+    let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
 
     // Stand-in out-of-process Studio V2 engine requiring x-catbot-expansion-key.

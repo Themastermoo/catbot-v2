@@ -7,8 +7,8 @@ import { assetUrl } from "../api.js";
 const DEEPEST = 12;
 
 /** Shows `text` in `box`. Words added at the end redraw only the last block. `notes(target)` turns on [[links]]. */
-export function showMarkdown(box, text, { notes, linkState, vaultImage } = {}) {
-  const ctx = { notes, linkState, vaultImage };
+export function showMarkdown(box, text, { notes, linkState, vaultImage, vaultOnlyPictures } = {}) {
+  const ctx = { notes, linkState, vaultImage, vaultOnlyPictures };
   let at = 0;
   const list = split(String(text || "").replace(/\r\n?/g, "\n").split("\n"), 0).map((b) => ({ ...b, n: at++ }));
   reconcile(box, list, (b) => b.n, (b) => `${b.type}\n${b.raw}`, (b) => draw(b, 0, ctx));
@@ -224,6 +224,19 @@ export function assetPicture(assetId, name) {
   return button;
 }
 
+function vaultPicture(source, name) {
+  const img = h("img", { class: "md-picture", alt: name || "Picture", loading: "lazy" });
+  if (typeof source === "string") {
+    img.src = source;
+  } else if (source && typeof source.then === "function") {
+    source
+      .then((url) => { img.src = url; })
+      .catch(() => img.replaceWith(h("span", { class: "md-no-picture" }, `Picture "${name || "picture"}" cannot be shown.`)));
+  }
+  img.onerror = () => img.replaceWith(h("span", { class: "md-no-picture" }, `Picture "${name || "picture"}" cannot be shown.`));
+  return img;
+}
+
 /** Appends `text` to `el`. `shut` remembers marks with no partner further on, so none is looked for twice. */
 function inline(el, text, depth, ctx, inLink = false) {
   if (depth > DEEPEST) return void el.append(text);
@@ -279,21 +292,20 @@ function inline(el, text, depth, ctx, inLink = false) {
       const code = text.slice(i + n, end).replace(/\n/g, " ");
       el.append(h("code", { dir: "ltr" }, code.length > 2 && code.startsWith(" ") && code.endsWith(" ") ? code.slice(1, -1) : code));
       i = end + n;
-    } else if (ctx.notes && c === "[" && text[i + 1] === "[") {
-      const end = seek("]]", i + 2);
-      const inner = end === -1 ? "" : text.slice(i + 2, end);
-      if (!inner.trim() || inner.includes("[") || inner.includes("\n")) { plain += "[["; i += 2; continue; }
-      const embed = plain.endsWith("!");
-      if (embed) plain = plain.slice(0, -1);
+    } else if (ctx.notes && c === "!" && text[i + 1] === "[" && text[i + 2] === "[") {
+      // Recognize wiki embeds (`![[picture.png]]`) BEFORE the Markdown `![alt](href)` branch (`M8`).
+      const end = seek("]]", i + 3);
+      const inner = end === -1 ? "" : text.slice(i + 3, end);
+      if (!inner.trim() || inner.includes("[") || inner.includes("\n")) { plain += "![["; i += 3; continue; }
       flush();
       const bar = inner.indexOf("|");
       const target = (bar === -1 ? inner : inner.slice(0, bar)).trim();
       const shown = target.split("#")[0] || target;
       const label = (bar === -1 ? "" : inner.slice(bar + 1).trim()) || shown.split("/").pop();
-      if (embed && ctx.vaultImage) {
-        const url = ctx.vaultImage(target);
-        if (url) {
-          el.append(h("img", { class: "md-picture", src: url, alt: label || "Picture", loading: "lazy" }));
+      if (ctx.vaultImage) {
+        const source = ctx.vaultImage(target);
+        if (source) {
+          el.append(vaultPicture(source, label));
           i = end + 2;
           continue;
         }
@@ -310,17 +322,39 @@ function inline(el, text, depth, ctx, inLink = false) {
         el.append(h("span", { class: "md-note md-note-missing", title: "Note not found" }, label));
       }
       i = end + 2;
+    } else if (ctx.notes && c === "[" && text[i + 1] === "[") {
+      const end = seek("]]", i + 2);
+      const inner = end === -1 ? "" : text.slice(i + 2, end);
+      if (!inner.trim() || inner.includes("[") || inner.includes("\n")) { plain += "[["; i += 2; continue; }
+      flush();
+      const bar = inner.indexOf("|");
+      const target = (bar === -1 ? inner : inner.slice(0, bar)).trim();
+      const shown = target.split("#")[0] || target;
+      const label = (bar === -1 ? "" : inner.slice(bar + 1).trim()) || shown.split("/").pop();
+      const resolved = ctx.linkState ? ctx.linkState(target) : true;
+      if (resolved) {
+        el.append(h("button", { class: "md-note", onclick: () => ctx.notes(target) }, label));
+      } else {
+        el.append(h("span", { class: "md-note md-note-missing", title: "Note not found" }, label));
+      }
+      i = end + 2;
     } else if ((c === "[" && !inLink) || (c === "!" && text[i + 1] === "[")) {
       const found = link(text, i + (c === "!" ? 2 : 1), seek);
       if (!found) { plain += c === "!" ? "![" : "["; i += c === "!" ? 2 : 1; continue; }
       flush();
       const asset = assetIdOf(found.href);
       if (c === "!") {
-        const localUrl = !asset && ctx.vaultImage ? ctx.vaultImage(found.href) : null;
-        // Outside pictures would tell their maker who looks, so only vault/asset pictures show.
-        if (asset) el.append(assetPicture(asset, found.words));
-        else if (localUrl) el.append(h("img", { class: "md-picture", src: localUrl, alt: found.words || "Picture", loading: "lazy" }));
-        else el.append(h("span", { class: "md-no-picture", title: "Catbot shows no pictures from outside" }, icon("M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5", 12), ` ${found.words || "picture"}`));
+        if (ctx.vaultOnlyPictures) {
+          const source = ctx.vaultImage ? ctx.vaultImage(found.href) : null;
+          if (source) el.append(vaultPicture(source, found.words));
+          else el.append(h("span", { class: "md-no-picture", title: "Catbot shows only pictures inside this vault" }, icon("M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5", 12), ` ${found.words || "picture"}`));
+        } else {
+          const source = !asset && ctx.vaultImage ? ctx.vaultImage(found.href) : null;
+          // Outside pictures would tell their maker who looks, so only vault/asset pictures show.
+          if (asset) el.append(assetPicture(asset, found.words));
+          else if (source) el.append(vaultPicture(source, found.words));
+          else el.append(h("span", { class: "md-no-picture", title: "Catbot shows no pictures from outside" }, icon("M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5", 12), ` ${found.words || "picture"}`));
+        }
       } else {
         let holder = null;
         if (asset) holder = h("button", { class: "md-note", data: { openAsset: asset, assetName: found.words } });

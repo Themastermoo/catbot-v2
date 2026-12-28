@@ -1,16 +1,21 @@
 //! Starter Codex resolver and vault initializer (`codex.starter/v1`).
 //!
-//! - [`resolve`] is pure: it inspects inputs and checks directory presence without writing files.
-//! - [`prepare`] creates missing starter folders and files, never modifying or deleting anything
-//!   that already exists.
+//! - [`resolve`] is pure: it inspects inputs and checks directory/marker presence without writing.
+//! - [`prepare`] creates missing starter folders and files inside an owned starter directory,
+//!   refusing symlinks/junctions anywhere along the path and never seeding pre-existing unowned
+//!   user vaults.
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 pub const CONTRACT: &str = "codex.starter/v1";
+
+/// Hidden ownership marker written when Catbot creates its own starter Codex (`M1`).
+/// Because it starts with `.`, `markdown-browser` and `memory-index` ignore it automatically.
+pub const OWNER_MARKER: &str = ".catbot-codex-starter";
 
 /// Required starter folders (`REQ-CXS-020`).
 pub const STARTER_FOLDERS: &[&str] = &[
@@ -67,6 +72,43 @@ pub const STARTER_FILES: &[(&str, &str)] = &[
         include_str!("../starter/90 Meta/Templates/Template - Agent.md"),
     ),
 ];
+
+/// Expected path for Catbot's own starter Codex inside `home_dir`.
+pub fn expected_own_dir(home_dir: &Path) -> PathBuf {
+    home_dir.join("VaultCodex")
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        meta.file_type().is_symlink()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// True only when `dir` is an ordinary (non-symlink/non-reparse) directory containing Catbot's
+/// starter ownership marker as a regular file.
+pub fn is_owned_starter_dir(dir: &Path) -> bool {
+    let Ok(dir_meta) = dir.symlink_metadata() else {
+        return false;
+    };
+    if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+        return false;
+    }
+    let Ok(marker_meta) = dir.join(OWNER_MARKER).symlink_metadata() else {
+        return false;
+    };
+    !is_symlink_or_reparse(&marker_meta) && marker_meta.is_file()
+}
 
 /// Where the chosen Codex came from (`REQ-CXS-040`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,11 +213,26 @@ impl CodexStarterPort for StarterCodex {
     }
 }
 
+fn paths_match(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
 /// Resolves which Codex folder to use in fixed precedence order (`REQ-CXS-001`..`REQ-CXS-013`):
 /// 1. `CATBOT_CODEX` (`off` disables Codex; any other non-empty path uses that folder)
-/// 2. Saved path from an earlier start (`Own` is recreated if missing; user folder missing -> None + notice)
+/// 2. Saved path from an earlier start:
+///    - `Own` is trusted ONLY when it matches `<home_dir>/VaultCodex` AND either does not exist
+///      yet (deleted, so `REQ-CXS-012` recreates it) or carries Catbot's ownership marker.
+///    - Any pre-existing unowned directory or non-matching saved path is treated as user-owned
+///      and never seeded (`REQ-CXS-011`).
 /// 3. `~/VaultCodex` if that folder exists
-/// 4. Catbot's own starter folder at `<home_dir>/VaultCodex`
+/// 4. Catbot's own starter folder at `<home_dir>/VaultCodex` (or as a user vault if an unowned
+///    ordinary folder already exists there).
 ///
 /// Pure: never creates folders or writes files.
 pub fn resolve(inputs: &ResolveInputs) -> CodexChoice {
@@ -194,14 +251,60 @@ pub fn resolve(inputs: &ResolveInputs) -> CodexChoice {
         };
     }
 
+    let own_dir = expected_own_dir(&inputs.home_dir);
+
     if let Some(saved) = &inputs.saved {
         match saved.source {
             CodexSource::Own => {
-                return CodexChoice {
-                    path: Some(saved.path.clone()),
-                    source: CodexSource::Own,
-                    missing_saved: None,
-                };
+                if !paths_match(&saved.path, &own_dir) {
+                    // Saved path does not match this data dir's starter path: never seed it.
+                    if saved.path.is_dir() {
+                        return CodexChoice {
+                            path: Some(saved.path.clone()),
+                            source: CodexSource::Saved,
+                            missing_saved: None,
+                        };
+                    }
+                    return CodexChoice {
+                        path: None,
+                        source: CodexSource::None,
+                        missing_saved: Some(saved.path.clone()),
+                    };
+                }
+                match own_dir.symlink_metadata() {
+                    // Deleted own Codex -> recreate (REQ-CXS-012).
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        return CodexChoice {
+                            path: Some(own_dir),
+                            source: CodexSource::Own,
+                            missing_saved: None,
+                        };
+                    }
+                    Ok(meta) if !is_symlink_or_reparse(&meta) && meta.is_dir() => {
+                        if is_owned_starter_dir(&own_dir) {
+                            return CodexChoice {
+                                path: Some(own_dir),
+                                source: CodexSource::Own,
+                                missing_saved: None,
+                            };
+                        }
+                        // Unowned ordinary folder at <home_dir>/VaultCodex: never seed it.
+                        return CodexChoice {
+                            path: Some(own_dir),
+                            source: CodexSource::Saved,
+                            missing_saved: None,
+                        };
+                    }
+                    // Symlink / junction / non-directory at own_dir -> pass Own so `prepare`
+                    // refuses and surfaces the error cleanly without writing through any link.
+                    _ => {
+                        return CodexChoice {
+                            path: Some(own_dir),
+                            source: CodexSource::Own,
+                            missing_saved: None,
+                        };
+                    }
+                }
             }
             CodexSource::Found | CodexSource::Saved | CodexSource::Env => {
                 if saved.path.is_dir() {
@@ -231,28 +334,129 @@ pub fn resolve(inputs: &ResolveInputs) -> CodexChoice {
         };
     }
 
+    // Fallback to <home_dir>/VaultCodex: if an ordinary pre-existing folder is already there
+    // without Catbot's ownership marker, treat it as a user vault and never seed it (M1).
+    if let Ok(meta) = own_dir.symlink_metadata()
+        && !is_symlink_or_reparse(&meta)
+        && meta.is_dir()
+        && !is_owned_starter_dir(&own_dir)
+    {
+        return CodexChoice {
+            path: Some(own_dir),
+            source: CodexSource::Saved,
+            missing_saved: None,
+        };
+    }
+
     CodexChoice {
-        path: Some(inputs.home_dir.join("VaultCodex")),
+        path: Some(own_dir),
         source: CodexSource::Own,
         missing_saved: None,
     }
 }
 
-/// Writes missing starter folders and files under `dir`. Never modifies or deletes existing files.
+/// Ensures `sub` under `base` exists as real directories without following any symlink/junction.
+fn ensure_real_subpath(base: &Path, canon_base: &Path, rel: &str) -> io::Result<PathBuf> {
+    let mut cur = base.to_path_buf();
+    for comp in Path::new(rel).components() {
+        let Component::Normal(part) = comp else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid starter subfolder '{rel}'"),
+            ));
+        };
+        cur.push(part);
+        match cur.symlink_metadata() {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("refusing to follow symlink or non-directory at {}", cur.display()),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir(&cur)?;
+            }
+            Err(err) => return Err(err),
+        }
+        let canon_cur = cur.canonicalize()?;
+        if !canon_cur.starts_with(canon_base) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("starter folder escaped root at {}", cur.display()),
+            ));
+        }
+    }
+    Ok(cur)
+}
+
+/// Writes missing starter folders and files under `dir`.
+///
+/// Safety guarantees (`M1`, `REQ-CXS-010`, `REQ-CXS-011`):
+/// - Refuses symlinks, junctions, or reparse points at `dir` or any intermediate folder.
+/// - Refuses a pre-existing directory that does not carry [`OWNER_MARKER`].
+/// - Writes [`OWNER_MARKER`] when creating `dir` fresh.
+/// - Never modifies or deletes any existing file.
 pub fn prepare(dir: &Path) -> io::Result<Report> {
-    std::fs::create_dir_all(dir)?;
+    // Check parent exists and is not a symlink itself when creating `dir`.
+    if let Some(parent) = dir.parent() {
+        match parent.symlink_metadata() {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("refusing to create starter Codex under symlink/non-dir {}", parent.display()),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(parent)?;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    match dir.symlink_metadata() {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing to seed symlink or non-directory at {}", dir.display()),
+                ));
+            }
+            if !is_owned_starter_dir(dir) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("refusing to seed pre-existing unowned folder at {}", dir.display()),
+                ));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // Atomic mkdir: does not follow symlinks.
+            std::fs::create_dir(dir)?;
+            let marker = dir.join(OWNER_MARKER);
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&marker)?;
+            f.write_all(b"catbot-v2-starter-codex\n")?;
+        }
+        Err(err) => return Err(err),
+    }
+
+    let canon_root = dir.canonicalize()?;
+
     for folder in STARTER_FOLDERS {
-        std::fs::create_dir_all(dir.join(folder))?;
+        ensure_real_subpath(dir, &canon_root, folder)?;
     }
 
     let mut report = Report::default();
     for &(rel, content) in STARTER_FILES {
+        if let Some(parent_rel) = Path::new(rel).parent().filter(|p| !p.as_os_str().is_empty()) {
+            let parent_str = parent_rel.to_string_lossy();
+            ensure_real_subpath(dir, &canon_root, &parent_str)?;
+        }
         let target = dir.join(rel);
         if target.symlink_metadata().is_ok() {
             continue;
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
         }
         match OpenOptions::new().write(true).create_new(true).open(&target) {
             Ok(mut f) => {
@@ -363,6 +567,7 @@ mod tests {
         let first = prepare(&dir).unwrap();
         assert!(t0.elapsed().as_millis() < 1000, "prepare should be fast");
         assert_eq!(first.written.len(), STARTER_FILES.len());
+        assert!(is_owned_starter_dir(&dir));
 
         for folder in STARTER_FOLDERS {
             assert!(dir.join(folder).is_dir(), "missing folder {folder}");
@@ -381,6 +586,64 @@ mod tests {
         let third = prepare(&dir).unwrap();
         assert!(third.written.is_empty());
         assert_eq!(std::fs::read_to_string(&home_file).unwrap(), "my custom home");
+    }
+
+    /// M1 regression: linked root, linked intermediate dir, pre-existing unowned dir, and mismatched saved Own path.
+    #[test]
+    fn m1_refuses_symlinks_unowned_folders_and_mismatched_saved_own_path() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // (a) Pre-existing ordinary folder without ownership marker is never seeded.
+        let unowned = tmp.path().join("data_a/VaultCodex");
+        std::fs::create_dir_all(&unowned).unwrap();
+        std::fs::write(unowned.join("UserNote.md"), "# Mine\n").unwrap();
+        let choice = resolve(&ResolveInputs {
+            env_codex: None,
+            saved: None,
+            default_codex_dir: None,
+            home_dir: tmp.path().join("data_a"),
+        });
+        assert_eq!(choice.source, CodexSource::Saved, "pre-existing unowned folder must not be Own");
+        assert!(prepare(&unowned).is_err(), "prepare must refuse pre-existing unowned folder");
+        assert!(!unowned.join("00 Home.md").exists());
+
+        // (b) Saved Own whose path no longer matches <home_dir>/VaultCodex is treated as Saved, never Own.
+        let elsewhere = tmp.path().join("other_vault");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let choice = resolve(&ResolveInputs {
+            env_codex: None,
+            saved: Some(SavedCodex {
+                path: elsewhere.clone(),
+                source: CodexSource::Own,
+            }),
+            default_codex_dir: None,
+            home_dir: tmp.path().join("data_b"),
+        });
+        assert_eq!(choice.source, CodexSource::Saved);
+        assert_eq!(choice.path, Some(elsewhere));
+
+        #[cfg(unix)]
+        {
+            // (c) Linked root: <data>/VaultCodex is a symlink to another vault -> refused, 0 files written.
+            let victim = tmp.path().join("victim_root");
+            std::fs::create_dir_all(&victim).unwrap();
+            let data_c = tmp.path().join("data_c");
+            std::fs::create_dir_all(&data_c).unwrap();
+            let linked_root = data_c.join("VaultCodex");
+            std::os::unix::fs::symlink(&victim, &linked_root).unwrap();
+            assert!(prepare(&linked_root).is_err(), "prepare must refuse symlink root");
+            assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
+
+            // (d) Linked intermediate folder inside an owned starter Codex -> refused, 0 files written.
+            let owned = tmp.path().join("data_d/VaultCodex");
+            std::fs::create_dir_all(owned.join("90 Meta")).unwrap();
+            std::fs::write(owned.join(OWNER_MARKER), "catbot-v2-starter-codex\n").unwrap();
+            let victim_sub = tmp.path().join("victim_templates");
+            std::fs::create_dir_all(&victim_sub).unwrap();
+            std::os::unix::fs::symlink(&victim_sub, owned.join("90 Meta/Templates")).unwrap();
+            assert!(prepare(&owned).is_err(), "prepare must refuse linked intermediate dir");
+            assert_eq!(std::fs::read_dir(&victim_sub).unwrap().count(), 0);
+        }
     }
 
     #[test]
@@ -438,8 +701,6 @@ mod tests {
             let lower = content.to_ascii_lowercase();
             for needle in &forbidden {
                 let needle_lower = needle.to_ascii_lowercase();
-                // Word-boundary check for short tokens (e.g. 3-letter usernames) to avoid false
-                // positives inside normal English words, and substring check for paths/longer names.
                 let hit = if needle_lower.len() <= 4 && needle_lower.chars().all(|c| c.is_ascii_alphanumeric()) {
                     lower
                         .split(|c: char| !c.is_ascii_alphanumeric())

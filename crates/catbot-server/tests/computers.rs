@@ -21,7 +21,7 @@ async fn a_screen_is_watched_through_the_home_door_and_secrets_show_no_value() {
         std::env::set_var("CATBOT_CONTAINER", &engine);
         std::env::set_var("CATBOT_OP", format!("python3 {}", bricks.join("secret-broker/tests/fake-op.py").display()));
     }
-    let cfg = HostConfig::load_or_default(tmp.path().join("home")).unwrap();
+    let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
     let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = door.local_addr().unwrap();

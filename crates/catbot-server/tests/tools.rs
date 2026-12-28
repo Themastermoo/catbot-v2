@@ -25,7 +25,7 @@ async fn serve(app: axum::Router) -> String {
 
 async fn doors() -> Doors {
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = HostConfig::load_or_default(tmp.path().to_path_buf()).unwrap();
+    let cfg = HostConfig::isolated_for_test(tmp.path());
     let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
     let home = serve(build_router(Arc::clone(&host))).await;
     let remote = serve(build_remote_router(Arc::clone(&host))).await;
@@ -93,7 +93,7 @@ async fn an_apps_key_is_saved_at_home_and_shown_nowhere() {
     assert_eq!(d.call("POST", &d.remote, "/rpc/v1/mcp/servers", app).await.0, 405, "a phone can't add one");
     assert_eq!(d.call("DELETE", &d.remote, "/rpc/v1/mcp/servers/notes", Value::Null).await.0, 404);
 
-    let file = d.tmp.path().join("secrets/connections.json");
+    let file = d.host.home_dir.join("secrets/connections.json");
     assert!(std::fs::read_to_string(&file).unwrap().contains("abcdef-9876"));
     assert_eq!(d.call("DELETE", &d.home, "/rpc/v1/mcp/servers/notes", Value::Null).await.0, 200);
     assert!(!std::fs::read_to_string(&file).unwrap().contains("abcdef-9876"));
