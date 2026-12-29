@@ -377,6 +377,133 @@ body.desktop-frameless .win-edge {
   color: var(--text);
 }
 
+/* Digital Borders Opening Animation (GPU transform + opacity only, 60fps on WebKitGTK) */
+.boot-stage {
+  position: fixed;
+  inset: 6px;
+  z-index: 200;
+  pointer-events: none;
+  display: none;
+}
+body.app-booting .boot-stage {
+  display: block;
+}
+body.app-booting .panel {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  will-change: transform, opacity;
+  animation: fenceBootIn 0.44s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+body.app-booting .board-col:nth-of-type(1) .panel:nth-of-type(1) { animation-delay: 110ms; }
+body.app-booting .board-col:nth-of-type(1) .panel:nth-of-type(2) { animation-delay: 165ms; }
+body.app-booting .board-col:nth-of-type(1) .panel:nth-of-type(3) { animation-delay: 220ms; }
+body.app-booting .board-col:nth-of-type(2) .panel:nth-of-type(1) { animation-delay: 150ms; }
+body.app-booting .board-col:nth-of-type(2) .panel:nth-of-type(2) { animation-delay: 210ms; }
+body.app-booting .board-col:nth-of-type(3) .panel:nth-of-type(1) { animation-delay: 195ms; }
+body.app-booting .board-col:nth-of-type(3) .panel:nth-of-type(2) { animation-delay: 250ms; }
+body.app-booting .board-col:nth-of-type(4) .panel { animation-delay: 240ms; }
+body.app-booting .chrome-top {
+  animation: chromeBootIn 0.38s cubic-bezier(0.16, 1, 0.3, 1) 90ms both;
+}
+
+.boot-frame {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  border: 1.5px solid rgb(var(--c-glow) / 0.85);
+  box-shadow: 0 0 26px rgb(var(--c-glow) / 0.35), inset 0 0 22px rgb(var(--c-sky) / 0.16);
+  transform-origin: center center;
+  will-change: transform, opacity;
+  animation: bootFrameExpand 0.64s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.boot-corner {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-color: var(--accent);
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 0 6px rgb(var(--c-glow) / 0.9));
+}
+.boot-tl { top: -2px; left: -2px; border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 12px; }
+.boot-tr { top: -2px; right: -2px; border-top-width: 3px; border-right-width: 3px; border-top-right-radius: 12px; }
+.boot-bl { bottom: -2px; left: -2px; border-bottom-width: 3px; border-left-width: 3px; border-bottom-left-radius: 12px; }
+.boot-br { bottom: -2px; right: -2px; border-bottom-width: 3px; border-right-width: 3px; border-bottom-right-radius: 12px; }
+
+.boot-scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 30%, var(--accent-2) 70%, transparent 100%);
+  box-shadow: 0 0 14px rgb(var(--c-glow) / 0.9);
+  will-change: transform, opacity;
+  animation: bootScanSweep 0.56s cubic-bezier(0.22, 1, 0.36, 1) 80ms forwards;
+}
+
+@keyframes bootFrameExpand {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.14, 0.03, 1);
+  }
+  26% {
+    opacity: 1;
+    transform: scale3d(0.92, 0.16, 1);
+  }
+  68% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale3d(1.008, 1.008, 1);
+  }
+}
+
+@keyframes bootScanSweep {
+  0% { opacity: 0; transform: translate3d(0, 0, 0); }
+  15% { opacity: 0.95; }
+  85% { opacity: 0.7; }
+  100% { opacity: 0; transform: translate3d(0, 92vh, 0); }
+}
+
+@keyframes fenceBootIn {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.94, 0.88, 1);
+    border-color: rgb(var(--c-glow) / 0.88);
+    box-shadow: 0 0 20px rgb(var(--c-glow) / 0.32);
+  }
+  65% {
+    opacity: 1;
+    border-color: rgb(var(--c-glow) / 0.55);
+  }
+  100% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+    border-color: var(--border);
+    box-shadow: none;
+  }
+}
+
+@keyframes chromeBootIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scaleX(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-stage { display: none !important; }
+  body.app-booting .panel,
+  body.app-booting .chrome-top { animation: none !important; }
+}
+
 /* Single-row pinned daily Fences + 3 categorized pop-over menus */
 .chrome-modules {
   position: relative;

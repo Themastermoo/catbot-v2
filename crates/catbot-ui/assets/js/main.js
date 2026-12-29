@@ -52,6 +52,17 @@ const $ = (id) => document.getElementById(id);
 
 startTheme();
 startTooltips();
+
+// Play the GPU-accelerated Digital Borders opening sequence once on fresh app launch.
+if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+  document.body.classList.add("app-booting");
+  setTimeout(() => {
+    document.body.classList.remove("app-booting");
+    $("boot-stage")?.remove();
+  }, 760);
+} else {
+  $("boot-stage")?.remove();
+}
 registerPanels(enginesPanel, usagePanel, localModelsPanel, teamMapPanel, tasksPanel, handoffsPanel, burstsPanel, chiefPanel, schedulesPanel, laterPanel, triggersPanel,
   appsPanel, emailPanel, skillsPanel, secretsPanel, computersPanel, picturesPanel, comfyPanel, blenderPanel, expansionsPanel, pagesPanel, notesPanel,
   voicePanel, looksPanel, sandboxPanel, recoveryPanel, devicesPanel, auditPanel, v1Panel);
