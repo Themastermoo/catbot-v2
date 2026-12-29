@@ -116,17 +116,36 @@ fn load_desktop_config() -> Result<HostConfig, Box<dyn std::error::Error + Send 
     Ok(cfg)
 }
 
+const DEFAULT_REMOTE_LISTEN: &str = "127.0.0.1:8789";
+
 fn parse_optional_remote_listen()
 -> Result<Option<SocketAddr>, Box<dyn std::error::Error + Send + Sync>> {
     match std::env::var("CATBOT_V2_REMOTE_LISTEN") {
-        Ok(val) if !val.trim().is_empty() => {
-            let addr: SocketAddr = val.trim().parse()?;
+        Ok(val) => {
+            let trimmed = val.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed == "0"
+            {
+                return Ok(None);
+            }
+            let addr: SocketAddr = trimmed.parse()?;
             if !addr.ip().is_loopback() {
                 return Err(format!("refusing non-loopback CATBOT_V2_REMOTE_LISTEN {addr}").into());
             }
             Ok(Some(addr))
         }
-        _ => Ok(None),
+        Err(_) => {
+            // Auto-enable the paired-device Remote Door on 127.0.0.1:8789 (matching Tailscale Funnel)
+            // whenever :8789 is free so the Android companion app connects out of the box.
+            let default_addr: SocketAddr = DEFAULT_REMOTE_LISTEN.parse()?;
+            if TcpListener::bind(default_addr).is_ok() {
+                Ok(Some(default_addr))
+            } else {
+                Ok(None)
+            }
+        }
     }
 }
 
