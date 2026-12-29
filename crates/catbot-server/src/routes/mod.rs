@@ -47,6 +47,7 @@ pub fn remote() -> Router<Arc<AssembledHost>> {
         .merge(engines::remote())
         .merge(expansions::remote())
         .merge(notes::remote())
+        .merge(ops::remote())
         .merge(pdfs::remote())
         .merge(team::remote())
         .merge(teams::remote())

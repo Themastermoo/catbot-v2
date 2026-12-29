@@ -46,6 +46,7 @@ project-port = { workspace = true }
 remote-door = { workspace = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 skills-runner = { workspace = true }
