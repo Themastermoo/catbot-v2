@@ -9,7 +9,7 @@ use asset_bus::AssetKind;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use pdf_craft::{
@@ -37,9 +37,22 @@ fn shared_routes() -> Router<Arc<AssembledHost>> {
         .route("/rpc/v1/pdfs", get(list_pdfs))
         .route("/rpc/v1/pdfs/create", post(create_pdf))
         .route("/rpc/v1/pdfs/import", post(import_pdf))
+        .route("/rpc/v1/pdfs/{id}", delete(delete_pdf))
         .route("/rpc/v1/pdfs/{id}/info", get(pdf_info))
         .route("/rpc/v1/pdfs/{id}/page/{page}", get(pdf_page_png))
         .route("/rpc/v1/pdfs/{id}/text", get(pdf_text))
+}
+
+async fn delete_pdf(
+    Path(id): Path<Uuid>,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rec = host
+        .connector_host
+        .delete_asset(id)
+        .map_err(|e| err_json(StatusCode::NOT_FOUND, e.to_string()))?;
+    host.publish("assets.changed", "pdf-craft", json!({ "deleted": id, "filename": rec.filename }));
+    Ok(Json(json!({ "ok": true, "deleted": id, "filename": rec.filename })))
 }
 
 async fn list_pdfs(State(host): State<Arc<AssembledHost>>) -> Json<Value> {

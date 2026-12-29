@@ -2,8 +2,8 @@
 // and Markdown / File -> PDF Creator powered by bricks/pdf-craft.
 import { h, fill, options } from "./dom.js";
 import { state, watch, load } from "./store.js";
-import { get, post, assetUrl, pdfPageUrl, hasDeviceKey, id } from "./api.js";
-import { attempt, toast } from "./dialogs.js";
+import { get, post, del, assetUrl, pdfPageUrl, hasDeviceKey, id } from "./api.js";
+import { attempt, toast, openMenu, confirmDialog } from "./dialogs.js";
 import { bytes } from "./words.js";
 
 export const isPdfAsset = (a) => {
@@ -69,6 +69,46 @@ async function loadTextForSelected() {
       redraw();
     }
   }
+}
+
+async function deletePdfAsset(asset) {
+  const ok = await confirmDialog(
+    `Delete ${asset.filename}?`,
+    "This removes the PDF from Catbot's PDFs library and deletes the stored file.",
+    "Delete PDF",
+    true,
+  );
+  if (!ok) return;
+  const done = await attempt(() => del(`/rpc/v1/pdfs/${id(asset.asset_id)}`), {
+    failed: "Could not delete PDF",
+    done: `Deleted ${asset.filename}.`,
+  });
+  if (done) {
+    if (selectedId === asset.asset_id) {
+      selectedId = null;
+      selectedInfo = null;
+      textCache = null;
+    }
+    await load("pdfs", "assets");
+    redraw();
+  }
+}
+
+function openPdfMenu(anchor, asset) {
+  const items = [
+    { label: "📄 View in PDFs box", run: () => selectPdf(asset.asset_id) },
+  ];
+  if (!hasDeviceKey()) {
+    items.push({
+      label: "↗ Open in default viewer",
+      run: () => attempt(() => post(`/rpc/v1/pdfs/${id(asset.asset_id)}/open`), { failed: "Could not open PDF viewer" }),
+    });
+  }
+  items.push(
+    null,
+    { label: "🗑 Delete PDF…", danger: true, run: () => deletePdfAsset(asset) },
+  );
+  openMenu(anchor, items);
 }
 
 export function openPdfInFence(assetId) {
@@ -300,7 +340,9 @@ export const pdfsWidget = {
           h("button", {
             type: "button",
             class: `pdf-item ${a.asset_id === selectedId ? "active" : ""}`,
+            data: { tip: "Click to preview · right-click to open or delete" },
             onclick: () => selectPdf(a.asset_id),
+            oncontextmenu: (e) => { e.preventDefault(); openPdfMenu(e.currentTarget, a); },
           },
             h("span", { class: "pdf-item-icon", "aria-hidden": "true" }, "📄"),
             h("span", { class: "pdf-item-meta" },

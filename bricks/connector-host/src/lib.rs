@@ -356,6 +356,26 @@ impl ConnectorHost {
         Ok((rec, bytes))
     }
 
+    /// Removes an asset record from the catalog and deletes its stored blob directory from disk.
+    pub fn delete_asset(&self, asset_id: Uuid) -> Result<AssetRecord, ConnectorError> {
+        let rec = self.get(asset_id)?;
+        {
+            let guard = self.ledger.lock().unwrap();
+            guard
+                .connection()
+                .execute(
+                    "DELETE FROM asset_catalog WHERE asset_id = ?1",
+                    params![asset_id.to_string()],
+                )
+                .map_err(|e| ConnectorError::Db(e.to_string()))?;
+        }
+        let dir = self.assets_dir.join(asset_id.to_string());
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        Ok(rec)
+    }
+
     pub fn list_assets(&self, limit: usize) -> Vec<AssetRecord> {
         let guard = self.ledger.lock().unwrap();
         let mut out = Vec::new();
