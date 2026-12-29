@@ -9,6 +9,7 @@ val catbotVersionCode: Int = providers.environmentVariable("CATBOT_V2_ANDROID_CO
 android {
     namespace = "com.catbot.v2"
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "com.catbot.v2"

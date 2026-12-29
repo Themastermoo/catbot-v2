@@ -21,10 +21,14 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -74,6 +78,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#090d14"))
         }
         setContentView(root)
+        applySystemBarsAndInsets()
 
         val savedUrl = prefs().getString(KEY_URL, "")?.trim().orEmpty()
         if (savedUrl.isEmpty()) {
@@ -85,6 +90,22 @@ class MainActivity : Activity() {
     }
 
     private fun prefs() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun applySystemBarsAndInsets() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                WindowInsets.CONSUMED
+            }
+            root.requestApplyInsets()
+        }
+    }
 
     private fun ensureNotificationChannel() {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
@@ -277,7 +298,25 @@ class MainActivity : Activity() {
                     startActivity(Intent(Intent.ACTION_VIEW, request.url))
                     return true
                 }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError
+                ) {
+                    if (request.isForMainFrame) {
+                        val desc = error.description?.toString().orEmpty()
+                        showConnectScreen("Could not reach $baseUrl ($desc). Check Tailscale or LAN and try again.")
+                    }
+                }
             }
+
+            setDownloadListener(DownloadListener { url, _, _, _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                }
+            })
 
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
@@ -327,7 +366,16 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_FILE) {
-            val res = if (resultCode == RESULT_OK && data?.data != null) arrayOf(data.data!!) else null
+            val res: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
+                val clip = data.clipData
+                when {
+                    clip != null && clip.itemCount > 0 -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                    data.data != null -> arrayOf(data.data!!)
+                    else -> null
+                }
+            } else {
+                null
+            }
             fileCallback?.onReceiveValue(res)
             fileCallback = null
         }

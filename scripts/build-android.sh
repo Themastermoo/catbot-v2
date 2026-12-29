@@ -22,6 +22,15 @@ say() { printf '\033[1;36m%s\033[0m\n' "$*"; }
 stop() { printf '\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 [[ -d "$ANDROID_HOME" ]] || stop "Android SDK not found at $ANDROID_HOME."
+if ! command -v java >/dev/null 2>&1; then
+  for cand in "${JAVA_HOME:-}" "$HOME/.local/share/catbot-v2/jdk-17" /usr/lib/jvm/java-17-openjdk-amd64 /usr/lib/jvm/java-21-openjdk-amd64; do
+    if [[ -n "$cand" && -x "$cand/bin/java" ]]; then
+      export JAVA_HOME="$cand"
+      export PATH="$JAVA_HOME/bin:$PATH"
+      break
+    fi
+  done
+fi
 command -v java >/dev/null || stop "JDK 17+ (java/keytool) is not installed. Run: sudo apt install openjdk-17-jdk-headless"
 BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/*/ 2>/dev/null | sort -V | tail -1)"
 [[ -n "$BUILD_TOOLS" ]] || stop "No Android build-tools found under $ANDROID_HOME/build-tools."
