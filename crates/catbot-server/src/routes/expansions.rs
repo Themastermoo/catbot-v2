@@ -64,15 +64,29 @@ fn is_loopback_http(url: &str) -> bool {
 }
 
 fn resolve_expansion(host: &AssembledHost, id: &str) -> Option<(String, Option<String>, String)> {
-    if let Some(found) = host.expansion_hub.resolve(id) {
-        return Some((found.endpoint, found.auth_key, found.ui_path));
-    }
     if id == "studio" {
+        if let Some(entry) = host.expansion_hub.get("studio")
+            && !entry.enabled
+        {
+            return None;
+        }
         let base = host.studio_endpoint.lock().unwrap().clone();
         let key = host.studio_key.lock().unwrap().clone();
+        if let Some(found) = host.expansion_hub.resolve("studio") {
+            let resolved_key = found.auth_key.or(key);
+            let resolved_base = if resolved_key.is_some() && is_loopback_http(&base) {
+                base.trim_end_matches('/').to_string()
+            } else {
+                found.endpoint
+            };
+            return Some((resolved_base, resolved_key, found.ui_path));
+        }
         if is_loopback_http(&base) {
             return Some((base.trim_end_matches('/').to_string(), key, "desk".into()));
         }
+    }
+    if let Some(found) = host.expansion_hub.resolve(id) {
+        return Some((found.endpoint, found.auth_key, found.ui_path));
     }
     if id == "pitcrew" || id == "qwenchauffer" {
         // Respect explicit disable when pitcrew is registered in expansion_hub.
@@ -140,7 +154,15 @@ async fn list_modules(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     for item in managed_list {
         installed_ids.insert(item.id.clone());
         let resolved = host.expansion_hub.resolve(&item.id);
-        let online = probe_online(&item.endpoint, resolved.and_then(|r| r.auth_key).as_deref()).await;
+        let key_opt = resolved
+            .and_then(|r| r.auth_key)
+            .or_else(|| if item.id == "studio" { studio_key.clone() } else { None });
+        let endpoint = if item.id == "studio" && studio_key.is_some() && is_loopback_http(&studio_base) {
+            studio_base.clone()
+        } else {
+            item.endpoint.clone()
+        };
+        let online = probe_online(&endpoint, key_opt.as_deref()).await;
         let git_rev = if item.working_dir.trim().is_empty() {
             None
         } else {
