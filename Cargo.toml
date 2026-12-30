@@ -71,6 +71,7 @@ members = [
     "bricks/command-sandbox",
     "bricks/update-manager",
     "bricks/pdf-craft",
+    "bricks/firefox-pane",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -78,7 +79,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.3-alpha.0"
+version = "0.2.4-alpha.0"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -141,6 +142,7 @@ approval-port = { path = "bricks/approval-port" }
 approval-gate = { path = "bricks/approval-gate" }
 workspace-tools = { path = "bricks/workspace-tools" }
 pdf-craft = { path = "bricks/pdf-craft" }
+firefox-pane = { path = "bricks/firefox-pane" }
 tool-shelf = { path = "bricks/tool-shelf" }
 approval-desk = { path = "bricks/approval-desk" }
 context-fit = { path = "bricks/context-fit" }

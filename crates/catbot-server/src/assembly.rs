@@ -861,6 +861,7 @@ pub struct AssembledHost {
     pub expansion_hub: Arc<expansion_hub::SqliteExpansionHub>,
     pub command_sandbox: Arc<command_sandbox::SqliteCommandSandbox>,
     pub update_manager: Arc<update_manager::UpdateManager>,
+    pub firefox_pane: Arc<firefox_pane::FirefoxPane>,
     pub tools: ToolBricks,
     pub kde_target: Arc<KdeWaylandLiveTarget>,
     pub drive_frame_buffer: Mutex<DriveFrameBuffer>,
@@ -1492,6 +1493,50 @@ impl AssembledHost {
                 keep_pdf,
             )));
         }
+        let firefox_pane = {
+            let ff_bus = bus.clone();
+            let notify: firefox_pane::NotifyChange = Arc::new(move |topic, payload| {
+                ff_bus.publish(FoundationEvent {
+                    topic: topic.into(),
+                    source_brick: "firefox-pane".into(),
+                    payload,
+                });
+            });
+            Arc::new(firefox_pane::FirefoxPane::new(
+                config.home_dir.join("firefox"),
+                Some(notify),
+            ))
+        };
+        {
+            let ff_assets = connector_host.clone();
+            let ff_bus = bus.clone();
+            let keep_shot: firefox_pane::KeepScreenshot = Arc::new(move |filename, bytes| {
+                let rec = ff_assets
+                    .store_asset_bytes(
+                        "firefox-pane".into(),
+                        asset_bus::AssetKind::Image,
+                        filename.into(),
+                        "image/png".into(),
+                        &bytes,
+                        None,
+                    )
+                    .map_err(|e| format!("couldn't store Firefox screenshot: {e}"))?;
+                ff_bus.publish(FoundationEvent {
+                    topic: "assets.changed".into(),
+                    source_brick: "firefox-pane".into(),
+                    payload: serde_json::json!({
+                        "asset_id": rec.asset_id,
+                        "filename": rec.filename,
+                        "mime_type": "image/png"
+                    }),
+                });
+                Ok(rec.asset_id)
+            });
+            tool_shelf.add(Arc::new(firefox_pane::tools::FirefoxTools::new(
+                Arc::clone(&firefox_pane),
+                Some(keep_shot),
+            )));
+        }
         tool_shelf.add(Arc::new(memory_index::MemoryToolProvider::new(memory_index.clone(), bot_access.clone())));
         tool_shelf.add(Arc::new(OsTools { bridge: os_bridge.clone(), asks: asks.clone(), own_door }));
         tool_shelf.add(Arc::new(WorkTools { access: bot_access.clone() }));
@@ -1515,7 +1560,7 @@ impl AssembledHost {
             RunnerLinks {
                 engine: Arc::new(EngineLink::new(engine_hub.clone(), config.home_dir.clone(), expansion_hub.clone())),
                 tools: tool_shelf.clone(),
-                tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools", "pdf-craft"])),
+                tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools", "pdf-craft", "firefox-pane"])),
                 asks: asks.clone(),
                 host: chat_link.clone(),
             },
@@ -1613,6 +1658,11 @@ impl AssembledHost {
         foundation.registry.register(Arc::new(PlainBrick {
             id: "update-manager",
             provides: &[update_manager::CONTRACT],
+            requires: &[],
+        }))?;
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "firefox-pane",
+            provides: &[firefox_pane::CONTRACT],
             requires: &[],
         }))?;
         if codex_starter.is_some() {
@@ -1741,6 +1791,7 @@ impl AssembledHost {
             expansion_hub,
             command_sandbox,
             update_manager,
+            firefox_pane,
             tools,
             kde_target,
             drive_frame_buffer,
@@ -2200,6 +2251,12 @@ impl AssembledHost {
     }
 
     pub fn shutdown(&self) -> Result<(), FoundationError> {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let ff = Arc::clone(&self.firefox_pane);
+            rt.spawn(async move {
+                ff.stop().await;
+            });
+        }
         self.team.shut_down();
         self.foundation.lock().unwrap().shutdown()
     }

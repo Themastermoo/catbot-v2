@@ -59,6 +59,7 @@ voice-engine = { workspace = true }
 voice-port = { workspace = true }
 workspace-tools = { workspace = true }
 pdf-craft = { workspace = true }
+firefox-pane = { workspace = true }
 
 # Teamwork and automation
 burst = { workspace = true }

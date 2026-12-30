@@ -16,6 +16,7 @@ import { gpusWidget } from "./gpus.js";
 import { inboxWidget, waiting } from "./inbox.js";
 import { stageWidget, generationsWidget, appsWidget, auditWidget, stageLog, openPage, runStudio, halt } from "./stage.js";
 import { pdfsWidget, openPdfInFence } from "./pdfs.js";
+import { firefoxWidget } from "./firefox.js";
 import { startDock, skydiveWidget, modelsWidget, remoteWidget } from "./dock.js";
 import { modulesWidget } from "./modules.js";
 import { startStudioMode, switchMode, getActiveMode } from "./studio_mode.js";
@@ -82,7 +83,7 @@ const chatWidget = {
   },
 };
 
-for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, pdfsWidget, auditWidget, skydiveWidget, modelsWidget, modulesWidget, remoteWidget, teamWidget, autoWidget]) registerWidget(w);
+for (const w of [chiefWidget, botsWidget, projectsWidget, gpusWidget, inboxWidget, chatWidget, stageWidget, generationsWidget, appsWidget, pdfsWidget, firefoxWidget, auditWidget, skydiveWidget, modelsWidget, modulesWidget, remoteWidget, teamWidget, autoWidget]) registerWidget(w);
 startBoard($("workspace-grid"));
 startDock($("app-dockbar"));
 startStudioMode($("mode-switch"));
@@ -92,6 +93,7 @@ watch(["chatMode", "activeBot", "activeTeamId", "activeChannelId", "teams", "cha
 watch("projectEntries", () => refreshHead("projects"));
 watch("assets", () => { refreshHead("stage"); refreshHead("generations"); });
 watch("pdfs", () => refreshHead("pdfs"));
+watch("firefox", () => refreshHead("firefox"));
 watch("pages", () => refreshHead("apps"));
 watch("audit", () => refreshHead("audit"));
 watch("gpus", () => refreshHead("gpus"));
@@ -283,6 +285,11 @@ on("back", async () => {
 });
 on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.preview || ""}`));
 on("assets.changed", () => load("assets", "pdfs"));
+on("firefox.status", () => load("firefox"));
+on("firefox.changed", (ev) => {
+  load("firefox");
+  if (ev?.auto_open) show("firefox");
+});
 on("board.views.changed", () => load("savedViews"));
 on("expansions.changed", () => load("modules", "workspaces", "localModels"));
 

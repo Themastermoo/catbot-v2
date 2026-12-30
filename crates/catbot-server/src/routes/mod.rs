@@ -11,6 +11,7 @@ mod chat;
 mod desktop;
 mod engines;
 mod expansions;
+mod firefox;
 mod local_models;
 mod notes;
 mod ops;
@@ -30,6 +31,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
         .merge(desktop::home())
         .merge(engines::home())
         .merge(expansions::home())
+        .merge(firefox::home())
         .merge(local_models::home())
         .merge(notes::home())
         .merge(ops::home())
@@ -47,6 +49,7 @@ pub fn remote() -> Router<Arc<AssembledHost>> {
         .merge(desktop::remote())
         .merge(engines::remote())
         .merge(expansions::remote())
+        .merge(firefox::remote())
         .merge(notes::remote())
         .merge(ops::remote())
         .merge(pdfs::remote())

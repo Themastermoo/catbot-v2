@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val catbotVersionName: String = providers.environmentVariable("CATBOT_V2_VERSION").orElse("0.2.3-alpha.0").get()
+val catbotVersionName: String = providers.environmentVariable("CATBOT_V2_VERSION").orElse("0.2.4-alpha.0").get()
 val catbotVersionCode: Int = providers.environmentVariable("CATBOT_V2_ANDROID_CODE").orElse("5").get().toIntOrNull() ?: 5
 
 android {
