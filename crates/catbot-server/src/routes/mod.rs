@@ -44,6 +44,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
 pub fn remote() -> Router<Arc<AssembledHost>> {
     projects::router()
         .merge(chat::remote())
+        .merge(desktop::remote())
         .merge(engines::remote())
         .merge(expansions::remote())
         .merge(notes::remote())

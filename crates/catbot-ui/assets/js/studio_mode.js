@@ -315,8 +315,13 @@ export function switchMode(next) {
   }
 
   // Guard: hidden/uninstalled modules are completely inert and do nothing.
+  // If workspaces haven't finished their initial fetch yet (e.g. ?view= opening a Studio view
+  // in a new window), queue the requested mode so it opens as soon as workspaces arrive.
   const ws = findWorkspace(next);
-  if (!ws) return;
+  if (!ws) {
+    if (!(state.workspaces || []).length) pendingInitialMode = next;
+    return;
+  }
 
   const target = next === "studio" ? buildStudioShell() : buildModuleShell(ws);
   const { shell, doorWrap, contentWrap } = target;
@@ -355,6 +360,10 @@ export function switchMode(next) {
   }));
 }
 
+export const getActiveMode = () => activeMode;
+
+let pendingInitialMode = new URLSearchParams(location.search).get("mode") || "";
+
 export function startStudioMode(el) {
   switchEl = el;
   if (switchEl) {
@@ -372,6 +381,13 @@ export function startStudioMode(el) {
     activeContentWrap = null;
     syncButtons();
   });
-  watch(["workspaces", "studioHealth"], syncWorkspaceSlots);
+  watch(["workspaces", "studioHealth"], () => {
+    syncWorkspaceSlots();
+    if (pendingInitialMode && pendingInitialMode !== "catbot" && findWorkspace(pendingInitialMode)) {
+      const go = pendingInitialMode;
+      pendingInitialMode = "";
+      switchMode(go);
+    }
+  });
   syncWorkspaceSlots();
 }

@@ -126,6 +126,25 @@ mod platform {
                 }
                 .into(),
                 StandardItem {
+                    label: "New Catbot Window".into(),
+                    activate: Box::new(|this: &mut Self, _| {
+                        let _ = this.proxy.send_event(AppEvent::NewWindow { mode: None, view: None });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "New Studio Window".into(),
+                    activate: Box::new(|this: &mut Self, _| {
+                        let _ = this.proxy.send_event(AppEvent::NewWindow {
+                            mode: Some("studio".into()),
+                            view: None,
+                        });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
                     label: "Toggle Desktop Pets".into(),
                     activate: Box::new(|this: &mut Self, _| {
                         let _ = this.proxy.send_event(AppEvent::TogglePets);

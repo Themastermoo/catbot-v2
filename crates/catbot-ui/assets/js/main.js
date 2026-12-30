@@ -4,11 +4,11 @@ import { startTheme } from "./theme.js";
 import { startTooltips } from "./tooltips.js";
 import { state, set, watch, load, loadAll } from "./store.js";
 import { connect, on } from "./events.js";
-import { get, whenSignedOut } from "./api.js";
+import { get, post, del, id as encId, whenSignedOut } from "./api.js";
 import { fill } from "./dom.js";
-import { dialogOpen, toast, closeMenu, openMenu } from "./dialogs.js";
+import { dialogOpen, toast, closeMenu, openMenu, promptDialog, confirmDialog, attempt } from "./dialogs.js";
 import { startMascots } from "./mascot_life.js";
-import { registerWidget, startBoard, refreshHead, show, presets } from "./board.js";
+import { registerWidget, startBoard, refreshHead, show, presets, getBoardSnapshot, applyBoardSnapshot } from "./board.js";
 import { botsWidget } from "./bots.js";
 import { chiefWidget } from "./chief.js";
 import { projectsWidget, openNewProject } from "./projects.js";
@@ -18,7 +18,7 @@ import { stageWidget, generationsWidget, appsWidget, auditWidget, stageLog, open
 import { pdfsWidget, openPdfInFence } from "./pdfs.js";
 import { startDock, skydiveWidget, modelsWidget, remoteWidget } from "./dock.js";
 import { modulesWidget } from "./modules.js";
-import { startStudioMode } from "./studio_mode.js";
+import { startStudioMode, switchMode, getActiveMode } from "./studio_mode.js";
 import { startMobile } from "./mobile.js";
 import { startAsks } from "./asks.js";
 import { startTurns } from "./turns.js";
@@ -135,13 +135,87 @@ document.addEventListener("catbot:open-asset", (e) => openAsset(e.detail.assetId
 if ($("btn-open-engines")) $("btn-open-engines").onclick = () => openPanel("ais");
 $("btn-import-v1").onclick = (e) => syncV1(e.currentTarget);
 $("btn-new-project").onclick = openNewProject;
-$("btn-layout-menu").onclick = (e) => openMenu(e.currentTarget, [
-  { label: "⚖ Equal columns", run: presets.equal },
-  { label: "💬 Wide Chat", run: presets.chat },
-  { label: "🎨 Wide Stage", run: presets.stage },
-  null,
-  { label: "↺ Reset board layout", run: presets.reset },
-]);
+
+function openNewWindow({ mode, view } = {}) {
+  if (window.__CATBOT_MULTI_WINDOW__ && window.ipc?.postMessage) {
+    if (view) window.ipc.postMessage(`win:new:view:${view}`);
+    else if (mode) window.ipc.postMessage(`win:new:mode:${mode}`);
+    else window.ipc.postMessage("win:new");
+    return;
+  }
+  const params = new URLSearchParams();
+  params.set("win", `w${Date.now().toString(36)}`);
+  if (mode) params.set("mode", mode);
+  if (view) params.set("view", view);
+  window.open(`${location.origin}/?${params.toString()}`, "_blank");
+}
+
+function applySavedView(v) {
+  if (!v) return;
+  if (v.board) applyBoardSnapshot(v.board);
+  if (v.mode && v.mode !== getActiveMode()) switchMode(v.mode);
+  toast(`Loaded view "${v.name}".`);
+}
+
+async function promptSaveView() {
+  const name = await promptDialog("Save Fence Configuration", "", {
+    label: "View name",
+    yes: "Save View",
+    placeholder: "e.g. Dual Coding, Studio + Chat, PDF Research",
+  });
+  if (!name) return;
+  const ok = await attempt(() => post("/rpc/v1/board/views", {
+    name,
+    mode: getActiveMode(),
+    board: getBoardSnapshot(),
+  }), { failed: "Could not save view", done: `Saved view "${name}".` });
+  if (ok) load("savedViews");
+}
+
+if ($("btn-save-view")) $("btn-save-view").onclick = promptSaveView;
+if ($("btn-new-window")) $("btn-new-window").onclick = () => openNewWindow();
+$("btn-layout-menu").onclick = (e) => {
+  const views = state.savedViews || [];
+  const items = [];
+  if (views.length) {
+    for (const v of views) {
+      const tag = v.mode && v.mode !== "catbot" ? ` [${v.mode}]` : "";
+      items.push({ label: `★ ${v.name}${tag}`, run: () => applySavedView(v) });
+    }
+    items.push(null);
+    for (const v of views.slice(0, 6)) {
+      items.push({ label: `❐ Open "${v.name}" in new window`, run: () => openNewWindow({ view: v.name }) });
+    }
+    items.push({
+      label: "🗑 Delete a saved view…",
+      danger: true,
+      run: async () => {
+        const pick = await promptDialog("Delete Saved View", views[0]?.name || "", {
+          label: `Exact name to delete (${views.map((v) => v.name).join(", ")})`,
+          yes: "Delete",
+        });
+        if (!pick) return;
+        if (await confirmDialog(`Delete saved view "${pick}"?`, "Removes this saved Fence configuration.", "Delete")) {
+          const r = await attempt(() => del(`/rpc/v1/board/views/${encId(pick)}`), { failed: "Could not delete view", done: `Deleted "${pick}".` });
+          if (r) load("savedViews");
+        }
+      },
+    });
+    items.push(null);
+  }
+  items.push(
+    { label: "💾 Save current Fences as view…", run: promptSaveView },
+    { label: "❐ New Catbot window", run: () => openNewWindow() },
+    { label: "🎨 New Studio window", run: () => openNewWindow({ mode: "studio" }) },
+    null,
+    { label: "⚖ Equal columns", run: presets.equal },
+    { label: "💬 Wide Chat", run: presets.chat },
+    { label: "🎨 Wide Stage", run: presets.stage },
+    null,
+    { label: "↺ Reset board layout", run: presets.reset },
+  );
+  openMenu(e.currentTarget, items);
+};
 
 // ---- Frameless desktop window controls (active only inside catbot-app Wry shell)
 if (window.__CATBOT_DESKTOP_FRAMELESS__ && window.ipc?.postMessage) {
@@ -178,9 +252,10 @@ window.addEventListener("keydown", (e) => {
   if (e.timeStamp - lastEsc < 450) halt("Double-Esc Kill Switch");
   lastEsc = e.timeStamp;
 }, true);
-// Alt+1 to Alt+7 goes to a box; Ctrl+, opens the settings.
+// Alt+1 to Alt+7 goes to a box; Ctrl+, opens Settings; Ctrl+Shift+N opens a new window.
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key === ",") { e.preventDefault(); return openPanel("ais"); }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); return openNewWindow(); }
   if (!e.altKey || e.ctrlKey || e.metaKey || dialogOpen()) return;
   const box = ["chief", "bots", "projects", "gpus", "inbox", "chat", "stage"][Number(e.key) - 1];
   if (!box) return;
@@ -208,7 +283,18 @@ on("back", async () => {
 });
 on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.preview || ""}`));
 on("assets.changed", () => load("assets", "pdfs"));
+on("board.views.changed", () => load("savedViews"));
 on("expansions.changed", () => load("modules", "workspaces", "localModels"));
+
+let pendingInitialView = new URLSearchParams(location.search).get("view") || "";
+watch("savedViews", () => {
+  if (!pendingInitialView) return;
+  const hit = (state.savedViews || []).find((v) => v.name.toLowerCase() === pendingInitialView.toLowerCase());
+  if (hit) {
+    pendingInitialView = "";
+    applySavedView(hit);
+  }
+});
 
 startAsks();
 whenSignedOut(askPairing);

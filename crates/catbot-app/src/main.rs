@@ -13,6 +13,7 @@ mod notify;
 mod single;
 mod tray;
 
+use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -26,8 +27,8 @@ use catbot_server::AssembledHost;
 use catbot_server::desktop_prefs::DesktopPrefs;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::{Icon, ResizeDirection, WindowBuilder};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{Icon, ResizeDirection, WindowBuilder, WindowId};
 use uuid::Uuid;
 use wry::{NewWindowResponse, WebViewBuilder};
 
@@ -43,13 +44,142 @@ pub enum AppEvent {
     OpenChat { bot_id: String, thread_id: Option<String> },
     TogglePets,
     WaitingChanged(usize),
-    WindowDrag,
-    WindowResize(ResizeDirection),
-    WindowMinimize,
-    WindowToggleMaximize,
-    WindowClose,
-    PasteClipboardImage,
+    NewWindow { mode: Option<String>, view: Option<String> },
+    WindowDrag(WindowId),
+    WindowResize(WindowId, ResizeDirection),
+    WindowMinimize(WindowId),
+    WindowToggleMaximize(WindowId),
+    WindowClose(WindowId),
+    PasteClipboardImage(WindowId),
     Quit,
+}
+
+struct ManagedWindow {
+    window: tao::window::Window,
+    webview: wry::WebView,
+}
+
+fn build_window_url(base_url: &str, win_key: &str, mode: Option<&str>, view: Option<&str>) -> String {
+    let mut url = format!("{base_url}/?win={}", encode_query_part(win_key));
+    if let Some(m) = mode.filter(|s| !s.trim().is_empty()) {
+        url.push_str("&mode=");
+        url.push_str(&encode_query_part(m.trim()));
+    }
+    if let Some(v) = view.filter(|s| !s.trim().is_empty()) {
+        url.push_str("&view=");
+        url.push_str(&encode_query_part(v.trim()));
+    }
+    url
+}
+
+fn encode_query_part(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn spawn_app_window(
+    elwt: &EventLoopWindowTarget<AppEvent>,
+    proxy: &EventLoopProxy<AppEvent>,
+    url: &str,
+    title: &str,
+    visible: bool,
+    enable_devtools: bool,
+) -> Result<(WindowId, ManagedWindow), Box<dyn std::error::Error + Send + Sync>> {
+    let mut window_builder = WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1440.0, 920.0))
+        .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+        .with_decorations(false)
+        .with_background_color(BG_DARK)
+        .with_visible(visible);
+
+    if let Ok(icon) = Icon::from_rgba(ICON_RGBA_64.to_vec(), 64, 64) {
+        window_builder = window_builder.with_window_icon(Some(icon));
+    }
+
+    let window = window_builder.build(elwt)?;
+    let wid = window.id();
+    let ipc_proxy = proxy.clone();
+    let builder = WebViewBuilder::new()
+        .with_url(url)
+        .with_background_color(BG_DARK)
+        .with_devtools(enable_devtools)
+        .with_initialization_script(
+            "window.__CATBOT_DESKTOP_FRAMELESS__ = true; window.__CATBOT_MULTI_WINDOW__ = true;",
+        )
+        .with_ipc_handler(move |req| {
+            let msg = req.body().as_str();
+            let ev = if msg == "win:drag" {
+                Some(AppEvent::WindowDrag(wid))
+            } else if msg == "win:minimize" {
+                Some(AppEvent::WindowMinimize(wid))
+            } else if msg == "win:maximize" {
+                Some(AppEvent::WindowToggleMaximize(wid))
+            } else if msg == "win:close" {
+                Some(AppEvent::WindowClose(wid))
+            } else if msg == "win:paste-image" {
+                Some(AppEvent::PasteClipboardImage(wid))
+            } else if msg == "win:new" {
+                Some(AppEvent::NewWindow { mode: None, view: None })
+            } else if let Some(m) = msg.strip_prefix("win:new:mode:") {
+                Some(AppEvent::NewWindow { mode: Some(m.to_string()), view: None })
+            } else if let Some(v) = msg.strip_prefix("win:new:view:") {
+                Some(AppEvent::NewWindow { mode: None, view: Some(v.to_string()) })
+            } else {
+                match msg {
+                    "win:resize:n" => Some(AppEvent::WindowResize(wid, ResizeDirection::North)),
+                    "win:resize:s" => Some(AppEvent::WindowResize(wid, ResizeDirection::South)),
+                    "win:resize:e" => Some(AppEvent::WindowResize(wid, ResizeDirection::East)),
+                    "win:resize:w" => Some(AppEvent::WindowResize(wid, ResizeDirection::West)),
+                    "win:resize:ne" => Some(AppEvent::WindowResize(wid, ResizeDirection::NorthEast)),
+                    "win:resize:nw" => Some(AppEvent::WindowResize(wid, ResizeDirection::NorthWest)),
+                    "win:resize:se" => Some(AppEvent::WindowResize(wid, ResizeDirection::SouthEast)),
+                    "win:resize:sw" => Some(AppEvent::WindowResize(wid, ResizeDirection::SouthWest)),
+                    _ => None,
+                }
+            };
+            if let Some(ev) = ev {
+                let _ = ipc_proxy.send_event(ev);
+            }
+        })
+        .with_new_window_req_handler(|url, _features| {
+            open_external_url(&url);
+            NewWindowResponse::Deny
+        });
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or("missing GTK default vbox for Catbot V2 webview")?;
+        builder.build_gtk(vbox)?
+    };
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )))]
+    let webview = builder.build(&window)?;
+
+    Ok((wid, ManagedWindow { window, webview }))
 }
 
 struct EmbeddedServerGuard {
@@ -419,87 +549,28 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let visible_at_start = !(start_hidden && tray_guard.is_some());
     focused.store(visible_at_start, Ordering::Relaxed);
 
-    let mut window_builder = WindowBuilder::new()
-        .with_title(APP_TITLE)
-        .with_inner_size(LogicalSize::new(1440.0, 920.0))
-        .with_min_inner_size(LogicalSize::new(960.0, 640.0))
-        .with_decorations(false)
-        .with_background_color(BG_DARK)
-        .with_visible(visible_at_start);
-
-    if let Ok(icon) = Icon::from_rgba(ICON_RGBA_64.to_vec(), 64, 64) {
-        window_builder = window_builder.with_window_icon(Some(icon));
-    }
-
-    let mut window = Some(window_builder.build(&event_loop)?);
-
     let enable_devtools = cfg!(debug_assertions)
         || std::env::var("CATBOT_V2_DEVTOOLS")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
-    let ipc_proxy = proxy.clone();
-    let builder = WebViewBuilder::new()
-        .with_url(&target_url)
-        .with_background_color(BG_DARK)
-        .with_devtools(enable_devtools)
-        .with_initialization_script("window.__CATBOT_DESKTOP_FRAMELESS__ = true;")
-        .with_ipc_handler(move |req| {
-            let msg = req.body().as_str();
-            let ev = match msg {
-                "win:drag" => Some(AppEvent::WindowDrag),
-                "win:minimize" => Some(AppEvent::WindowMinimize),
-                "win:maximize" => Some(AppEvent::WindowToggleMaximize),
-                "win:close" => Some(AppEvent::WindowClose),
-                "win:paste-image" => Some(AppEvent::PasteClipboardImage),
-                "win:resize:n" => Some(AppEvent::WindowResize(ResizeDirection::North)),
-                "win:resize:s" => Some(AppEvent::WindowResize(ResizeDirection::South)),
-                "win:resize:e" => Some(AppEvent::WindowResize(ResizeDirection::East)),
-                "win:resize:w" => Some(AppEvent::WindowResize(ResizeDirection::West)),
-                "win:resize:ne" => Some(AppEvent::WindowResize(ResizeDirection::NorthEast)),
-                "win:resize:nw" => Some(AppEvent::WindowResize(ResizeDirection::NorthWest)),
-                "win:resize:se" => Some(AppEvent::WindowResize(ResizeDirection::SouthEast)),
-                "win:resize:sw" => Some(AppEvent::WindowResize(ResizeDirection::SouthWest)),
-                _ => None,
-            };
-            if let Some(ev) = ev {
-                let _ = ipc_proxy.send_event(ev);
-            }
-        })
-        .with_new_window_req_handler(|url, _features| {
-            open_external_url(&url);
-            NewWindowResponse::Deny
-        });
-
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
-    let mut webview = Some({
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        let vbox = window
-            .as_ref()
-            .and_then(|w| w.default_vbox())
-            .ok_or("missing GTK default vbox for Catbot V2 webview")?;
-        builder.build_gtk(vbox)?
-    });
-
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
-    let mut webview = Some(builder.build(window.as_ref().unwrap())?);
+    let primary_url = build_window_url(&target_url, "main", None, None);
+    let (primary_id, primary_win) = spawn_app_window(
+        &event_loop,
+        &proxy,
+        &primary_url,
+        APP_TITLE,
+        visible_at_start,
+        enable_devtools,
+    )?;
+    let mut windows: HashMap<WindowId, ManagedWindow> = HashMap::new();
+    windows.insert(primary_id, primary_win);
+    let mut primary_window_id = Some(primary_id);
+    let mut next_win_num: u32 = 2;
 
     let mut hinted_tray_once = false;
     let mut pet_window: Option<tao::window::Window> = None;
     let mut pet_webview: Option<wry::WebView> = None;
-    let main_window_id = window.as_ref().map(|w| w.id());
+    let loop_proxy = proxy.clone();
 
     event_loop.run(move |event, elwt, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -552,8 +623,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let shutdown = |tray_guard: &mut Option<tray::TrayGuard>,
                         pet_webview: &mut Option<wry::WebView>,
                         pet_window: &mut Option<tao::window::Window>,
-                        webview: &mut Option<wry::WebView>,
-                        window: &mut Option<tao::window::Window>,
+                        windows: &mut HashMap<WindowId, ManagedWindow>,
                         studio_guard: &mut Option<StudioProcessGuard>,
                         pitcrew_guard: &mut Option<StudioProcessGuard>,
                         server_guard: &mut Option<EmbeddedServerGuard>,
@@ -564,15 +634,62 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             drop(tray_guard.take());
             drop(pet_webview.take());
             drop(pet_window.take());
-            if let Some(w) = window.as_ref() {
-                w.set_visible(false);
+            for mw in windows.values() {
+                mw.window.set_visible(false);
             }
-            drop(webview.take());
-            drop(window.take());
+            windows.clear();
             drop(studio_guard.take());
             drop(pitcrew_guard.take());
             drop(server_guard.take());
             *control_flow = ControlFlow::Exit;
+        };
+
+        let mut close_one = |wid: WindowId,
+                             elwt: &EventLoopWindowTarget<AppEvent>,
+                             tray_guard: &mut Option<tray::TrayGuard>,
+                             pet_webview: &mut Option<wry::WebView>,
+                             pet_window: &mut Option<tao::window::Window>,
+                             windows: &mut HashMap<WindowId, ManagedWindow>,
+                             primary_window_id: &mut Option<WindowId>,
+                             studio_guard: &mut Option<StudioProcessGuard>,
+                             pitcrew_guard: &mut Option<StudioProcessGuard>,
+                             server_guard: &mut Option<EmbeddedServerGuard>,
+                             control_flow: &mut ControlFlow| {
+            if windows.len() > 1 {
+                windows.remove(&wid);
+                if *primary_window_id == Some(wid) {
+                    *primary_window_id = windows.keys().next().copied();
+                }
+                return;
+            }
+            let keep_in_tray = tray_guard.is_some() && DesktopPrefs::load(&home_dir).keep_in_tray;
+            if keep_in_tray {
+                if let Some(mw) = windows.get(&wid) {
+                    mw.window.set_visible(false);
+                }
+                focused.store(false, Ordering::Relaxed);
+                if let Some(sg) = server_guard.as_ref()
+                    && sg.host.desktop_pets.prefs().show_when_closed
+                    && !sg.host.desktop_pets.list().is_empty()
+                {
+                    open_pet_stage(elwt, pet_window, pet_webview, &target_url);
+                }
+                if !hinted_tray_once {
+                    hinted_tray_once = true;
+                    notify::show_tray_hint();
+                }
+            } else {
+                shutdown(
+                    tray_guard,
+                    pet_webview,
+                    pet_window,
+                    windows,
+                    studio_guard,
+                    pitcrew_guard,
+                    server_guard,
+                    control_flow,
+                );
+            }
         };
 
         match event {
@@ -580,8 +697,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 window_id,
                 event: WindowEvent::Focused(is_focused),
                 ..
-            } if Some(window_id) == main_window_id => {
-                focused.store(is_focused, Ordering::Relaxed);
+            } if windows.contains_key(&window_id) => {
+                if is_focused {
+                    primary_window_id = Some(window_id);
+                    focused.store(true, Ordering::Relaxed);
+                } else {
+                    focused.store(windows.values().any(|mw| mw.window.is_focused()), Ordering::Relaxed);
+                }
             }
             Event::WindowEvent {
                 window_id,
@@ -593,39 +715,43 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     drop(pet_window.take());
                     return;
                 }
-                let keep_in_tray = tray_guard.is_some() && DesktopPrefs::load(&home_dir).keep_in_tray;
-                if keep_in_tray {
-                    if let Some(ref w) = window {
-                        w.set_visible(false);
-                    }
-                    focused.store(false, Ordering::Relaxed);
-                    if let Some(ref sg) = server_guard
-                        && sg.host.desktop_pets.prefs().show_when_closed
-                        && !sg.host.desktop_pets.list().is_empty()
-                    {
-                        open_pet_stage(elwt, &mut pet_window, &mut pet_webview, &target_url);
-                    }
-                    if !hinted_tray_once {
-                        hinted_tray_once = true;
-                        notify::show_tray_hint();
-                    }
-                } else {
-                    shutdown(
-                        &mut tray_guard,
-                        &mut pet_webview,
-                        &mut pet_window,
-                        &mut webview,
-                        &mut window,
-                        &mut studio_guard,
-                        &mut pitcrew_guard,
-                        &mut server_guard,
-                        control_flow,
-                    );
-                }
+                close_one(
+                    window_id,
+                    elwt,
+                    &mut tray_guard,
+                    &mut pet_webview,
+                    &mut pet_window,
+                    &mut windows,
+                    &mut primary_window_id,
+                    &mut studio_guard,
+                    &mut pitcrew_guard,
+                    &mut server_guard,
+                    control_flow,
+                );
             }
             Event::UserEvent(AppEvent::ShowWindow) => {
-                if let Some(ref w) = window {
-                    bring_window_forward(w, &focused);
+                for mw in windows.values() {
+                    bring_window_forward(&mw.window, &focused);
+                }
+            }
+            Event::UserEvent(AppEvent::NewWindow { mode, view }) => {
+                let win_key = format!("w{next_win_num}");
+                next_win_num += 1;
+                let url = build_window_url(&target_url, &win_key, mode.as_deref(), view.as_deref());
+                let title = match (&mode, &view) {
+                    (_, Some(v)) => format!("{APP_TITLE} — {v}"),
+                    (Some(m), None) if m.eq_ignore_ascii_case("studio") => format!("{APP_TITLE} — Studio"),
+                    (Some(m), None) => format!("{APP_TITLE} — {m}"),
+                    _ => format!("{APP_TITLE} ({win_key})"),
+                };
+                match spawn_app_window(elwt, &loop_proxy, &url, &title, true, enable_devtools) {
+                    Ok((wid, mw)) => {
+                        bring_window_forward(&mw.window, &focused);
+                        windows.insert(wid, mw);
+                    }
+                    Err(err) => {
+                        eprintln!("catbot-v2: failed to open new window: {err}");
+                    }
                 }
             }
             Event::UserEvent(AppEvent::TogglePets) => {
@@ -637,15 +763,16 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
             }
             Event::UserEvent(AppEvent::OpenChat { bot_id, thread_id }) => {
-                if let Some(ref w) = window {
-                    bring_window_forward(w, &focused);
-                }
-                if let Some(ref wv) = webview {
+                let target_id = primary_window_id.or_else(|| windows.keys().next().copied());
+                if let Some(wid) = target_id
+                    && let Some(mw) = windows.get(&wid)
+                {
+                    bring_window_forward(&mw.window, &focused);
                     let detail = serde_json::json!({ "bot_id": bot_id, "thread_id": thread_id });
                     let script = format!(
                         "document.dispatchEvent(new CustomEvent('catbot:open-bot', {{ detail: {detail} }}));"
                     );
-                    let _ = wv.evaluate_script(&script);
+                    let _ = mw.webview.evaluate_script(&script);
                 }
             }
             Event::UserEvent(AppEvent::WaitingChanged(count)) => {
@@ -653,28 +780,28 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     t.set_waiting(count);
                 }
             }
-            Event::UserEvent(AppEvent::WindowDrag) => {
-                if let Some(ref w) = window {
-                    let _ = w.drag_window();
+            Event::UserEvent(AppEvent::WindowDrag(wid)) => {
+                if let Some(mw) = windows.get(&wid) {
+                    let _ = mw.window.drag_window();
                 }
             }
-            Event::UserEvent(AppEvent::WindowResize(dir)) => {
-                if let Some(ref w) = window {
-                    let _ = w.drag_resize_window(dir);
+            Event::UserEvent(AppEvent::WindowResize(wid, dir)) => {
+                if let Some(mw) = windows.get(&wid) {
+                    let _ = mw.window.drag_resize_window(dir);
                 }
             }
-            Event::UserEvent(AppEvent::WindowMinimize) => {
-                if let Some(ref w) = window {
-                    w.set_minimized(true);
+            Event::UserEvent(AppEvent::WindowMinimize(wid)) => {
+                if let Some(mw) = windows.get(&wid) {
+                    mw.window.set_minimized(true);
                 }
             }
-            Event::UserEvent(AppEvent::WindowToggleMaximize) => {
-                if let Some(ref w) = window {
-                    w.set_maximized(!w.is_maximized());
+            Event::UserEvent(AppEvent::WindowToggleMaximize(wid)) => {
+                if let Some(mw) = windows.get(&wid) {
+                    mw.window.set_maximized(!mw.window.is_maximized());
                 }
             }
-            Event::UserEvent(AppEvent::PasteClipboardImage) => {
-                if let Some(ref wv) = webview
+            Event::UserEvent(AppEvent::PasteClipboardImage(wid)) => {
+                if let Some(mw) = windows.get(&wid)
                     && let Some(png_bytes) = read_clipboard_image_png()
                 {
                     use base64::Engine as _;
@@ -691,47 +818,30 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     let script = format!(
                         "document.dispatchEvent(new CustomEvent('catbot:clipboard-image', {{ detail: {detail} }}));"
                     );
-                    let _ = wv.evaluate_script(&script);
+                    let _ = mw.webview.evaluate_script(&script);
                 }
             }
-            Event::UserEvent(AppEvent::WindowClose) => {
-                let keep_in_tray = tray_guard.is_some() && DesktopPrefs::load(&home_dir).keep_in_tray;
-                if keep_in_tray {
-                    if let Some(ref w) = window {
-                        w.set_visible(false);
-                    }
-                    focused.store(false, Ordering::Relaxed);
-                    if let Some(ref sg) = server_guard
-                        && sg.host.desktop_pets.prefs().show_when_closed
-                        && !sg.host.desktop_pets.list().is_empty()
-                    {
-                        open_pet_stage(elwt, &mut pet_window, &mut pet_webview, &target_url);
-                    }
-                    if !hinted_tray_once {
-                        hinted_tray_once = true;
-                        notify::show_tray_hint();
-                    }
-                } else {
-                    shutdown(
-                        &mut tray_guard,
-                        &mut pet_webview,
-                        &mut pet_window,
-                        &mut webview,
-                        &mut window,
-                        &mut studio_guard,
-                        &mut pitcrew_guard,
-                        &mut server_guard,
-                        control_flow,
-                    );
-                }
+            Event::UserEvent(AppEvent::WindowClose(wid)) => {
+                close_one(
+                    wid,
+                    elwt,
+                    &mut tray_guard,
+                    &mut pet_webview,
+                    &mut pet_window,
+                    &mut windows,
+                    &mut primary_window_id,
+                    &mut studio_guard,
+                    &mut pitcrew_guard,
+                    &mut server_guard,
+                    control_flow,
+                );
             }
             Event::UserEvent(AppEvent::Quit) => {
                 shutdown(
                     &mut tray_guard,
                     &mut pet_webview,
                     &mut pet_window,
-                    &mut webview,
-                    &mut window,
+                    &mut windows,
                     &mut studio_guard,
                     &mut pitcrew_guard,
                     &mut server_guard,
@@ -745,8 +855,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 drop(tray_guard.take());
                 drop(pet_webview.take());
                 drop(pet_window.take());
-                drop(webview.take());
-                drop(window.take());
+                windows.clear();
                 drop(studio_guard.take());
                 drop(pitcrew_guard.take());
                 drop(server_guard.take());

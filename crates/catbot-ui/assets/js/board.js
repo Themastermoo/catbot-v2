@@ -6,7 +6,9 @@ import { get, put } from "./api.js";
 import * as model from "./board_model.js";
 import { bindDocking, bindColumnBar, bindRowBar } from "./docking.js";
 
-const SAVED = "catbot_v2_board_2d";
+const WIN_KEY = new URLSearchParams(location.search).get("win") || "main";
+const IS_PRIMARY_WIN = WIN_KEY === "main";
+const SAVED = IS_PRIMARY_WIN ? "catbot_v2_board_2d" : `catbot_v2_board_2d:${WIN_KEY}`;
 const PHONE = matchMedia("(max-width: 760px)");
 // Compact cards hug their natural height when sharing a column with a scrolling box (like Bots or Chat).
 const HUG_CONTENT = new Set(["chief", "gpus", "inbox", "skydive"]);
@@ -73,17 +75,30 @@ export function startBoard(el) {
   draw();
   for (const col of board.columns) for (const w of col.widgets) widgets.get(w.id)?.meta.onOpen?.();
   notify();
-  // The server's board wins over this device's copy, once, at the start.
-  get("/rpc/v1/board").then((r) => {
-    if (!r.board) return;
-    const prevOpen = new Set(board.columns.flatMap((c) => c.widgets.map((w) => w.id)));
-    board = model.normalizeBoard(r.board);
-    draw();
-    const nextOpen = new Set(board.columns.flatMap((c) => c.widgets.map((w) => w.id)));
-    for (const id of prevOpen) if (!nextOpen.has(id)) widgets.get(id)?.meta.onClose?.();
-    for (const id of nextOpen) if (!prevOpen.has(id)) widgets.get(id)?.meta.onOpen?.();
-    notify();
-  }).catch(() => {});
+  // Only the primary window syncs with the server's default board; secondary windows keep their
+  // own independent Fence layout (unless launched with a named ?view=).
+  if (IS_PRIMARY_WIN) {
+    get("/rpc/v1/board").then((r) => {
+      if (!r.board) return;
+      const prevOpen = new Set(board.columns.flatMap((c) => c.widgets.map((w) => w.id)));
+      board = model.normalizeBoard(r.board);
+      draw();
+      const nextOpen = new Set(board.columns.flatMap((c) => c.widgets.map((w) => w.id)));
+      for (const id of prevOpen) if (!nextOpen.has(id)) widgets.get(id)?.meta.onClose?.();
+      for (const id of nextOpen) if (!prevOpen.has(id)) widgets.get(id)?.meta.onOpen?.();
+      notify();
+    }).catch(() => {});
+  }
+}
+
+export function getBoardSnapshot() {
+  return JSON.parse(JSON.stringify(model.normalizeBoard(board)));
+}
+
+export function applyBoardSnapshot(nextBoard) {
+  if (!nextBoard) return;
+  homes.clear();
+  change(() => model.normalizeBoard(nextBoard));
 }
 
 export function change(fn, { animate = true, focusId = null } = {}) {
@@ -320,7 +335,7 @@ function toggle(id) {
 
 function save() {
   try { localStorage.setItem(SAVED, JSON.stringify(board)); } catch { /* full or off */ }
-  if (PHONE.matches) return; // A phone's one box at a time is not the desk's layout.
+  if (PHONE.matches || !IS_PRIMARY_WIN) return; // Phone or secondary windows keep independent layouts.
   clearTimeout(saving);
   saving = setTimeout(() => put("/rpc/v1/board", board).catch((e) => console.warn(`The layout was not saved: ${e.message}`)), 250);
 }
