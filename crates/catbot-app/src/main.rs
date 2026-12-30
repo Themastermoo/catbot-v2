@@ -1,3 +1,4 @@
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 //! Catbot V2 standalone native desktop application (`catbot-v2`).
 //!
 //! Double-clicking the desktop shortcut or app-menu entry launches:
@@ -91,6 +92,7 @@ fn spawn_app_window(
     title: &str,
     visible: bool,
     enable_devtools: bool,
+    #[cfg(target_os = "windows")] web_context: &mut wry::WebContext,
 ) -> Result<(WindowId, ManagedWindow), Box<dyn std::error::Error + Send + Sync>> {
     let mut window_builder = WindowBuilder::new()
         .with_title(title)
@@ -107,7 +109,11 @@ fn spawn_app_window(
     let window = window_builder.build(elwt)?;
     let wid = window.id();
     let ipc_proxy = proxy.clone();
-    let builder = WebViewBuilder::new()
+    #[cfg(target_os = "windows")]
+    let builder = WebViewBuilder::new_with_web_context(web_context);
+    #[cfg(not(target_os = "windows"))]
+    let builder = WebViewBuilder::new();
+    let builder = builder
         .with_url(url)
         .with_background_color(BG_DARK)
         .with_devtools(enable_devtools)
@@ -386,6 +392,16 @@ fn pick_studio_listen_addr() -> SocketAddr {
         .unwrap_or(preferred)
 }
 
+fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn maybe_spawn_studio(
     home_dir: &Path,
     catbot_url: &str,
@@ -411,16 +427,15 @@ fn maybe_spawn_studio(
     let studio_data = home_dir.join("studio-v2");
     let _ = std::fs::create_dir_all(&studio_data);
 
-    let child = Command::new(bin)
-        .env("CATBOT_EXPANSION_LISTEN", studio_addr.to_string())
+    let mut cmd = Command::new(bin);
+    cmd.env("CATBOT_EXPANSION_LISTEN", studio_addr.to_string())
         .env("CATBOT_EXPANSION_DATA", &studio_data)
         .env("CATBOT_EXPANSION_KEY", studio_key)
         .env("CATBOT_URL", catbot_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok();
+        .stderr(Stdio::null());
+    let child = hide_console_window(&mut cmd).spawn().ok();
 
     StudioProcessGuard { child }
 }
@@ -445,12 +460,11 @@ fn maybe_spawn_pitcrew() -> StudioProcessGuard {
     let Some(bin) = candidates.into_iter().find(|p| p.is_file()) else {
         return StudioProcessGuard { child: None };
     };
-    let child = Command::new(bin)
-        .stdin(Stdio::null())
+    let mut cmd = Command::new(bin);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok();
+        .stderr(Stdio::null());
+    let child = hide_console_window(&mut cmd).spawn().ok();
     StudioProcessGuard { child }
 }
 
@@ -468,7 +482,14 @@ fn open_external_url(url: &str) {
     #[cfg(target_os = "macos")]
     let _ = Command::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = hide_console_window(&mut cmd).spawn();
+    }
 }
 
 fn bring_window_forward(window: &tao::window::Window, focused: &AtomicBool) {
@@ -553,6 +574,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         || std::env::var("CATBOT_V2_DEVTOOLS")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
+    #[cfg(target_os = "windows")]
+    let mut web_context = {
+        let wv2_dir = home_dir.join("webview2");
+        let _ = std::fs::create_dir_all(&wv2_dir);
+        wry::WebContext::new(Some(wv2_dir))
+    };
+
     let primary_url = build_window_url(&target_url, "main", None, None);
     let (primary_id, primary_win) = spawn_app_window(
         &event_loop,
@@ -561,6 +589,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         APP_TITLE,
         visible_at_start,
         enable_devtools,
+        #[cfg(target_os = "windows")]
+        &mut web_context,
     )?;
     let mut windows: HashMap<WindowId, ManagedWindow> = HashMap::new();
     windows.insert(primary_id, primary_win);
@@ -744,7 +774,16 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     (Some(m), None) => format!("{APP_TITLE} — {m}"),
                     _ => format!("{APP_TITLE} ({win_key})"),
                 };
-                match spawn_app_window(elwt, &loop_proxy, &url, &title, true, enable_devtools) {
+                match spawn_app_window(
+                    elwt,
+                    &loop_proxy,
+                    &url,
+                    &title,
+                    true,
+                    enable_devtools,
+                    #[cfg(target_os = "windows")]
+                    &mut web_context,
+                ) {
                     Ok((wid, mw)) => {
                         bring_window_forward(&mw.window, &focused);
                         windows.insert(wid, mw);

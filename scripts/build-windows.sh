@@ -56,8 +56,12 @@ if [[ -n "$LOADER" ]]; then
   cp "$LOADER" "$OUT/app/"
 fi
 printf '{ "version": "%s", "platform": "windows-x86_64" }\n' "$VERSION" > "$OUT/app/version.json"
-cp scripts/windows/install.ps1 scripts/windows/Install.cmd "$OUT/"
-sed -i 's/\r*$/\r/' "$OUT/Install.cmd" "$OUT/install.ps1"
+if [[ -f "crates/catbot-app/assets/icon/catbot-v2.ico" ]]; then
+  cp "crates/catbot-app/assets/icon/catbot-v2.ico" "$OUT/app/catbot-v2.ico"
+fi
+cp scripts/windows/install.ps1 scripts/windows/Uninstall.ps1 scripts/windows/Install.cmd "$OUT/"
+cp scripts/windows/Install.cmd "$OUT/Install Catbot V2.cmd"
+sed -i 's/\r*$/\r/' "$OUT/Install.cmd" "$OUT/Install Catbot V2.cmd" "$OUT/install.ps1" "$OUT/Uninstall.ps1"
 
 (cd "$REPO/dist" && zip -qr catbot-v2-windows.zip catbot-v2-windows)
 GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
