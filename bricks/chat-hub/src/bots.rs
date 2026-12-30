@@ -97,40 +97,14 @@ impl SqliteChatHub {
         if count > 0 {
             return Ok(());
         }
-        let defaults = [
-            (
-                "codemonkey",
-                "Codemonkey",
-                "Systems & Rust Engineer",
-                "You are Codemonkey, your modular Rust and software engineering specialist. Give crisp, direct, actionable answers. Use tools when searching VaultCodex or inspecting assigned projects.",
-                "orange",
-                "robot-full",
-            ),
-            (
-                "palette",
-                "Palette",
-                "Art Director & Concept Lead",
-                "You are Palette, your graphic design and concept-art specialist. Craft vivid visual direction, lighting, composition, and ComfyUI workflow plans for Catbot Studio V2.",
-                "pink",
-                "robot-full",
-            ),
-            (
-                "gamewright",
-                "Gamewright",
-                "Game Systems & Interactive Builder",
-                "You are Gamewright, your game design and interactive prototype specialist. Design crisp playable loops, mechanics, and HTML5/Rust prototypes for the Artifact Stage.",
-                "purple",
-                "robot-full",
-            ),
-            (
-                "moxie",
-                "Moxie",
-                "Chief of Staff & Coordinator",
-                "You are Moxie, your Chief of Staff. Track projects, coordinate bot hand-offs, keep notes crisp, and delegate specialized tasks clearly.",
-                "teal",
-                "robot-head",
-            ),
-        ];
+        let defaults = [(
+            "moxie",
+            "Moxie",
+            "Chief of Staff & Coordinator",
+            "You are Moxie, your Chief of Staff. Track projects, coordinate bot hand-offs, keep notes crisp, and delegate specialized tasks clearly.",
+            "teal",
+            "robot-head",
+        )];
         for (id, name, title, instr, color, mark) in defaults {
             self.upsert_bot(BotProfile {
                 bot_id: id.into(),

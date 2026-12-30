@@ -1662,20 +1662,31 @@ impl AssembledHost {
             startup_log: codex_startup_log,
         });
 
-        // Ensure built-in Studio ProducerBot (`@studio-producer`) and its indexed ComfyUI guide
-        // exist on disk (only creates when absent; never overwrites user customizations).
+        // Seed Studio ProducerBot (`@studio-producer`) only when Catbot Studio V2 is installed
+        // on this machine so fresh Catbot V2 installs bundle only Moxie.
         if !in_memory {
-            let preferred_engine = chat_hub
-                .get_bot("palette")
-                .or_else(|_| chat_hub.get_bot("moxie"))
-                .map(|b| b.engine_id)
-                .unwrap_or_else(|_| "ollama".into());
-            crate::studio_producer::ensure_studio_producer(
-                &chat_hub,
-                &home_dir,
-                &projects_dir,
-                &preferred_engine,
-            );
+            let studio_installed = expansion_hub.get("studio").is_some()
+                || projects_dir
+                    .join("Catbot-StudioV2/target/release/studio-engine")
+                    .is_file()
+                || projects_dir
+                    .join("Catbot-StudioV2/target/release/studio-engine.exe")
+                    .is_file()
+                || projects_dir
+                    .join("Catbot-StudioV2/target/debug/studio-engine")
+                    .is_file();
+            if studio_installed {
+                let preferred_engine = chat_hub
+                    .get_bot("moxie")
+                    .map(|b| b.engine_id)
+                    .unwrap_or_else(|_| "ollama".into());
+                crate::studio_producer::ensure_studio_producer(
+                    &chat_hub,
+                    &home_dir,
+                    &projects_dir,
+                    &preferred_engine,
+                );
+            }
         }
 
         Ok(Arc::new(Self {

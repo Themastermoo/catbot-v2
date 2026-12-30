@@ -41,7 +41,7 @@ fn a_change_keeps_the_order_the_bots_and_the_id() {
     for name in ["One", "Two"] {
         hub.save_team(edit(name)).unwrap();
     }
-    hub.set_bot_team("palette", Some("two")).unwrap();
+    hub.set_bot_team("moxie", Some("two")).unwrap();
     hub.save_team(TeamEdit { team_id: "two".into(), instructions: "Be kind.".into(), ..edit("Second") }).unwrap();
     let two = team(&hub, "two");
     assert_eq!((two.name.as_str(), two.sort_order, two.members.len()), ("Second", 1, 1));

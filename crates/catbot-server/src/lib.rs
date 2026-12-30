@@ -522,7 +522,7 @@ struct OsExecuteBody {
 }
 
 fn default_os_bot() -> String {
-    "codemonkey".to_string()
+    "moxie".to_string()
 }
 
 async fn os_execute_action(
@@ -1889,7 +1889,7 @@ mod tests {
         let again = |text: &'static str| {
             let request = client.post(format!("{base}/rpc/v1/turns")).header(header::AUTHORIZATION, format!("Bearer {key}"));
             let request = request.header("x-catbot-operation-id", &op_id).header("origin", "https://pc.example.ts.net");
-            async move { request.json(&json!({ "bot_id": "codemonkey", "text": text, "engine_id": "ollama" })).send().await.unwrap().json::<Value>().await.unwrap() }
+            async move { request.json(&json!({ "bot_id": "moxie", "text": text, "engine_id": "ollama" })).send().await.unwrap().json::<Value>().await.unwrap() }
         };
         let first = again("hi").await;
         assert!(first["turn_id"].is_string(), "{first}");
@@ -2048,10 +2048,10 @@ mod tests {
         let cfg = HostConfig::isolated_for_test(tmp.path());
         let host = AssembledHost::boot(cfg, true, Some(vec![])).unwrap();
 
-        // Assign codemonkey as Chief of Staff
-        let set_res = host.set_chief_bot_id(Some("codemonkey".into())).unwrap();
-        assert_eq!(set_res.as_deref(), Some("codemonkey"));
-        assert_eq!(host.get_chief_bot_id().as_deref(), Some("codemonkey"));
+        // Assign moxie as Chief of Staff
+        let set_res = host.set_chief_bot_id(Some("moxie".into())).unwrap();
+        assert_eq!(set_res.as_deref(), Some("moxie"));
+        assert_eq!(host.get_chief_bot_id().as_deref(), Some("moxie"));
 
         // Reject unknown bot IDs cleanly
         assert!(host.set_chief_bot_id(Some("does-not-exist".into())).is_err());
