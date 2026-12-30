@@ -15,8 +15,10 @@ export const BUILT_IN_MODULE_SLOTS = [
   { id: "pitcrew", icon: "🏁", label: "PitCrew", title: "Catbot PitCrew" },
 ];
 
+const STUDIO_PRODUCER_ID = "studio-producer";
 let activeMode = "catbot"; // "catbot" | "<module-id>"
 let switching = false;
+let pendingProducerSelect = false;
 let switchEl = null;
 let subTab = "desk"; // "desk" | "blinds" (for Studio)
 let studioShell = null;
@@ -188,11 +190,30 @@ function drawSub() {
   if (!studioShell || !subBody) return;
   syncWorkspaceSlots();
   if (botPicker) {
-    const botList = state.bots.map((b) => [b.bot_id, `${b.name || b.bot_id} (@${b.bot_id})`]);
+    const sortedBots = [...state.bots].sort((a, b) => {
+      if (a.bot_id === STUDIO_PRODUCER_ID) return -1;
+      if (b.bot_id === STUDIO_PRODUCER_ID) return 1;
+      return 0;
+    });
+    const botList = sortedBots.map((b) => [
+      b.bot_id,
+      b.bot_id === STUDIO_PRODUCER_ID
+        ? `🎬 ${b.name || "Studio ProducerBot"} (@${b.bot_id})`
+        : `${b.name || b.bot_id} (@${b.bot_id})`,
+    ]);
     const sig = JSON.stringify([botList, state.activeBot]);
     if (botPicker.__sig !== sig) {
       botPicker.__sig = sig;
       fill(botPicker, options(botList, state.activeBot));
+    }
+  }
+  if (pendingProducerSelect && activeMode === "studio") {
+    const hasProducer = state.bots.some((b) => b.bot_id === STUDIO_PRODUCER_ID);
+    if (hasProducer) {
+      pendingProducerSelect = false;
+      if (state.activeBot !== STUDIO_PRODUCER_ID) {
+        document.dispatchEvent(new CustomEvent("catbot:open-bot", { detail: STUDIO_PRODUCER_ID }));
+      }
     }
   }
   for (const b of studioShell.querySelectorAll("[data-stab]")) {
@@ -331,7 +352,18 @@ export function switchMode(next) {
   activeDoorWrap = doorWrap;
   activeContentWrap = contentWrap;
   syncButtons();
-  if (next === "studio") drawSub();
+  if (next === "studio") {
+    // Default the left Bot Chat to Studio ProducerBot while keeping full freedom to switch bots.
+    if (state.bots.some((b) => b.bot_id === STUDIO_PRODUCER_ID)) {
+      pendingProducerSelect = false;
+      if (state.activeBot !== STUDIO_PRODUCER_ID) {
+        document.dispatchEvent(new CustomEvent("catbot:open-bot", { detail: STUDIO_PRODUCER_ID }));
+      }
+    } else {
+      pendingProducerSelect = true;
+    }
+    drawSub();
+  }
 
   doorWrap.classList.remove("doors-open", "doors-closing", "doors-parked");
   contentWrap.classList.remove("revealed");

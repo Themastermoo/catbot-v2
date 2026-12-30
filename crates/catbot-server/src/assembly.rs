@@ -1622,6 +1622,22 @@ impl AssembledHost {
             startup_log: codex_startup_log,
         });
 
+        // Ensure built-in Studio ProducerBot (`@studio-producer`) and its indexed ComfyUI guide
+        // exist on disk (only creates when absent; never overwrites user customizations).
+        if !in_memory {
+            let preferred_engine = chat_hub
+                .get_bot("palette")
+                .or_else(|_| chat_hub.get_bot("moxie"))
+                .map(|b| b.engine_id)
+                .unwrap_or_else(|_| "ollama".into());
+            crate::studio_producer::ensure_studio_producer(
+                &chat_hub,
+                &home_dir,
+                &projects_dir,
+                &preferred_engine,
+            );
+        }
+
         Ok(Arc::new(Self {
             foundation: Mutex::new(foundation),
             ledger,

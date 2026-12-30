@@ -12,6 +12,7 @@ pub mod home_door;
 pub mod local_prefs;
 pub mod mail_watch;
 pub mod routes;
+pub mod studio_producer;
 pub mod team_desk;
 pub mod team_links;
 pub mod tool_wiring;
