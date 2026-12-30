@@ -210,7 +210,7 @@ pub fn ensure_studio_producer(
         });
 
     let mut extra_folders = Vec::new();
-    if let Some(user_home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(user_home) = crate::assembly::current_user_home() {
         let toolbox_comfy = user_home.join("Toolbox/ComfyUI");
         if toolbox_comfy.is_dir() {
             extra_folders.push(FolderAccess {

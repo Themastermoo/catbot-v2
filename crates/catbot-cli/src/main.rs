@@ -248,8 +248,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             max_messages,
         } => {
             let host = AssembledHost::boot(cfg, false, None)?;
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            let default_dir = PathBuf::from(home).join(".local/share/catbot");
+            let default_dir = catbot_server::assembly::default_v1_data_dir();
             let path = v1_db.unwrap_or_else(|| default_dir.join("catbot.db"));
             if with_history {
                 let data_dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or(default_dir);

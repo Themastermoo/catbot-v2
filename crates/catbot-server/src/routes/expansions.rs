@@ -122,8 +122,8 @@ fn resolve_expansion(host: &AssembledHost, id: &str) -> Option<(String, Option<S
 }
 
 fn default_projects_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Projects"))
+    crate::assembly::current_user_home()
+        .map(|h| h.join("Projects"))
         .unwrap_or_else(|| PathBuf::from("Projects"))
 }
 
@@ -270,8 +270,8 @@ async fn install_module(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let info = if let Some(raw_path) = req.path.filter(|p| !p.trim().is_empty()) {
         let expanded = if let Some(rest) = raw_path.trim().strip_prefix("~/") {
-            std::env::var_os("HOME")
-                .map(|h| PathBuf::from(h).join(rest))
+            crate::assembly::current_user_home()
+                .map(|h| h.join(rest))
                 .unwrap_or_else(|| PathBuf::from(raw_path.trim()))
         } else {
             PathBuf::from(raw_path.trim())

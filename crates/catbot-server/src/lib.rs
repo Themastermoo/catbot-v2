@@ -561,10 +561,7 @@ async fn import_v1_bots(
     check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
     let path = body
         .and_then(|b| b.0.v1_db_path)
-        .unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".local/share/catbot/catbot.db")
-        });
+        .unwrap_or_else(crate::assembly::default_v1_db_path);
     let summary = host
         .chat_hub
         .import_v1_bots(&path)
@@ -587,8 +584,7 @@ async fn import_v1_history(
     body: Option<Json<ImportV1HistoryBody>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    let default_dir = PathBuf::from(home).join(".local/share/catbot");
+    let default_dir = crate::assembly::default_v1_data_dir();
     let v1_db = body
         .as_ref()
         .and_then(|b| b.0.v1_db_path.clone())

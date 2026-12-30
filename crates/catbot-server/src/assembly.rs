@@ -73,11 +73,56 @@ pub struct CodexState {
     pub startup_log: Option<String>,
 }
 
-fn current_user_home() -> Option<PathBuf> {
+pub fn current_user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
+}
+
+/// Resolves Catbot V1's data directory across Windows (`%LOCALAPPDATA%\Catbot`), macOS, and Linux
+/// (`$XDG_DATA_HOME/catbot` or `~/.local/share/catbot`), preferring whichever candidate actually
+/// contains `catbot.db`.
+pub fn default_v1_data_dir() -> PathBuf {
+    let mut candidates = Vec::new();
+    for env_key in ["CATBOT_HOME", "CATBOT_DATA_DIR"] {
+        if let Some(v) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(v));
+        }
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(local).join("Catbot"));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(roaming).join("Catbot"));
+        }
+        if let Some(home) = current_user_home() {
+            candidates.push(home.join(".local").join("share").join("catbot"));
+        }
+    } else {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(xdg).join("catbot"));
+        }
+        if let Some(home) = current_user_home() {
+            if cfg!(target_os = "macos") {
+                candidates.push(home.join("Library").join("Application Support").join("Catbot"));
+            }
+            candidates.push(home.join(".local").join("share").join("catbot"));
+        }
+    }
+    if let Some(found) = candidates.iter().find(|dir| dir.join("catbot.db").is_file()) {
+        return found.clone();
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from(".local").join("share").join("catbot"))
+}
+
+/// Resolves Catbot V1's `catbot.db` path for the current OS.
+pub fn default_v1_db_path() -> PathBuf {
+    default_v1_data_dir().join("catbot.db")
 }
 
 /// Validates a candidate Codex root directory (`M3`, `REQ-CXS-031`–`033`, `042`).
@@ -1184,11 +1229,8 @@ impl AssembledHost {
         let command_sandbox = Arc::new(command_sandbox::SqliteCommandSandbox::new(Arc::clone(&ledger))?);
         let update_manager = Arc::new(update_manager::UpdateManager::new(&config.home_dir));
         let chat_hub = Arc::new(SqliteChatHub::new(Arc::clone(&ledger))?);
-        if !in_memory
-            && chat_hub.list_teams().map(|t| t.is_empty()).unwrap_or(false)
-            && let Ok(home) = std::env::var("HOME")
-        {
-            let v1_db = std::path::PathBuf::from(home).join(".local/share/catbot/catbot.db");
+        if !in_memory && chat_hub.list_teams().map(|t| t.is_empty()).unwrap_or(false) {
+            let v1_db = default_v1_db_path();
             if v1_db.is_file() {
                 let _ = chat_hub.import_v1_bots(&v1_db);
             }
@@ -1252,8 +1294,9 @@ impl AssembledHost {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-                PathBuf::from(home).join("Projects")
+                current_user_home()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join("Projects")
             });
 
         // 4. Restore persisted 3-panel WorkspaceLayout and Chief of Staff slot from ledger_settings.
@@ -1280,10 +1323,7 @@ impl AssembledHost {
             None => {
                 let bots = chat_hub.list_bots().unwrap_or_default();
                 let v1_chief = if !in_memory {
-                    std::env::var("HOME")
-                        .ok()
-                        .map(|h| PathBuf::from(h).join(".local/share/catbot/catbot.db"))
-                        .and_then(|p| SqliteChatHub::read_v1_chief_slug(&p))
+                    SqliteChatHub::read_v1_chief_slug(&default_v1_db_path())
                         .filter(|slug| bots.iter().any(|b| b.bot_id == *slug))
                 } else {
                     None

@@ -349,7 +349,7 @@ async fn restore_bot_history(
 }
 
 fn downloads_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"))
+    crate::assembly::current_user_home().map(|h| h.join("Downloads"))
 }
 
 fn is_grok_export_filename(name: &str) -> bool {
