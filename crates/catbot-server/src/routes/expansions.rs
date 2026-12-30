@@ -63,21 +63,38 @@ fn is_loopback_http(url: &str) -> bool {
         || host == "[::1]"
 }
 
+fn sync_studio_host_from_hub(host: &AssembledHost) {
+    if let Some(found) = host.expansion_hub.resolve("studio") {
+        if is_loopback_http(&found.endpoint) {
+            *host.studio_endpoint.lock().unwrap() = found.endpoint;
+        }
+        if found.auth_key.is_some() {
+            *host.studio_key.lock().unwrap() = found.auth_key;
+        }
+    }
+}
+
 fn resolve_expansion(host: &AssembledHost, id: &str) -> Option<(String, Option<String>, String)> {
     if id == "studio" {
-        if let Some(entry) = host.expansion_hub.get("studio")
-            && !entry.enabled
+        let entry = host.expansion_hub.get("studio");
+        if let Some(ref e) = entry
+            && !e.enabled
         {
             return None;
         }
+        let managed_running = entry.as_ref().is_some_and(|e| e.managed_running);
         let base = host.studio_endpoint.lock().unwrap().clone();
         let key = host.studio_key.lock().unwrap().clone();
         if let Some(found) = host.expansion_hub.resolve("studio") {
-            let resolved_key = found.auth_key.or(key);
-            let resolved_base = if resolved_key.is_some() && is_loopback_http(&base) {
-                base.trim_end_matches('/').to_string()
+            let (resolved_base, resolved_key) = if managed_running {
+                (found.endpoint, found.auth_key.or(key))
             } else {
-                found.endpoint
+                let b = if is_loopback_http(&base) {
+                    base.trim_end_matches('/').to_string()
+                } else {
+                    found.endpoint
+                };
+                (b, key.or(found.auth_key))
             };
             return Some((resolved_base, resolved_key, found.ui_path));
         }
@@ -154,13 +171,14 @@ async fn list_modules(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     for item in managed_list {
         installed_ids.insert(item.id.clone());
         let resolved = host.expansion_hub.resolve(&item.id);
-        let key_opt = resolved
-            .and_then(|r| r.auth_key)
-            .or_else(|| if item.id == "studio" { studio_key.clone() } else { None });
-        let endpoint = if item.id == "studio" && studio_key.is_some() && is_loopback_http(&studio_base) {
-            studio_base.clone()
+        let (endpoint, key_opt) = if item.id == "studio" {
+            if let Some((b, k, _)) = resolve_expansion(&host, "studio") {
+                (b, k)
+            } else {
+                (item.endpoint.clone(), resolved.and_then(|r| r.auth_key))
+            }
         } else {
-            item.endpoint.clone()
+            (item.endpoint.clone(), resolved.and_then(|r| r.auth_key))
         };
         let online = probe_online(&endpoint, key_opt.as_deref()).await;
         let git_rev = if item.working_dir.trim().is_empty() {
@@ -359,14 +377,19 @@ async fn update_module(
         && info.enabled
         && !info.command.trim().is_empty()
     {
-        send_graceful_shutdown(&info.endpoint, None).await;
+        let stop_key = resolve_expansion(&host, &id).and_then(|(_, k, _)| k);
+        send_graceful_shutdown(&info.endpoint, stop_key.as_deref()).await;
         let _ = host.expansion_hub.stop(&id);
         tokio::time::sleep(Duration::from_millis(250)).await;
         if host.expansion_hub.start(&id).is_ok() {
+            if id == "studio" {
+                sync_studio_host_from_hub(&host);
+            }
             restarted = true;
+            let probe_key = resolve_expansion(&host, &id).and_then(|(_, k, _)| k);
             for _ in 0..10 {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                if probe_online(&info.endpoint, None).await {
+                if probe_online(&info.endpoint, probe_key.as_deref()).await {
                     online = true;
                     break;
                 }
@@ -504,6 +527,9 @@ async fn start_expansion(
         .expansion_hub
         .start(&id)
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
+    if id == "studio" {
+        sync_studio_host_from_hub(&host);
+    }
     host.publish("expansions.changed", "expansion-hub", json!({ "id": id, "started": true }));
     Ok(Json(json!({ "ok": true, "expansion": info })))
 }
@@ -512,7 +538,9 @@ async fn stop_expansion(
     State(host): State<Arc<AssembledHost>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if let Some(info) = host.expansion_hub.get(&id) {
+    if let Some((base, key, _)) = resolve_expansion(&host, &id) {
+        send_graceful_shutdown(&base, key.as_deref()).await;
+    } else if let Some(info) = host.expansion_hub.get(&id) {
         send_graceful_shutdown(&info.endpoint, None).await;
     }
     let stopped = host
@@ -527,7 +555,9 @@ async fn restart_expansion(
     State(host): State<Arc<AssembledHost>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if let Some(info) = host.expansion_hub.get(&id) {
+    if let Some((base, key, _)) = resolve_expansion(&host, &id) {
+        send_graceful_shutdown(&base, key.as_deref()).await;
+    } else if let Some(info) = host.expansion_hub.get(&id) {
         send_graceful_shutdown(&info.endpoint, None).await;
     }
     let _ = host.expansion_hub.stop(&id);
@@ -536,6 +566,9 @@ async fn restart_expansion(
         .expansion_hub
         .start(&id)
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))))?;
+    if id == "studio" {
+        sync_studio_host_from_hub(&host);
+    }
     host.publish("expansions.changed", "expansion-hub", json!({ "id": id, "restarted": true }));
     Ok(Json(json!({ "ok": true, "expansion": info })))
 }
@@ -643,20 +676,37 @@ async fn proxy_inner(host: &AssembledHost, id: &str, subpath: &str, req: Request
         return (StatusCode::METHOD_NOT_ALLOWED, "unsupported method").into_response();
     };
 
-    let mut upstream = client.request(req_method, &target);
-    if let Some(k) = key {
-        upstream = upstream.header("x-catbot-expansion-key", k);
-    }
-    if let Some(ct) = content_type
-        && let Ok(ct_str) = ct.to_str()
+    let send_once = |auth_key: Option<&str>| {
+        let mut upstream = client.request(req_method.clone(), &target);
+        if let Some(k) = auth_key {
+            upstream = upstream.header("x-catbot-expansion-key", k);
+        }
+        if let Some(ct) = content_type.as_ref()
+            && let Ok(ct_str) = ct.to_str()
+        {
+            upstream = upstream.header("content-type", ct_str);
+        }
+        if !body_bytes.is_empty() {
+            upstream = upstream.body(body_bytes.clone());
+        }
+        upstream.send()
+    };
+
+    let mut result = send_once(key.as_deref()).await;
+    if id == "studio"
+        && let Ok(ref resp) = result
+        && resp.status() == reqwest::StatusCode::UNAUTHORIZED
     {
-        upstream = upstream.header("content-type", ct_str);
-    }
-    if !body_bytes.is_empty() {
-        upstream = upstream.body(body_bytes);
+        // Fallback between runtime host.studio_key and persisted expansion_hub key.
+        let host_k = host.studio_key.lock().unwrap().clone();
+        let hub_k = host.expansion_hub.resolve("studio").and_then(|f| f.auth_key);
+        let alt_key = if key == host_k { hub_k } else { host_k };
+        if alt_key.is_some() && alt_key != key {
+            result = send_once(alt_key.as_deref()).await;
+        }
     }
 
-    match upstream.send().await {
+    match result {
         Ok(resp) => {
             let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let ct = resp
