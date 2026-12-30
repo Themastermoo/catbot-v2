@@ -18,7 +18,11 @@ use crate::{AssembledHost, check_loopback_origin};
 pub(super) fn router() -> Router<Arc<AssembledHost>> {
     Router::new()
         .route("/rpc/v1/projects", get(list_projects).post(save_project))
-        .route("/rpc/v1/projects/folder", get(list_projects_folder))
+        .route(
+            "/rpc/v1/projects/folder",
+            get(list_projects_folder).put(set_projects_folder),
+        )
+        .route("/rpc/v1/projects/folder/browse", post(browse_projects_folder))
         .route("/rpc/v1/projects/{id}/owners", post(set_project_owner))
         .route(
             "/rpc/v1/projects/{id}/tasks",
@@ -114,14 +118,130 @@ async fn list_projects_folder(
             .project_hub
             .list_projects()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let entries = scan_projects_folder(&host.projects_dir, &saved);
+        let dir = host.projects_dir();
+        let entries = scan_projects_folder(&dir, &saved);
         Ok(Json(json!({
-            "projects_dir": host.projects_dir,
+            "projects_dir": dir,
             "entries": entries,
         })))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+#[derive(Deserialize)]
+struct SetProjectsFolderBody {
+    path: String,
+}
+
+async fn set_projects_folder(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+    Json(body): Json<SetProjectsFolderBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    tokio::task::spawn_blocking(move || {
+        let clean = host
+            .set_projects_dir(PathBuf::from(body.path.trim()))
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        let saved = host
+            .project_hub
+            .list_projects()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let entries = scan_projects_folder(&clean, &saved);
+        Ok(Json(json!({
+            "projects_dir": clean,
+            "entries": entries,
+        })))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+fn pick_folder_native(start: &FsPath) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let initial = start.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+             $d.Description = 'Select your Projects folder'; \
+             $d.UseDescriptionForTitle = $true; \
+             if (Test-Path '{initial}') {{ $d.SelectedPath = '{initial}' }}; \
+             $owner = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
+             if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{ \
+               [Console]::Out.Write($d.SelectedPath) \
+             }}"
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Could not open Windows folder picker: {e}"))?;
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok((!picked.is_empty()).then_some(picked));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args(["-e", "POSIX path of (choose folder with prompt \"Select your Projects folder\")"])
+            .output()
+            .map_err(|e| format!("Could not open folder picker: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+        return Ok((!picked.is_empty()).then_some(picked));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let start_str = if start.is_dir() {
+            start.to_string_lossy().to_string()
+        } else {
+            crate::assembly::current_user_home()
+                .map(|h| h.to_string_lossy().to_string())
+                .unwrap_or_else(|| "/".into())
+        };
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args(["--title", "Select your Projects folder", "--getexistingdirectory", &start_str])
+            .output()
+        {
+            if out.status.success() {
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((!picked.is_empty()).then_some(picked));
+            }
+            return Ok(None);
+        }
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args(["--file-selection", "--directory", "--title=Select your Projects folder", &format!("--filename={start_str}/")])
+            .output()
+        {
+            if out.status.success() {
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((!picked.is_empty()).then_some(picked));
+            }
+            return Ok(None);
+        }
+        Err("No desktop folder picker found (kdialog/zenity); paste the folder path directly.".into())
+    }
+}
+
+async fn browse_projects_folder(
+    headers: HeaderMap,
+    State(host): State<Arc<AssembledHost>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
+    let current = host.projects_dir();
+    let picked = tokio::task::spawn_blocking(move || pick_folder_native(&current))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({
+        "cancelled": picked.is_none(),
+        "path": picked,
+    })))
 }
 
 #[derive(Deserialize)]

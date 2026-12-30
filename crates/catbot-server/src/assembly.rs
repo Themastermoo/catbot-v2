@@ -57,6 +57,7 @@ use crate::tool_wiring::{Around, ToolBricks, pictures::ClaudeOnce};
 const LAYOUT_SETTING_KEY: &str = "ui.workspace_layout";
 const BOARD_LAYOUT_SETTING_KEY: &str = "ui.board_layout_2d";
 const CHIEF_BOT_SETTING_KEY: &str = "ui.chief_bot_id";
+const PROJECTS_DIR_SETTING_KEY: &str = "projects.root_dir";
 const CODEX_PATH_SETTING_KEY: &str = "codex.path";
 const CODEX_SOURCE_SETTING_KEY: &str = "codex.source";
 const CODEX_STARTER_ID_SETTING_KEY: &str = "codex.starter_id";
@@ -866,7 +867,7 @@ pub struct AssembledHost {
     pub http_client: reqwest::Client,
     pub studio_endpoint: Mutex<String>,
     pub studio_key: Mutex<Option<String>>,
-    pub projects_dir: PathBuf,
+    projects_dir: RwLock<PathBuf>,
     pub layout: Mutex<WorkspaceLayout>,
     pub chief_bot_id: Arc<Mutex<Option<String>>>,
     pub codex_state: RwLock<CodexState>,
@@ -1289,10 +1290,24 @@ impl AssembledHost {
         let studio_key = std::env::var("CATBOT_STUDIO_V2_KEY")
             .ok()
             .filter(|s| !s.is_empty());
+        let saved_projects_dir = if !in_memory {
+            ledger
+                .lock()
+                .unwrap()
+                .get_setting(PROJECTS_DIR_SETTING_KEY)
+                .ok()
+                .flatten()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        } else {
+            None
+        };
         let projects_dir = std::env::var("CATBOT_PROJECTS_DIR")
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
+            .or(saved_projects_dir)
             .unwrap_or_else(|| {
                 current_user_home()
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -1732,7 +1747,7 @@ impl AssembledHost {
             http_client,
             studio_endpoint: Mutex::new(studio_endpoint),
             studio_key: Mutex::new(studio_key),
-            projects_dir,
+            projects_dir: RwLock::new(projects_dir),
             layout: Mutex::new(layout),
             chief_bot_id,
             codex_state,
@@ -1742,6 +1757,43 @@ impl AssembledHost {
             link_created_by_catbot: RwLock::new(active_link_created_by_catbot),
             codex_lock: Mutex::new(()),
         }))
+    }
+
+    pub fn projects_dir(&self) -> PathBuf {
+        self.projects_dir.read().unwrap().clone()
+    }
+
+    pub fn set_projects_dir(&self, raw: PathBuf) -> Result<PathBuf, String> {
+        let s = raw.to_string_lossy().trim().to_string();
+        if s.is_empty() {
+            return Err("Choose a folder path.".into());
+        }
+        let path = PathBuf::from(&s);
+        if !path.is_absolute() {
+            return Err("Please enter a full folder path.".into());
+        }
+        if !path.is_dir() {
+            return Err(format!("Folder does not exist: {}", path.display()));
+        }
+        let canonical = path.canonicalize().unwrap_or(path);
+        let clean = canonical
+            .to_str()
+            .and_then(|p| p.strip_prefix(r"\\?\"))
+            .map(PathBuf::from)
+            .unwrap_or(canonical);
+        {
+            let mut guard = self.ledger.lock().unwrap();
+            guard
+                .set_setting(PROJECTS_DIR_SETTING_KEY, &clean.to_string_lossy())
+                .map_err(|e| format!("Could not save Projects folder: {e}"))?;
+        }
+        *self.projects_dir.write().unwrap() = clean.clone();
+        self.publish(
+            "project.saved",
+            "project-hub",
+            serde_json::json!({ "projects_dir": clean }),
+        );
+        Ok(clean)
     }
 
     /// Re-verifies the registered Codex root against its pinned identity (canonical path + Unix

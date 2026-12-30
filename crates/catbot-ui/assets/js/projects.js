@@ -2,7 +2,7 @@
 // Teams pop-out windows, New Project, and Hide Project.
 import { h, fill, reconcile, icon } from "./dom.js";
 import { state, watch, load, teamMembers } from "./store.js";
-import { post, id } from "./api.js";
+import { post, put, id } from "./api.js";
 import { on } from "./events.js";
 import { openDialog, openMenu, attempt, toast } from "./dialogs.js";
 import { botMark, resolveColorHex } from "./mascots.js";
@@ -288,8 +288,59 @@ function draw() {
   }
   const q = query.trim().toLowerCase();
   const shown = visibleEntries().filter((e) => !q || `${e.name} ${e.root_path}`.toLowerCase().includes(q));
-  if (!shown.length) return fill(box, h("div", { class: "mono wide" }, q ? `No projects match "${query}".` : hidden.size ? "All projects are hidden. Click the eye button above to show them." : `No folders found in ${state.projectsDir}.`));
+  if (!shown.length) {
+    if (q) return fill(box, h("div", { class: "mono wide" }, `No projects match "${query}".`));
+    if (hidden.size) return fill(box, h("div", { class: "mono wide" }, "All projects are hidden. Click the eye button above to show them."));
+    return fill(box, h("div", { class: "stack wide", style: "gap:8px;padding:6px 2px" },
+      h("div", { class: "mono" }, `No folders found in ${state.projectsDir}.`),
+      h("button", { class: "btn btn-sm self-start", onclick: openProjectsFolderDialog }, "📁 Choose Projects folder…")));
+  }
   reconcile(box, shown, (e) => e.root_path, (e) => JSON.stringify([e, open.has(e.root_path)]), tile);
+}
+
+function openProjectsFolderDialog() {
+  const input = h("input", {
+    type: "text",
+    class: "filter-input grow",
+    value: state.projectsDir || "",
+    placeholder: "e.g. C:\\Projects or /home/user/Projects",
+    required: true,
+  });
+  const browseBtn = h("button", {
+    type: "button",
+    class: "btn",
+    title: "Open native folder picker",
+    onclick: async () => {
+      const r = await attempt(() => post("/rpc/v1/projects/folder/browse", {}), {
+        button: browseBtn,
+        failed: "Could not open folder picker",
+      });
+      if (r && r.path) input.value = r.path;
+    },
+  }, "📁 Browse…");
+  const form = h("form", {
+    class: "stack",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const target = input.value.trim();
+      if (!target) return;
+      const r = await attempt(() => put("/rpc/v1/projects/folder", { path: target }), {
+        button: e.submitter,
+        failed: "Could not update Projects folder",
+        done: "Projects folder updated.",
+      });
+      if (r) {
+        d.close();
+        await load("projects");
+      }
+    },
+  },
+  h("div", { class: "muted" }, "Choose the root folder Catbot scans for your projects."),
+  h("div", { class: "card-row" }, input, browseBtn),
+  h("div", { class: "modal-actions" },
+    h("button", { type: "button", class: "btn", onclick: () => d.close() }, "Cancel"),
+    h("button", { type: "submit", class: "btn btn-accent" }, "Save folder")));
+  const d = openDialog({ title: "Projects folder", width: 480, body: [form] });
 }
 
 export function openNewProject() {
@@ -315,6 +366,7 @@ export const projectsWidget = {
     const toolbar = h("div", { class: "proj-toolbar" },
       place,
       hiddenBtn,
+      h("button", { class: "btn btn-sm", title: "Set where your Projects folder is", onclick: openProjectsFolderDialog }, "📁 Folder"),
       h("button", { class: "btn btn-sm btn-accent", onclick: openNewProject }, "+ New Project"));
     box = h("div", { class: "sidebar-scroll-list projects-list projects-grid" });
     fill(body, toolbar, box);
