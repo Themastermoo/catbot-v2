@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val catbotVersionName: String = providers.environmentVariable("CATBOT_V2_VERSION").orElse("0.1.0-alpha.0").get()
-val catbotVersionCode: Int = providers.environmentVariable("CATBOT_V2_ANDROID_CODE").orElse("1").get().toIntOrNull() ?: 1
+val catbotVersionName: String = providers.environmentVariable("CATBOT_V2_VERSION").orElse("0.2.0-alpha.0").get()
+val catbotVersionCode: Int = providers.environmentVariable("CATBOT_V2_ANDROID_CODE").orElse("2").get().toIntOrNull() ?: 2
 
 android {
     namespace = "com.catbot.v2"
