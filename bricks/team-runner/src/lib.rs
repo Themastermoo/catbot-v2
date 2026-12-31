@@ -60,6 +60,9 @@ pub(crate) struct Inner {
     asks: Mutex<HashMap<Uuid, Uuid>>,
     /// Held while deciding whether a bot's reports are all in.
     deciding: Mutex<()>,
+    /// Serializes lookup-or-create of private chats between a pair of bots so concurrent
+    /// hand-offs reuse the same thread instead of racing to open duplicates.
+    opening_chat: Mutex<()>,
     consult_wait: Mutex<std::time::Duration>,
     /// Catbot closes: what ends now was cut off, and the next start says so.
     closing: AtomicBool,
@@ -83,6 +86,7 @@ impl TeamRunner {
                 askers: Mutex::default(),
                 asks: Mutex::default(),
                 deciding: Mutex::default(),
+                opening_chat: Mutex::default(),
                 consult_wait: Mutex::new(CONSULT_WAIT),
                 closing: AtomicBool::new(false),
             }),
@@ -298,11 +302,14 @@ impl TeamRunner {
             }
             return Err(format!("{why} Do the rest yourself, or tell the person."));
         }
-        // The same chat, when it goes on with something this bot did for the asker.
+        // Reuse an explicit follow-up chat if given; otherwise check if these two bots already
+        // have an active private chat going and reuse it.
         let thread_id = follow_up
             .and_then(|id| inner.store.get(id))
             .filter(|h| h.to_bot == target.id && h.from_bot == asker.bot_id)
-            .and_then(|h| h.thread_id);
+            .and_then(|h| h.thread_id)
+            .filter(|t| inner.links.desk.exists(*t))
+            .or_else(|| self.existing_private_chat(&asker.bot_id, &target.id));
         let task_id = Uuid::new_v4();
         before(task_id);
         let h = inner
@@ -325,6 +332,18 @@ impl TeamRunner {
         inner.changed(&h);
         self.pump();
         Ok(inner.store.get(task_id).unwrap_or(h))
+    }
+
+    /// Finds the most recent active private chat already open between `from_bot` and `to_bot`.
+    pub(crate) fn existing_private_chat(&self, from_bot: &str, to_bot: &str) -> Option<Uuid> {
+        let inner = &self.inner;
+        inner
+            .store
+            .list(500)
+            .into_iter()
+            .filter(|h| h.from_bot == from_bot && h.to_bot == to_bot)
+            .filter_map(|h| h.thread_id)
+            .find(|tid| inner.links.desk.exists(*tid))
     }
 
     /// Asks another bot and waits for its answer.

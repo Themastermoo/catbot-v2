@@ -195,7 +195,7 @@ impl ChatDeskPort for HostDesk {
     }
 
     fn exists(&self, thread_id: Uuid) -> bool {
-        self.hub.get_thread(thread_id).is_ok()
+        self.hub.get_thread(thread_id).is_ok_and(|t| !t.archived)
     }
 
     fn busy(&self, thread_id: Uuid) -> bool {

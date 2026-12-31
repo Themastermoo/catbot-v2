@@ -127,6 +127,7 @@ impl ChatDeskPort for FakeCrew {
     }
     fn exists(&self, thread_id: Uuid) -> bool {
         self.chats.lock().unwrap().iter().any(|c| c.0 == thread_id)
+            && !self.archived.lock().unwrap().contains(&thread_id)
     }
     fn busy(&self, thread_id: Uuid) -> bool {
         self.working.lock().unwrap().contains(&thread_id)

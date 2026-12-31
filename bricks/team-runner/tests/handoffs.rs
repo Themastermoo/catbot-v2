@@ -62,14 +62,20 @@ async fn a_handoff_runs_in_its_own_chat_and_the_asker_goes_on_with_the_report() 
 
 #[tokio::test]
 async fn one_bot_works_on_two_at_once_and_the_rest_wait() {
-    let b = bench(&["Scout", "Kiwi"]);
+    let b = bench(&["Scout", "Palette", "Kiwi"]);
     *b.crew.pace_ms.lock().unwrap() = 25;
-    let ids: Vec<Uuid> = (0..5).map(|n| b.team.delegate(&b.scout, "Kiwi", &format!("Job {n}"), Value::Null, None).unwrap().task_id).collect();
+    let palette_chat = b.crew.main_chat("palette").unwrap();
+    let palette = Asker { bot_id: "palette".into(), thread_id: Some(palette_chat), turn_id: Uuid::new_v4() };
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        let asker = if n % 2 == 0 { &b.scout } else { &palette };
+        ids.push(b.team.delegate(asker, "Kiwi", &format!("Job {n}"), Value::Null, None).unwrap().task_id);
+    }
     assert_eq!(b.state(ids[1]), HandoffState::Running);
     assert_eq!(b.state(ids[2]), HandoffState::Queued);
     until("all done", || ids.iter().all(|i| b.state(*i) == HandoffState::Done)).await;
     assert_eq!(*b.crew.most_at_once.lock().unwrap(), 2);
-    // All five reports come back as one message.
+    // Scout's three reports come back together as one message.
     until("the report", || !b.crew.turns_of("scout").is_empty()).await;
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(b.crew.turns_of("scout").len(), 1);
@@ -256,4 +262,40 @@ async fn closing_catbot_leaves_the_work_marked_as_cut_off() {
     let next = TeamRunner::new(b.store.clone(), b.crew.links());
     next.recover();
     assert!(b.store.get(id).unwrap().error.unwrap().contains("closed while this ran"));
+}
+
+#[tokio::test]
+async fn private_chat_between_two_bots_reuses_existing_thread() {
+    let b = bench(&["Codemonkey", "Ockham", "Palette"]);
+    let cm_chat = b.crew.main_chat("codemonkey").unwrap();
+    let pal_chat = b.crew.main_chat("palette").unwrap();
+    let cm1 = Asker { bot_id: "codemonkey".into(), thread_id: Some(cm_chat), turn_id: Uuid::new_v4() };
+    let cm2 = Asker { bot_id: "codemonkey".into(), thread_id: Some(cm_chat), turn_id: Uuid::new_v4() };
+    let cm3 = Asker { bot_id: "codemonkey".into(), thread_id: Some(cm_chat), turn_id: Uuid::new_v4() };
+    let pal = Asker { bot_id: "palette".into(), thread_id: Some(pal_chat), turn_id: Uuid::new_v4() };
+
+    b.crew.will("ockham", vec![say("First reply."), say("Second reply."), say("Palette reply."), say("Fresh reply.")]);
+
+    let first = b.team.delegate(&cm1, "Ockham", "First ask", Value::Null, None).unwrap();
+    until("first done", || b.state(first.task_id) == HandoffState::Done).await;
+    let first_thread = b.store.get(first.task_id).unwrap().thread_id.unwrap();
+
+    // Second private ask from Codemonkey to Ockham reuses the same private chat automatically.
+    let second = b.team.delegate(&cm2, "Ockham", "Second ask", Value::Null, None).unwrap();
+    until("second done", || b.state(second.task_id) == HandoffState::Done).await;
+    let second_thread = b.store.get(second.task_id).unwrap().thread_id.unwrap();
+    assert_eq!(second_thread, first_thread, "expected Codemonkey -> Ockham to reuse their existing private chat");
+
+    // A different bot (Palette -> Ockham) still gets its own separate private chat.
+    let other = b.team.delegate(&pal, "Ockham", "Palette ask", Value::Null, None).unwrap();
+    until("palette done", || b.state(other.task_id) == HandoffState::Done).await;
+    let pal_thread = b.store.get(other.task_id).unwrap().thread_id.unwrap();
+    assert_ne!(pal_thread, first_thread);
+
+    // If the user archives the Codemonkey <-> Ockham chat, the next ask opens a fresh one.
+    b.crew.archive(first_thread);
+    let third = b.team.delegate(&cm3, "Ockham", "After archive", Value::Null, None).unwrap();
+    until("third done", || b.state(third.task_id) == HandoffState::Done).await;
+    let third_thread = b.store.get(third.task_id).unwrap().thread_id.unwrap();
+    assert_ne!(third_thread, first_thread);
 }

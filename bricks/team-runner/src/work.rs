@@ -32,20 +32,27 @@ impl TeamRunner {
             return self.settled(h.task_id);
         };
         let from = inner.links.crew.name_of(&h.from_bot);
-        let known = h.thread_id.filter(|t| inner.links.desk.exists(*t));
-        let thread = match known {
-            Some(thread) => thread,
-            None => match inner.links.desk.open_chat(&bot.id, &format!("{from} asks: {}", short(&h.goal, 60))) {
-                Ok(thread) => thread,
-                Err(why) => {
-                    inner.end(&h, HandoffState::Failed, None, Some(why), true);
-                    return self.settled(h.task_id);
-                }
-            },
+        let thread = {
+            let _lock = inner.opening_chat.lock().unwrap();
+            let known = h
+                .thread_id
+                .filter(|t| inner.links.desk.exists(*t))
+                .or_else(|| self.existing_private_chat(&h.from_bot, &h.to_bot));
+            let thread = match known {
+                Some(thread) => thread,
+                None => match inner.links.desk.open_chat(&bot.id, &format!("{from} ↔ {}", bot.name)) {
+                    Ok(thread) => thread,
+                    Err(why) => {
+                        inner.end(&h, HandoffState::Failed, None, Some(why), true);
+                        return self.settled(h.task_id);
+                    }
+                },
+            };
+            if inner.set(h.task_id, HandoffChange { thread_id: Some(thread), ..HandoffChange::default() }).is_none() {
+                return self.pump();
+            }
+            thread
         };
-        if inner.set(h.task_id, HandoffChange { thread_id: Some(thread), ..HandoffChange::default() }).is_none() {
-            return self.pump();
-        }
         if let Some(asked_in) = h.from_thread {
             let detail = json!({ "handoff_id": h.task_id, "thread_id": thread, "bot_id": bot.id });
             inner.links.desk.note(asked_in, &format!("{from} asked {}.", bot.name), &detail);
