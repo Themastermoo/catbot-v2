@@ -124,15 +124,84 @@ export function showBotSettings(botId) {
   drawBackups();
 
   // ---- Folders
+  const pickFolder = async (btn, title, start) => {
+    if (hasDeviceKey()) return null;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await post("/rpc/v1/projects/folder/browse", {
+        title: title || "Choose a folder",
+        start: (start || "").trim() || null,
+      });
+      if (res?.cancelled) return { cancelled: true };
+      return { path: res?.path || "" };
+    } catch {
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
   const folderBox = h("div", { class: "stack" });
   const drawFolders = () => fill(folderBox, folders.map((f, i) => h("div", { class: "card-row" },
     h("input", { type: "text", class: "grow", value: f.path, placeholder: "/home/you/Documents", "aria-label": `Folder ${i + 1}`, oninput: (e) => { f.path = e.target.value; } }),
+    !hasDeviceKey() ? h("button", {
+      type: "button",
+      class: "icon-btn",
+      title: "Browse for folder…",
+      "aria-label": `Browse folder ${i + 1}`,
+      onclick: async (e) => {
+        const picked = await pickFolder(e.currentTarget, "Choose a folder this bot may use", f.path);
+        if (picked?.path) {
+          f.path = picked.path;
+          drawFolders();
+        }
+      },
+    }, "📁") : null,
     h("select", { "aria-label": "What it may do there", value: f.mode || "read", onchange: (e) => { f.mode = e.target.value; } }, h("option", { value: "read" }, "Read only"), h("option", { value: "write" }, "Read and write")),
-    h("button", { class: "icon-btn", "aria-label": "Take off", onclick: () => { folders.splice(i, 1); drawFolders(); } }, "✕"))),
-  h("button", { class: "btn btn-sm self-start", onclick: () => { folders.push({ path: "", mode: "read" }); drawFolders(); folderBox.querySelector(".card-row:last-of-type input")?.focus(); } }, "+ Folder"));
+    h("button", { type: "button", class: "icon-btn", "aria-label": "Take off", onclick: () => { folders.splice(i, 1); drawFolders(); } }, "✕"))),
+  h("div", { class: "card-row wrap" },
+    h("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onclick: async (e) => {
+        const picked = await pickFolder(e.currentTarget, "Choose a folder this bot may use", folders[folders.length - 1]?.path || workspace.value);
+        if (picked?.cancelled) return;
+        if (picked?.path) {
+          const empty = folders.find((row) => !row.path.trim());
+          if (empty) empty.path = picked.path;
+          else folders.push({ path: picked.path, mode: "read" });
+          drawFolders();
+          return;
+        }
+        folders.push({ path: "", mode: "read" });
+        drawFolders();
+        folderBox.querySelector(".card-row:last-of-type input")?.focus();
+      },
+    }, "+ Folder"),
+    !hasDeviceKey() ? h("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onclick: () => {
+        folders.push({ path: "", mode: "read" });
+        drawFolders();
+        folderBox.querySelector(".card-row:last-of-type input")?.focus();
+      },
+    }, "+ Type path") : null));
   drawFolders();
 
-  const workspace = h("input", { type: "text", value: bot.workspace_dir || "", placeholder: "Catbot makes one" });
+  const workspace = h("input", { type: "text", class: "grow", value: bot.workspace_dir || "", placeholder: "Catbot makes one" });
+  const workspaceRow = h("div", { class: "card-row" },
+    workspace,
+    !hasDeviceKey() ? h("button", {
+      type: "button",
+      class: "icon-btn",
+      title: "Browse for bot's own folder…",
+      "aria-label": "Browse bot's own folder",
+      onclick: async (e) => {
+        const picked = await pickFolder(e.currentTarget, "Choose this bot's own folder", workspace.value);
+        if (picked?.path) workspace.value = picked.path;
+      },
+    }, "📁") : null);
   const codex = h("input", { type: "checkbox", checked: bot.codex_access !== false });
   const words = h("textarea", { rows: "5", class: "filter-input", value: bot.instructions || "" });
   const part = (head, open, ...kids) => h("details", { class: "fold", open }, h("summary", null, head), kids);
@@ -190,7 +259,7 @@ export function showBotSettings(botId) {
   h("label", null, h("span", null, "Instructions"), words),
   part("Look", !botId, lookPickers(bot, look)),
   part(`Stand-in AIs${backups.length ? ` (${backups.length})` : ""}`, false, h("p", { class: "panel-lead" }, "When its own AI is at a limit or fails, the next one takes the turn. The chat says so. A bot on this computer goes to an AI outside only if you put one here."), backupBox),
-  part(`Folders${folders.length ? ` (${folders.length})` : ""}`, false, h("label", null, h("span", null, "Its own folder"), workspace), h("span", { class: "field-label" }, "More folders it may use"), folderBox, h("label", { class: "switch" }, codex, h("span", null, "It may use the Codex vault"))),
+  part(`Folders${folders.length ? ` (${folders.length})` : ""}`, false, h("span", { class: "field-label" }, "Its own folder"), workspaceRow, h("span", { class: "field-label" }, "More folders it may use"), folderBox, h("label", { class: "switch" }, codex, h("span", null, "It may use the Codex vault"))),
   botId ? part("↺ Settings history & undo", false, historyBox) : null,
   local,
   h("div", { class: "modal-actions" },

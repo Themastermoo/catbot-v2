@@ -158,16 +158,17 @@ async fn set_projects_folder(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
-fn pick_folder_native(start: &FsPath) -> Result<Option<String>, String> {
+fn pick_folder_native(start: &FsPath, title: &str) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let initial = start.to_string_lossy().replace('\'', "''");
+        let desc = title.replace('\'', "''");
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; \
              $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-             $d.Description = 'Select your Projects folder'; \
+             $d.Description = '{desc}'; \
              $d.UseDescriptionForTitle = $true; \
              if (Test-Path '{initial}') {{ $d.SelectedPath = '{initial}' }}; \
              $owner = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
@@ -185,8 +186,9 @@ fn pick_folder_native(start: &FsPath) -> Result<Option<String>, String> {
     }
     #[cfg(target_os = "macos")]
     {
+        let prompt = title.replace('"', "\\\"");
         let out = std::process::Command::new("osascript")
-            .args(["-e", "POSIX path of (choose folder with prompt \"Select your Projects folder\")"])
+            .args(["-e", &format!("POSIX path of (choose folder with prompt \"{prompt}\")")])
             .output()
             .map_err(|e| format!("Could not open folder picker: {e}"))?;
         if !out.status.success() {
@@ -205,7 +207,7 @@ fn pick_folder_native(start: &FsPath) -> Result<Option<String>, String> {
                 .unwrap_or_else(|| "/".into())
         };
         if let Ok(out) = std::process::Command::new("kdialog")
-            .args(["--title", "Select your Projects folder", "--getexistingdirectory", &start_str])
+            .args(["--title", title, "--getexistingdirectory", &start_str])
             .output()
         {
             if out.status.success() {
@@ -215,7 +217,12 @@ fn pick_folder_native(start: &FsPath) -> Result<Option<String>, String> {
             return Ok(None);
         }
         if let Ok(out) = std::process::Command::new("zenity")
-            .args(["--file-selection", "--directory", "--title=Select your Projects folder", &format!("--filename={start_str}/")])
+            .args([
+                "--file-selection",
+                "--directory",
+                &format!("--title={title}"),
+                &format!("--filename={start_str}/"),
+            ])
             .output()
         {
             if out.status.success() {
@@ -228,13 +235,32 @@ fn pick_folder_native(start: &FsPath) -> Result<Option<String>, String> {
     }
 }
 
+#[derive(Deserialize, Default)]
+struct BrowseFolderBody {
+    title: Option<String>,
+    start: Option<String>,
+}
+
 async fn browse_projects_folder(
     headers: HeaderMap,
     State(host): State<Arc<AssembledHost>>,
+    body: Option<Json<BrowseFolderBody>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     check_loopback_origin(&headers).map_err(|s| (s, "forbidden origin".into()))?;
-    let current = host.projects_dir();
-    let picked = tokio::task::spawn_blocking(move || pick_folder_native(&current))
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let title = req
+        .title
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Select your Projects folder".into());
+    let start = req
+        .start
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| host.projects_dir());
+    let picked = tokio::task::spawn_blocking(move || pick_folder_native(&start, &title))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
