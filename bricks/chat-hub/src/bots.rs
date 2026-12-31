@@ -147,8 +147,51 @@ impl SqliteChatHub {
         let team_id = bot.team_id.clone();
         let extra_json = serde_json::to_string(&bot.extra_folders).unwrap_or_else(|_| "[]".into());
         let backups_json = serde_json::to_string(&bot.backups).unwrap_or_else(|_| "[]".into());
+        let mut reset_sessions = false;
         {
+            struct PersonaSnapshot {
+                name: String,
+                title: String,
+                instructions: String,
+                approval_mode: String,
+                workspace_dir: Option<String>,
+                extra_folders_json: String,
+                codex_access: i64,
+            }
             let guard = self.ledger.lock().unwrap();
+            let prev: Option<PersonaSnapshot> = guard
+                .connection()
+                .query_row(
+                    "SELECT name, title, instructions, approval_mode, workspace_dir, extra_folders_json, codex_access
+                     FROM bot_profiles WHERE bot_id = ?1",
+                    params![bot.bot_id],
+                    |r| {
+                        Ok(PersonaSnapshot {
+                            name: r.get(0)?,
+                            title: r.get(1)?,
+                            instructions: r.get(2)?,
+                            approval_mode: r.get(3)?,
+                            workspace_dir: r.get(4)?,
+                            extra_folders_json: r.get(5)?,
+                            codex_access: r.get(6)?,
+                        })
+                    },
+                )
+                .optional()?;
+            if let Some(p) = prev {
+                let effective_ws = bot.workspace_dir.as_ref().or(p.workspace_dir.as_ref());
+                let new_codex = if bot.codex_access { 1i64 } else { 0i64 };
+                if p.name != bot.name
+                    || p.title != bot.title
+                    || p.instructions != bot.instructions
+                    || p.approval_mode != bot.approval_mode
+                    || p.workspace_dir.as_ref() != effective_ws
+                    || p.extra_folders_json != extra_json
+                    || p.codex_access != new_codex
+                {
+                    reset_sessions = true;
+                }
+            }
             guard.connection().execute(
                 "INSERT INTO bot_profiles
                  (bot_id, name, title, instructions, default_slot_id, color, mark,
@@ -200,6 +243,17 @@ impl SqliteChatHub {
                     bot.picture.map(|p| p.to_string())
                 ],
             )?;
+            if reset_sessions {
+                // Stateful engines (Codex, ChatGPT plan, Claude Code, etc.) bake developer/system
+                // instructions and permissions into their resumed session. Clearing cached session
+                // IDs forces the next turn in any existing chat to start a fresh engine session
+                // with the updated persona/permissions while replaying the chat history seamlessly.
+                guard.connection().execute(
+                    "DELETE FROM chat_sessions
+                     WHERE thread_id IN (SELECT thread_id FROM chat_threads WHERE bot_id = ?1)",
+                    params![bot.bot_id],
+                )?;
+            }
         }
         if let Some(tid) = team_id {
             if tid.trim().is_empty() {
@@ -336,5 +390,46 @@ pub(crate) fn normalize_bot_mark(raw: &str) -> String {
         "cat-head" | "cat-sitting" | "cat-visor" | "robot-head" | "robot-full" | "letter"
         | "dog-head" | "robot-dog-head" | "robot-dog-full" => raw.trim().to_ascii_lowercase(),
         _ => "cat-head".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use sql_ledger::SqlLedger;
+
+    use super::*;
+
+    #[test]
+    fn persona_or_permission_update_resets_cached_ai_sessions() {
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let hub = SqliteChatHub::new(ledger).unwrap();
+        let thread = hub.create_thread("moxie", "Work".into()).unwrap().thread_id;
+
+        // Seed a cached stateful session (e.g. Codex / ChatGPT plan / Claude Code).
+        hub.save_session(thread, "chatgpt", "sess-1", 10).unwrap();
+        assert!(hub.session(thread, "chatgpt").unwrap().is_some());
+
+        // Cosmetic change keeps the warm session intact.
+        let mut bot = hub.get_bot("moxie").unwrap();
+        bot.color = "purple".into();
+        hub.upsert_bot(bot.clone()).unwrap();
+        assert!(hub.session(thread, "chatgpt").unwrap().is_some());
+
+        // Updating instructions invalidates the cached session so the next turn in this same
+        // chat loads the new persona while preserving history.
+        bot.instructions = "You may now write code directly.".into();
+        hub.upsert_bot(bot.clone()).unwrap();
+        assert!(hub.session(thread, "chatgpt").unwrap().is_none());
+
+        // Re-seed and verify changing permissions/folders also invalidates the session.
+        hub.save_session(thread, "chatgpt", "sess-2", 20).unwrap();
+        bot.extra_folders.push(FolderAccess {
+            path: "/tmp/repo".into(),
+            mode: "write".into(),
+        });
+        hub.upsert_bot(bot).unwrap();
+        assert!(hub.session(thread, "chatgpt").unwrap().is_none());
     }
 }

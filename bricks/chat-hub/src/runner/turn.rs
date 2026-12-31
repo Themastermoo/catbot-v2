@@ -213,6 +213,7 @@ impl TurnRunner {
                  Keep replies to the person plain and short.",
             );
         }
+        text.push_str("\n\nYour current instructions, persona, and folder/approval permissions are authoritative and supersede any earlier restrictions mentioned in prior messages of this chat.");
         text.push_str(&self.links.host.instructions(bot, ctx, traits.runs_tools_itself));
         text
     }
