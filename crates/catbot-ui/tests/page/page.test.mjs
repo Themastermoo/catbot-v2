@@ -733,3 +733,35 @@ test("a line nobody said is not shown as the bot's words, and opens the chat it 
   await page.locator(".chat-view:not([hidden])").getByText("Palette").first().waitFor();
   await done();
 });
+
+test("pictures hold still until something touches them; then that one breathes, and settles", { skip }, async () => {
+  const t = await open();
+  const moving = () => t.page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").map((a) => a.animationName || a.transitionProperty || "settle"));
+  const awake = () => t.page.locator("[data-awake]").count();
+  await t.page.locator(".bot-row", { hasText: "Palette" }).waitFor();
+  await t.page.mouse.move(700, 5);
+  await t.page.waitForFunction(() => !document.body.classList.contains("app-booting"));
+  await t.page.waitForTimeout(2500);
+  assert.deepEqual(await moving(), [], "a page at rest draws nothing");
+  const row = t.page.locator(".bot-row", { hasText: "Palette" });
+  await row.hover();
+  await row.locator("[data-awake]").waitFor();
+  assert.ok((await moving()).some((n) => /^cat-/.test(n)), String(await moving()));
+  assert.equal(await awake(), 1, "only the one that is touched");
+  await t.page.mouse.move(700, 5);
+  await t.page.waitForFunction(() => !document.querySelector("[data-awake]"));
+  await t.page.waitForTimeout(700);
+  assert.deepEqual(await moving(), [], "and it settles");
+  await t.done();
+});
+
+test("the keyboard's focus wakes a picture too, and no panel blurs what is behind it", { skip }, async () => {
+  const t = await open();
+  const row = t.page.locator(".bot-row", { hasText: "Palette" });
+  await row.waitFor();
+  await t.page.keyboard.press("Tab");
+  await row.focus();
+  await row.locator("[data-awake]").waitFor();
+  assert.deepEqual(await t.page.evaluate(() => [...document.querySelectorAll(".panel")].filter((p) => getComputedStyle(p).backdropFilter !== "none").length), 0);
+  await t.done();
+});

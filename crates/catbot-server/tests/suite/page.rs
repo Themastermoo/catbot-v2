@@ -49,6 +49,8 @@ const FIRST_LOOKS: &[(&str, &[(&str, &str)])] = &[
     ("/rpc/v1/drive/status", &[("/hud/active", "boolean"), ("/blocked_apps", "array")]),
     ("/rpc/v1/drive/targets", &[("", "object")]),
     ("/rpc/v1/assets", &[("/assets", "array")]),
+    ("/rpc/v1/pdfs", &[("/pdfs", "array")]),
+    ("/rpc/v1/firefox/status", &[("/firefox/running", "boolean")]),
     ("/rpc/v1/studio/health", &[("/online", "boolean")]),
     ("/rpc/v1/devices", &[("/devices", "array")]),
     ("/rpc/v1/pages", &[("/pages", "array")]),
@@ -56,6 +58,10 @@ const FIRST_LOOKS: &[(&str, &[(&str, &str)])] = &[
     ("/rpc/v1/channels", &[("/channels", "array")]),
     ("/rpc/v1/handoffs", &[("/handoffs", "array")]),
     ("/rpc/v1/inbox", &[("/items", "array")]),
+    ("/rpc/v1/local-models/settings", &[("/prefs", "object")]),
+    ("/rpc/v1/modules", &[("/installed", "array")]),
+    ("/rpc/v1/expansions/workspaces", &[("/workspaces", "array")]),
+    ("/rpc/v1/board/views", &[("/views", "array")]),
     ("/rpc/v1/asks", &[("/asks", "array")]),
     ("/rpc/v1/turns", &[("/turns", "array")]),
     ("/rpc/v1/board", &[]),
@@ -148,6 +154,28 @@ async fn ollamas_models_are_found_without_being_asked_for() {
     let ollama = engines["engines"].as_array().unwrap().iter().find(|e| e["id"] == "ollama").unwrap();
     assert_eq!((ollama["ready"].as_bool(), ollama["models"][0]["id"].as_str()), (Some(true), Some("seedling:4b")));
     assert_eq!(home.get("/rpc/v1/infer/slots").await["slots"][0]["slot"]["model_name"], "seedling:4b");
+    home.host.close_chat().await;
+    home.host.shutdown().unwrap();
+}
+
+/// An Ollama that takes the call and then says nothing never holds up the page.
+#[tokio::test]
+async fn a_silent_ollama_does_not_hold_up_the_list_of_ais() {
+    let home = stand_in::Home::new().await;
+    let slow = axum::Router::new().route("/api/tags", axum::routing::get(|| async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        axum::Json(serde_json::json!({ "models": [{ "name": "late:4b", "size": 3_000_000_000u64 }] }))
+    }));
+    let at = stand_in::listen(slow).await;
+    home.host.engine_hub.set_url_override("ollama", format!("http://{at}"));
+    let mut heard = home.host.foundation.lock().unwrap().registry.event_bus().subscribe();
+    let began = std::time::Instant::now();
+    home.get("/rpc/v1/engines").await;
+    assert!(began.elapsed() < std::time::Duration::from_millis(1400), "{:?}", began.elapsed());
+    // Its models come later, and the page hears of it.
+    let news = async { while heard.recv().await.unwrap().topic != "models.changed" {} };
+    tokio::time::timeout(std::time::Duration::from_secs(5), news).await.unwrap();
+    assert_eq!(home.get("/rpc/v1/infer/slots").await["slots"][0]["slot"]["model_name"], "late:4b");
     home.host.close_chat().await;
     home.host.shutdown().unwrap();
 }

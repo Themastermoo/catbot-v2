@@ -475,7 +475,8 @@ async fn list_engines(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
         .into_iter()
         .map(|s| s.model_name)
         .collect();
-    let engines = host.engine_hub.list_engines(&local_models);
+    // It looks for each AI's program in many folders, which is slow on Windows.
+    let engines = tokio::task::spawn_blocking(move || host.engine_hub.list_engines(&local_models)).await.unwrap_or_default();
     Json(json!({ "engines": engines }))
 }
 

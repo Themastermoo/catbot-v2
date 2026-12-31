@@ -285,6 +285,7 @@ on("back", async () => {
 });
 on("chat.tool", (e) => stageLog("log", `[tool] ${e.bot_id} -> ${e.tool}: ${e.preview || ""}`));
 on("assets.changed", () => load("assets", "pdfs"));
+on("models.changed", () => load("slots", "engines"));
 on("firefox.status", () => load("firefox"));
 on("firefox.changed", (ev) => {
   load("firefox");

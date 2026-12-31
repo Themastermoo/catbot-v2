@@ -53,8 +53,7 @@ function mascotVary(seedStr) {
   for (let i = 0; i < seedStr.length; i++) h = (h * 31 + seedStr.charCodeAt(i)) & 0xffff;
   const frac = (x) => x - Math.floor(x);
   const k = (0.85 + 0.35 * frac(h * 0.618034)).toFixed(3);
-  const phase = (4.0 * frac(h * 0.754878)).toFixed(2);
-  return `--cat-k:${k};--cat-phase:-${phase}s`;
+  return `--cat-k:${k}`;
 }
 
 /** A bot's picture as an element. `mood` is "idle", "working" or "waiting". */

@@ -104,6 +104,8 @@ Events: `handoff.changed`, `task.changed`, `channel.message`, `schedule.changed`
 | `PUT /rpc/v1/team-order` `{team_ids}` | The order. Teams that are not named come after |
 | `POST /rpc/v1/teams/{id}/members` `{bot_id, assigned}` | Move a bot in, or out. The team that it leaves has it as chief no more |
 
+Event `models.changed` `{}`: Ollama has a model that was not known. The lists of AIs and of local models wait 0.7 seconds at most for Ollama.
+
 Only the home door changes teams. Event `teams.changed` `{}` follows each change. A name is one of a kind, 1 to 60 characters, without `/ \ @ #` and without a dot at the start.
 
 ### Tools (`routes/tools.rs`)

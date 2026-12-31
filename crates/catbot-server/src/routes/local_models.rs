@@ -106,11 +106,12 @@ async fn probe_pitcrew(endpoint: &str) -> Value {
 
 async fn get_settings(State(host): State<Arc<AssembledHost>>) -> Json<Value> {
     let prefs = LocalModelPrefs::load(&host.home_dir);
-    let service = tokio::task::spawn_blocking(probe_ollama_service)
-        .await
-        .unwrap_or_else(|_| json!({}));
-    let loaded = probe_ollama_ps().await;
-    let pitcrew = probe_pitcrew(&prefs.pitcrew_endpoint).await;
+    // Together: each one that isn't there takes its whole time on Windows.
+    let (service, loaded, pitcrew) = tokio::join!(
+        async { tokio::task::spawn_blocking(probe_ollama_service).await.unwrap_or_else(|_| json!({})) },
+        probe_ollama_ps(),
+        probe_pitcrew(&prefs.pitcrew_endpoint),
+    );
     Json(json!({
         "prefs": prefs,
         "service": service,

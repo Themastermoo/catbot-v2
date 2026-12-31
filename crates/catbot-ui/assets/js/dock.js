@@ -1,6 +1,6 @@
 // The top bar's 1-to-1 card toggle strip, plus the Skydive, Local Models, and Remote Door board cards.
 import { h, fill } from "./dom.js";
-import { state, watch, load } from "./store.js";
+import { state, watch, load, engineById } from "./store.js";
 import { post, id } from "./api.js";
 import { attempt, toast } from "./dialogs.js";
 import { shortWhen } from "./words.js";
@@ -78,8 +78,8 @@ export const modelsWidget = {
         ? state.slots.map((s) => h("div", { class: "card" },
           h("div", { class: "card-row" }, h("strong", null, s.slot.model_name), h("span", { class: `pill ${s.slot.supports_vision ? "pill-ok" : "pill-muted"}` }, s.slot.tier)),
           h("div", { class: "mono" }, `gpu=${s.preferred_gpu_id || "auto"} · ${s.slot.vram_mb} MiB · ctx=${s.slot.context_tokens}`)))
-        : h("div", { class: "mono" }, "No local models yet. Press Discover Models."));
-    watch("slots", draw);
+        : h("div", { class: "mono" }, engineById("ollama")?.installed === false ? "Ollama isn't on this computer. Catbot works without it." : "No local models yet. Press Discover Models."));
+    watch(["slots", "engines"], draw);
     draw();
   },
 };

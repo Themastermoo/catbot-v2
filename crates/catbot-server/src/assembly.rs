@@ -840,7 +840,7 @@ pub struct AssembledHost {
     bus: EventBus,
     listen_addr: std::net::SocketAddr,
     /// When Ollama was last asked for its models.
-    models_looked: tokio::sync::Mutex<Option<std::time::Instant>>,
+    models_looked: Mutex<Option<std::time::Instant>>,
     /// A check or a test: it asks an Ollama only at an address it was given.
     in_memory: bool,
     closing: Arc<std::sync::atomic::AtomicBool>,
@@ -1771,7 +1771,7 @@ impl AssembledHost {
             chat_link,
             bus,
             listen_addr: config.listen_addr,
-            models_looked: tokio::sync::Mutex::new(None),
+            models_looked: Mutex::new(None),
             in_memory,
             closing: Arc::default(),
             home_dir,
@@ -2162,21 +2162,35 @@ impl AssembledHost {
     }
 
     /// Asks Ollama which models it has, so that the list is right when a page shows it: Ollama can
-    /// start after Catbot, and models come and go. At most every ten seconds.
+    /// start after Catbot, and models come and go. At most every ten seconds, or every minute on a
+    /// computer that doesn't have it. The page waits a moment at most: later news comes as
+    /// `models.changed`.
     pub async fn look_for_local_models(&self) {
+        use std::time::{Duration, Instant};
         const USUAL: &str = "http://127.0.0.1:11434";
-        let Ok(ollama) = self.engine_hub.describe_engine("ollama", &[]) else { return };
+        let known: Vec<String> = self.local_infer.registered_configs().into_iter().map(|c| c.slot.model_name).collect();
+        let Ok(ollama) = self.engine_hub.describe_engine("ollama", &known) else { return };
         let at = ollama.base_url.trim_end_matches('/').trim_end_matches("/v1").to_string();
         if self.in_memory && at == USUAL {
             return;
         }
-        let mut looked = self.models_looked.lock().await;
-        if looked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
-            return;
+        {
+            let mut looked = self.models_looked.lock().unwrap();
+            let again = Duration::from_secs(if ollama.installed { 10 } else { 60 });
+            if looked.is_some_and(|t| t.elapsed() < again) {
+                return;
+            }
+            *looked = Some(Instant::now());
         }
-        // An Ollama that is off is no problem to report here: its row says that it isn't ready.
-        let _ = self.local_infer.discover_ollama_slots(&at).await;
-        *looked = Some(std::time::Instant::now());
+        let (infer, bus) = (Arc::clone(&self.local_infer), self.bus.clone());
+        let look = tokio::spawn(async move {
+            // An Ollama that is off is no problem to report here: its row says that it isn't ready.
+            let found = infer.discover_ollama_slots(&at).await.unwrap_or_default();
+            if found.iter().any(|c| !known.contains(&c.slot.model_name)) {
+                bus.publish(FoundationEvent { topic: "models.changed".into(), source_brick: "local-infer".into(), payload: serde_json::json!({}) });
+            }
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(700), look).await;
     }
 
     fn watch_mail(&self) {

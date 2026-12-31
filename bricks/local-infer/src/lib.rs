@@ -92,6 +92,32 @@ pub enum LocalInferError {
     Sqlite(#[from] rusqlite::Error),
     #[error("local backend endpoint '{0}' must be loopback (127.0.0.1 or localhost)")]
     NonLoopbackEndpoint(String),
+    #[error("Ollama isn't running on this computer. Catbot works without it. To use local models, install or start Ollama, then look again.")]
+    NotRunning,
+}
+
+/// How long a program on this computer gets to take a connection. One that runs takes it in a
+/// few milliseconds. Windows keeps trying a port that nobody listens on for two seconds.
+const LISTENS_WITHIN: Duration = Duration::from_millis(300);
+
+/// Whether something listens at this loopback address.
+async fn listens(endpoint: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(endpoint) else { return false };
+    let port = url.port_or_known_default().unwrap_or(80);
+    let v4 = tokio::net::TcpStream::connect(("127.0.0.1", port));
+    let connected = async {
+        if url.host_str() != Some("localhost") {
+            return v4.await.is_ok();
+        }
+        // "localhost" can be either; asked together, so a dead one never uses up the other's time.
+        let v6 = tokio::net::TcpStream::connect(("::1", port));
+        tokio::pin!(v4, v6);
+        tokio::select! {
+            r = &mut v4 => r.is_ok() || v6.await.is_ok(),
+            r = &mut v6 => r.is_ok() || v4.await.is_ok(),
+        }
+    };
+    tokio::time::timeout(LISTENS_WITHIN, connected).await.unwrap_or(false)
 }
 
 struct LeaseGuard {
@@ -214,6 +240,9 @@ impl LocalInferEngine {
         if !is_loopback_url(endpoint) {
             return Err(LocalInferError::NonLoopbackEndpoint(endpoint.to_string()));
         }
+        if !listens(endpoint).await {
+            return Err(LocalInferError::NotRunning);
+        }
         let url = format!("{}/api/tags", endpoint.trim_end_matches('/'));
         let resp = self
             .client
@@ -221,7 +250,7 @@ impl LocalInferEngine {
             .timeout(Duration::from_secs(5))
             .send()
             .await
-            .map_err(|_| LocalInferError::NonLoopbackEndpoint(format!("unreachable: {url}")))?;
+            .map_err(|_| LocalInferError::NotRunning)?;
         if !resp.status().is_success() {
             return Ok(Vec::new());
         }
@@ -924,5 +953,25 @@ mod tests {
         let sent = captured.lock().unwrap().clone();
         assert_eq!(sent["options"]["num_ctx"], json!(32768));
         assert_eq!(sent["stream"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn a_computer_without_ollama_hears_so_at_once() {
+        let ledger = Arc::new(Mutex::new(SqlLedger::open_in_memory().unwrap()));
+        let engine = LocalInferEngine::new(ledger, Arc::new(gpu_lease::InMemoryGpuBroker::new(vec![]))).unwrap();
+        // A port that was just free: nothing listens there.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        for host in ["127.0.0.1", "localhost"] {
+            let began = std::time::Instant::now();
+            let why = engine.discover_ollama_slots(&format!("http://{host}:{port}")).await.unwrap_err();
+            assert!(matches!(why, LocalInferError::NotRunning), "{why}");
+            assert!(began.elapsed() < Duration::from_secs(1));
+        }
+    }
+
+    #[tokio::test]
+    async fn localhost_is_heard_on_either_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(listens(&format!("http://localhost:{}", listener.local_addr().unwrap().port())).await);
     }
 }
