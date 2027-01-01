@@ -553,3 +553,39 @@ progress { accent-color: var(--accent); height: 7px; }
 .ff-progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent), #60a5fa); transition: width 180ms ease; }
 .ff-err { color: var(--danger); padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.08); }
 .ff-meta-path { opacity: 0.65; font-size: 11px; word-break: break-all; }
+
+/* Cloud Drives Fences card */
+.cd-root { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 8px; }
+.cd-bar { flex-shrink: 0; }
+.cd-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.cd-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border);
+  background: rgb(var(--c-raised) / 0.65); color: var(--muted);
+  font-size: 12px; cursor: pointer; max-width: 190px;
+}
+.cd-pill:hover { border-color: var(--accent); color: var(--text); }
+.cd-pill.active { border-color: var(--accent); color: var(--text); background: rgb(var(--c-glow) / 0.14); }
+.cd-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cd-dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; }
+.cd-dot.ok { background: #34d399; }
+.cd-dot.warn { background: #fbbf24; }
+.cd-main { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.cd-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; opacity: 0.85; }
+.cd-crumb { border: 0; background: none; color: inherit; cursor: pointer; padding: 1px 4px; border-radius: 5px; font: inherit; }
+.cd-crumb:hover { background: rgb(var(--c-raised) / 0.8); color: var(--accent); }
+.cd-list { display: flex; flex-direction: column; gap: 3px; overflow-y: auto; flex: 1; min-height: 0; }
+.cd-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  border-radius: 8px; border: 1px solid transparent; cursor: pointer;
+}
+.cd-row:hover { background: rgb(var(--c-raised) / 0.65); border-color: var(--border); }
+.cd-row-ico { flex-shrink: 0; }
+.cd-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.cd-row-size { flex-shrink: 0; opacity: 0.7; }
+.cd-preview-pre {
+  max-height: 220px; overflow: auto; margin: 0; padding: 8px;
+  border-radius: 8px; border: 1px solid var(--border);
+  background: rgb(var(--c-well) / 0.8); font: 11.5px/1.45 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}

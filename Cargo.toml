@@ -72,6 +72,7 @@ members = [
     "bricks/update-manager",
     "bricks/pdf-craft",
     "bricks/firefox-pane",
+    "bricks/cloud-drives",
     "crates/catbot-server",
     "crates/catbot-ui",
     "crates/catbot-cli",
@@ -79,7 +80,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.8-alpha.0"
+version = "0.2.9-alpha.0"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -143,6 +144,7 @@ approval-gate = { path = "bricks/approval-gate" }
 workspace-tools = { path = "bricks/workspace-tools" }
 pdf-craft = { path = "bricks/pdf-craft" }
 firefox-pane = { path = "bricks/firefox-pane" }
+cloud-drives = { path = "bricks/cloud-drives" }
 tool-shelf = { path = "bricks/tool-shelf" }
 approval-desk = { path = "bricks/approval-desk" }
 context-fit = { path = "bricks/context-fit" }

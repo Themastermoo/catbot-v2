@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use asset_bus::AssetKind;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::assembly::AssembledHost;
 
-const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
+const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
 
 pub fn home() -> Router<Arc<AssembledHost>> {
     shared_routes().route("/rpc/v1/pdfs/{id}/open", post(open_pdf_native))
@@ -36,7 +36,10 @@ fn shared_routes() -> Router<Arc<AssembledHost>> {
     Router::new()
         .route("/rpc/v1/pdfs", get(list_pdfs))
         .route("/rpc/v1/pdfs/create", post(create_pdf))
-        .route("/rpc/v1/pdfs/import", post(import_pdf))
+        .route(
+            "/rpc/v1/pdfs/import",
+            post(import_pdf).layer(DefaultBodyLimit::max(140 * 1024 * 1024)),
+        )
         .route("/rpc/v1/pdfs/{id}", delete(delete_pdf))
         .route("/rpc/v1/pdfs/{id}/info", get(pdf_info))
         .route("/rpc/v1/pdfs/{id}/page/{page}", get(pdf_page_png))

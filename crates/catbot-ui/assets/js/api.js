@@ -70,13 +70,13 @@ export const id = encodeURIComponent;
 
 export const streamUrl = () => (deviceKey ? `/stream/v1/events?k=${id(deviceKey)}` : "/stream/v1/events");
 
-export const MAX_UPLOAD = 25 * 1024 * 1024;
+export const MAX_UPLOAD = 100 * 1024 * 1024;
 
 /** Sends a file. `onProgress` gets 0 to 1. The answer has `promise` and `cancel`. */
 export function upload(file, name, onProgress) {
   const xhr = new XMLHttpRequest();
   const promise = new Promise((ok, no) => {
-    if (file.size > MAX_UPLOAD) return no(new ApiError(`${name} is bigger than 25 MB, the most a chat takes.`, 413, false));
+    if (file.size > MAX_UPLOAD) return no(new ApiError(`${name} is bigger than 100 MB, the most a chat takes.`, 413, false));
     xhr.open("POST", "/rpc/v1/assets/upload");
     // A header holds plain letters only, so the name goes percent-encoded.
     xhr.setRequestHeader("x-file-name", id(name));

@@ -51,6 +51,7 @@ const FIRST_LOOKS: &[(&str, &[(&str, &str)])] = &[
     ("/rpc/v1/assets", &[("/assets", "array")]),
     ("/rpc/v1/pdfs", &[("/pdfs", "array")]),
     ("/rpc/v1/firefox/status", &[("/firefox/running", "boolean")]),
+    ("/rpc/v1/cloud-drives", &[("/drives", "array")]),
     ("/rpc/v1/studio/health", &[("/online", "boolean")]),
     ("/rpc/v1/devices", &[("/devices", "array")]),
     ("/rpc/v1/pages", &[("/pages", "array")]),

@@ -110,6 +110,7 @@ const ITEMS = {
   apps: { id: "apps", icon: "🎮", label: () => "Apps", title: "Apps & Games", desc: "Play and test interactive web apps or games built by your bots.", count: () => state.pages.length || null },
   pdfs: { id: "pdfs", icon: "📄", label: () => "PDFs", title: "PDF Reader & Creator", desc: "View PDF pages, extract text, or turn Markdown and files into styled PDFs.", count: () => (state.pdfs.length || state.assets.filter(isPdfAsset).length) || null },
   firefox: { id: "firefox", icon: "🦊", label: () => "Firefox", title: "Catbot Firefox", desc: "Catbot's own built-in Firefox browser card. Auto-opens whenever a bot visits a webpage.", badge: () => (state.firefox?.running ? { text: "LIVE", cls: "ok" } : (state.firefox?.install?.stage === "downloading" || state.firefox?.install?.stage === "extracting") ? { text: `${state.firefox.install.percent ?? 0}%`, cls: "warn" } : null) },
+  drives: { id: "drives", icon: "☁", label: () => "Drives", title: "Cloud Drives", desc: "Connect and browse Google Drive, Proton Drive, and OneDrive for you and your bots.", count: () => (state.cloudDrives || []).filter((d) => d.enabled).length || null },
   skydive: { id: "skydive", icon: "⚡", label: () => "Skydive", title: "Local Skydive", desc: "Watch and control live desktop driving with an instant Double-Esc Kill Switch.", badge: () => (state.drive.hud?.active ? { text: "ON", cls: "ok" } : state.drive.hud?.halted ? { text: "HALT", cls: "warn" } : null) },
   audit: { id: "audit", icon: "🧾", label: () => "Audit", title: "Audit Log", desc: "Chronological log of approvals, tool calls, and system actions." },
   gpus: { id: "gpus", icon: "⚡", label: () => "GPUs", title: "Dual-GPU VRAM Deck", desc: "Real-time VRAM usage and lease deck for your AMD and NVIDIA cards." },
@@ -122,13 +123,13 @@ const ITEMS = {
 };
 
 const CATEGORIES = [
-  { id: "media", label: "Media", desc: "Artifacts, PDFs, Catbot Firefox, generated art, and bot-built apps & games.", ids: ["stage", "pdfs", "firefox", "generations", "apps"] },
+  { id: "media", label: "Media", desc: "Artifacts, PDFs, Catbot Firefox, Cloud Drives, generated art, and bot-built apps & games.", ids: ["stage", "pdfs", "firefox", "drives", "generations", "apps"] },
   { id: "team", label: "Team", desc: "Chief of Staff, teams & bots, chat, Team Hub, and Inbox.", ids: ["chief", "bots", "chat", "team", "inbox"] },
   { id: "system", label: "System", desc: "Projects, GPUs, local models, modules, Skydive, remote door, and logs.", ids: ["projects", "gpus", "models", "modules", "skydive", "remote", "auto", "audit"] },
 ];
 
 const PIN_KEY = "catbot_v2_pinned_fences";
-const DEFAULT_PINS = ["bots", "chat", "projects", "pdfs", "firefox", "inbox"];
+const DEFAULT_PINS = ["bots", "chat", "projects", "pdfs", "firefox", "drives", "inbox"];
 
 function loadPins() {
   try {
@@ -141,6 +142,15 @@ function loadPins() {
           const idx = list.indexOf("pdfs");
           if (idx >= 0) list.splice(idx + 1, 0, "firefox");
           else list.push("firefox");
+          try { localStorage.setItem(PIN_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+        }
+      }
+      if (!localStorage.getItem("catbot_v2_pin_migrated_drives")) {
+        localStorage.setItem("catbot_v2_pin_migrated_drives", "1");
+        if (!list.includes("drives")) {
+          const idx = list.indexOf("firefox");
+          if (idx >= 0) list.splice(idx + 1, 0, "drives");
+          else list.push("drives");
           try { localStorage.setItem(PIN_KEY, JSON.stringify(list)); } catch { /* ignore */ }
         }
       }
@@ -309,7 +319,7 @@ export function startDock(el) {
   bar = el;
   const settingsBtn = document.getElementById("btn-top-settings");
   if (settingsBtn) settingsBtn.onclick = () => toggleSettings();
-  watch(["drive", "slots", "modules", "devices", "pages", "mcpServers", "asks", "inbox", "assets", "pdfs", "firefox"], drawBar);
+  watch(["drive", "slots", "modules", "devices", "pages", "mcpServers", "asks", "inbox", "assets", "pdfs", "firefox", "cloudDrives"], drawBar);
   onBoardChange(drawBar);
   drawBar();
 }

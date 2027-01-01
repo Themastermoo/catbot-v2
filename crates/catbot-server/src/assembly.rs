@@ -862,6 +862,7 @@ pub struct AssembledHost {
     pub command_sandbox: Arc<command_sandbox::SqliteCommandSandbox>,
     pub update_manager: Arc<update_manager::UpdateManager>,
     pub firefox_pane: Arc<firefox_pane::FirefoxPane>,
+    pub cloud_drives: Arc<cloud_drives::CloudDrives>,
     pub tools: ToolBricks,
     pub kde_target: Arc<KdeWaylandLiveTarget>,
     pub drive_frame_buffer: Mutex<DriveFrameBuffer>,
@@ -1537,6 +1538,61 @@ impl AssembledHost {
                 Some(keep_shot),
             )));
         }
+        let cloud_drives = {
+            let cd_bus = bus.clone();
+            let notify: cloud_drives::NotifyChange = Arc::new(move |topic, payload| {
+                cd_bus.publish(FoundationEvent {
+                    topic: topic.into(),
+                    source_brick: "cloud-drives".into(),
+                    payload,
+                });
+            });
+            let cd_keys: Arc<dyn keys_port::KeyStorePort> = Arc::new(key_box::FileKeyBox::new(
+                config.home_dir.join("secrets").join("connections.json"),
+            ));
+            Arc::new(cloud_drives::CloudDrives::new(
+                Arc::clone(&ledger),
+                cd_keys,
+                http_client.clone(),
+                Some(notify),
+            )?)
+        };
+        {
+            let cd_assets = connector_host.clone();
+            let cd_bus = bus.clone();
+            let keep_asset: cloud_drives::KeepDriveAsset = Arc::new(move |filename, mime, bytes| {
+                let kind = if mime.starts_with("image/") {
+                    asset_bus::AssetKind::Image
+                } else {
+                    asset_bus::AssetKind::Document
+                };
+                let rec = cd_assets
+                    .store_asset_bytes(
+                        "cloud-drives".into(),
+                        kind,
+                        filename.into(),
+                        mime.into(),
+                        &bytes,
+                        None,
+                    )
+                    .map_err(|e| format!("couldn't store cloud drive file: {e}"))?;
+                cd_bus.publish(FoundationEvent {
+                    topic: "assets.changed".into(),
+                    source_brick: "cloud-drives".into(),
+                    payload: serde_json::json!({
+                        "asset_id": rec.asset_id,
+                        "filename": rec.filename,
+                        "mime_type": mime
+                    }),
+                });
+                Ok(rec.asset_id)
+            });
+            tool_shelf.add(Arc::new(cloud_drives::CloudDriveTools::new(
+                Arc::clone(&cloud_drives),
+                asks.clone(),
+                Some(keep_asset),
+            )));
+        }
         tool_shelf.add(Arc::new(memory_index::MemoryToolProvider::new(memory_index.clone(), bot_access.clone())));
         tool_shelf.add(Arc::new(OsTools { bridge: os_bridge.clone(), asks: asks.clone(), own_door }));
         tool_shelf.add(Arc::new(WorkTools { access: bot_access.clone() }));
@@ -1560,7 +1616,7 @@ impl AssembledHost {
             RunnerLinks {
                 engine: Arc::new(EngineLink::new(engine_hub.clone(), config.home_dir.clone(), expansion_hub.clone())),
                 tools: tool_shelf.clone(),
-                tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools", "pdf-craft", "firefox-pane"])),
+                tools_on_demand: Arc::new(OnDemand::new(tool_shelf.clone(), &["workspace-tools", "pdf-craft", "firefox-pane", "cloud-drives"])),
                 asks: asks.clone(),
                 host: chat_link.clone(),
             },
@@ -1664,6 +1720,11 @@ impl AssembledHost {
             id: "firefox-pane",
             provides: &[firefox_pane::CONTRACT],
             requires: &[],
+        }))?;
+        foundation.registry.register(Arc::new(PlainBrick {
+            id: "cloud-drives",
+            provides: &[cloud_drives::CONTRACT],
+            requires: &[sql_ledger::CONTRACT, keys_port::CONTRACT],
         }))?;
         if codex_starter.is_some() {
             foundation.registry.register(Arc::new(PlainBrick {
@@ -1792,6 +1853,7 @@ impl AssembledHost {
             command_sandbox,
             update_manager,
             firefox_pane,
+            cloud_drives,
             tools,
             kde_target,
             drive_frame_buffer,

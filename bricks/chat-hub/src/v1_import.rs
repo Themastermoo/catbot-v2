@@ -561,7 +561,7 @@ impl SqliteChatHub {
                 let Ok(meta) = std::fs::metadata(&resolved) else {
                     continue;
                 };
-                if !meta.is_file() || meta.len() > 25 * 1024 * 1024 {
+                if !meta.is_file() || meta.len() > 100 * 1024 * 1024 {
                     continue;
                 }
                 let Ok(bytes) = std::fs::read(&resolved) else {

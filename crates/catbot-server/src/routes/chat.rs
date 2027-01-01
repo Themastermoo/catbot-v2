@@ -23,7 +23,7 @@ use crate::chat_link::DOOR_PATH;
 type Host = State<Arc<AssembledHost>>;
 
 /// The largest file taken.
-const MOST_UPLOAD: usize = 25 * 1024 * 1024;
+const MOST_UPLOAD: usize = 100 * 1024 * 1024;
 
 /// Served at the home door.
 pub fn home() -> Router<Arc<AssembledHost>> {

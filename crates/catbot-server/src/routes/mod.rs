@@ -8,6 +8,7 @@ use crate::assembly::AssembledHost;
 
 pub(crate) mod bot_ops;
 mod chat;
+mod cloud_drives;
 mod desktop;
 mod engines;
 mod expansions;
@@ -28,6 +29,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
     projects::router()
         .merge(bot_ops::home())
         .merge(chat::home())
+        .merge(cloud_drives::home())
         .merge(desktop::home())
         .merge(engines::home())
         .merge(expansions::home())
@@ -46,6 +48,7 @@ pub fn home() -> Router<Arc<AssembledHost>> {
 pub fn remote() -> Router<Arc<AssembledHost>> {
     projects::router()
         .merge(chat::remote())
+        .merge(cloud_drives::remote())
         .merge(desktop::remote())
         .merge(engines::remote())
         .merge(expansions::remote())
