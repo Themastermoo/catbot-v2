@@ -69,7 +69,9 @@ Set-ItemProperty -Path $UninstKey -Name "DisplayName"      -Value "Catbot V2"
 Set-ItemProperty -Path $UninstKey -Name "DisplayVersion"   -Value $Version
 Set-ItemProperty -Path $UninstKey -Name "Publisher"        -Value "Catbot"
 Set-ItemProperty -Path $UninstKey -Name "InstallLocation"  -Value $InstallDir
-Set-ItemProperty -Path $UninstKey -Name "DisplayIcon"      -Value (if (Test-Path $Icon) { "$Icon,0" } else { "$Exe,0" })
+$DisplayIcon = "$Exe,0"
+if (Test-Path $Icon) { $DisplayIcon = "$Icon,0" }
+Set-ItemProperty -Path $UninstKey -Name "DisplayIcon"      -Value $DisplayIcon
 Set-ItemProperty -Path $UninstKey -Name "UninstallString"  -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$UnPs1`""
 Set-ItemProperty -Path $UninstKey -Name "NoModify"         -Value 1 -Type DWord
 Set-ItemProperty -Path $UninstKey -Name "NoRepair"         -Value 1 -Type DWord
