@@ -109,6 +109,14 @@ fn spawn_app_window(
     let window = window_builder.build(elwt)?;
     let wid = window.id();
     let ipc_proxy = proxy.clone();
+    #[cfg(target_os = "linux")]
+    let (gtk_win_for_ipc, last_press_for_ipc) = {
+        use tao::platform::unix::WindowExtUnix;
+        let last_press = std::rc::Rc::new(std::cell::Cell::new((0i32, 0i32, 0u32)));
+        (window.gtk_window().clone(), last_press)
+    };
+    #[cfg(target_os = "linux")]
+    let last_press_for_hook = last_press_for_ipc.clone();
     #[cfg(target_os = "windows")]
     let builder = WebViewBuilder::new_with_web_context(web_context);
     #[cfg(not(target_os = "windows"))]
@@ -122,6 +130,47 @@ fn spawn_app_window(
         )
         .with_ipc_handler(move |req| {
             let msg = req.body().as_str();
+            #[cfg(target_os = "linux")]
+            {
+                use gdk::prelude::{DeviceExt, SeatExt};
+                use gtk::prelude::{GtkWindowExt, WidgetExt};
+                let drag_coords = || {
+                    let (rx, ry, ts) = last_press_for_ipc.get();
+                    if ts != 0 {
+                        (rx, ry, ts)
+                    } else if let Some(ptr) = gtk_win_for_ipc
+                        .display()
+                        .default_seat()
+                        .and_then(|s| s.pointer())
+                    {
+                        let (_, x, y) = ptr.position();
+                        (x, y, gtk::current_event_time())
+                    } else {
+                        (0, 0, gtk::current_event_time())
+                    }
+                };
+                if msg == "win:drag" {
+                    let (rx, ry, ts) = drag_coords();
+                    gtk_win_for_ipc.begin_move_drag(1, rx, ry, ts);
+                    return;
+                }
+                let linux_edge = match msg {
+                    "win:resize:n" => Some(gdk::WindowEdge::North),
+                    "win:resize:s" => Some(gdk::WindowEdge::South),
+                    "win:resize:e" => Some(gdk::WindowEdge::East),
+                    "win:resize:w" => Some(gdk::WindowEdge::West),
+                    "win:resize:ne" => Some(gdk::WindowEdge::NorthEast),
+                    "win:resize:nw" => Some(gdk::WindowEdge::NorthWest),
+                    "win:resize:se" => Some(gdk::WindowEdge::SouthEast),
+                    "win:resize:sw" => Some(gdk::WindowEdge::SouthWest),
+                    _ => None,
+                };
+                if let Some(edge) = linux_edge {
+                    let (rx, ry, ts) = drag_coords();
+                    gtk_win_for_ipc.begin_resize_drag(edge, 1, rx, ry, ts);
+                    return;
+                }
+            }
             let ev = if msg == "win:drag" {
                 Some(AppEvent::WindowDrag(wid))
             } else if msg == "win:minimize" {
@@ -173,7 +222,22 @@ fn spawn_app_window(
         let vbox = window
             .default_vbox()
             .ok_or("missing GTK default vbox for Catbot V2 webview")?;
-        builder.build_gtk(vbox)?
+        let wv = builder.build_gtk(vbox)?;
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::{ContainerExt, WidgetExt};
+            for child in vbox.children() {
+                let slot = last_press_for_hook.clone();
+                child.connect_button_press_event(move |_, ev| {
+                    if ev.button() == 1 {
+                        let (rx, ry) = ev.root_coords().unwrap_or((0.0, 0.0));
+                        slot.set((rx.round() as i32, ry.round() as i32, ev.time()));
+                    }
+                    gtk::glib::Propagation::Proceed
+                });
+            }
+        }
+        wv
     };
 
     #[cfg(not(any(

@@ -225,23 +225,22 @@ $("btn-layout-menu").onclick = (e) => {
 if (window.__CATBOT_DESKTOP_FRAMELESS__ && window.ipc?.postMessage) {
   const sendWin = (msg) => { try { window.ipc.postMessage(msg); } catch { /* ignore */ } };
   document.body.classList.add("desktop-frameless");
-  const dragBar = document.querySelector(".chrome-primary");
+  const INTERACTIVE = "button,a,input,select,textarea,[role='button'],[role='tab']";
+  const dragBar = document.querySelector(".chrome-top") || document.querySelector(".chrome-primary");
   if (dragBar) {
-    dragBar.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || e.detail >= 2) return;
-      if (e.target.closest("button,a,input,select,textarea,.mode-switch")) return;
-      sendWin("win:drag");
-    });
-    dragBar.addEventListener("dblclick", (e) => {
-      if (e.target.closest("button,a,input,select,textarea,.mode-switch")) return;
-      sendWin("win:maximize");
+    dragBar.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest(INTERACTIVE)) return;
+      e.preventDefault();
+      if (e.detail === 2) sendWin("win:maximize");
+      else sendWin("win:drag");
     });
   }
   if ($("btn-win-min")) $("btn-win-min").onclick = () => sendWin("win:minimize");
   if ($("btn-win-max")) $("btn-win-max").onclick = () => sendWin("win:maximize");
   if ($("btn-win-close")) $("btn-win-close").onclick = () => sendWin("win:close");
   for (const edge of document.querySelectorAll(".win-edge[data-resize]")) {
-    edge.addEventListener("pointerdown", (e) => {
+    edge.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       sendWin(`win:resize:${edge.dataset.resize}`);

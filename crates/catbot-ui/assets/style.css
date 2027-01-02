@@ -282,9 +282,17 @@ select option {
 body.desktop-frameless .win-controls {
   display: inline-flex;
 }
+body.desktop-frameless .chrome-top,
 body.desktop-frameless .chrome-primary {
   -webkit-user-select: none;
   user-select: none;
+  cursor: grab;
+}
+body.desktop-frameless .chrome-top:active {
+  cursor: grabbing;
+}
+body.desktop-frameless .chrome-top :is(button, a, input, select, textarea) {
+  cursor: pointer;
 }
 .win-btn {
   display: inline-flex;
